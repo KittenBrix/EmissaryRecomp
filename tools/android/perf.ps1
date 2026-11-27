@@ -37,7 +37,7 @@ $internal = (Sh "run-as $package sh -c 'test -d files/data && echo yes' 2>/dev/n
 if ($internal) { $data = 'files/data'; $read = "run-as $package " } else { $data = "/sdcard/Android/data/$package/files"; $read = '' }
 
 function Thermal {
-    $status = (Sh 'dumpsys thermalservice 2>/dev/null | grep -m1 "Thermal Status"').Trim()
+    $status = (Sh "dumpsys thermalservice 2>/dev/null | grep -m1 'Thermal Status'").Trim()
     $battery = (Sh 'dumpsys battery | grep -m1 temperature').Trim() -replace '\D', ''
     $temp = if ($battery) { "battery $([double]$battery / 10) C" } else { 'battery ?' }
     return "$temp, $(if ($status) { $status } else { 'thermal status ?' })"

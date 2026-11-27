@@ -103,7 +103,7 @@ $haveDisc = (AsApp "test -f $data/game/sys/main.dol && cat $data/game/.disc-stam
 $stamp = "Disc\DATA: $((Get-ChildItem -Recurse -File $Disc | Measure-Object -Sum Length).Sum) bytes"
 if ($Force -or $haveDisc -ne $stamp) {
     if (-not (Test-Path (Join-Path $Disc 'sys\main.dol'))) { throw "no extracted disc at $Disc (sys\main.dol)" }
-    "copying the disc (6.8 GB; a few minutes over USB 3)..."
+    "copying the disc (6.8 GB: minutes over USB 3; 11 min into the emulator)..."
     AsApp "rm -rf $data/game && mkdir -p $data/game" | Out-Null
     $t = [Diagnostics.Stopwatch]::StartNew()
     RunCmd "tar -C `"$Disc`" -cf - sys files | $adbCmd exec-in run-as $package tar -xf - -C $data/game"
