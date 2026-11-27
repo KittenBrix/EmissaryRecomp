@@ -1,0 +1,186 @@
+<#
+Builds Emissary for Android (arm64-v8a) and, with -Install, installs it on the connected device.
+
+    powershell -ExecutionPolicy Bypass -File tools\android\build.ps1 [-Jobs 16] [-Install] [-SkipNative]
+
+Steps:
+  1. tools/build.py --translate-only: the host side (the .NET translator) translates main.dol and the
+     RELs into build/source/wiicompiled/generated, as a desktop build does.
+  2. The runtime in build/source/wiicompiled/runtime, configured with the NDK's toolchain for
+     arm64-v8a (API 30: memfd_create), static libc++, SDL built from source: libmain.so.
+  3. Staging: stripped libmain.so into wiicompiled/android/native/jniLibs/arm64-v8a, and the runtime's
+     data files (dsp_coef.bin, cacert.pem, wii_bootstrap/) into native/assets/runtime.
+  4. Gradle (downloaded once into toolchain/) assembles the debug APK.
+
+Needs: the Windows host toolchain (toolchain/env.ps1: llvm-mingw, CMake, Ninja, Python 3.12), an
+extracted disc in Disc/DATA (extract.cmake), and the Android SDK with NDK 29 and a JDK 17.
+#>
+[CmdletBinding()]
+param(
+    [int]$Jobs = 16,
+    [switch]$Install,
+    [switch]$SkipNative,
+    [switch]$KeepGoing,
+    # arm64-v8a (phones), or x86_64 (the emulator, natively: no ARM translation; SSE4.2 baseline, as
+    # emulators hide AVX). Each ABI has its own build directory and jniLibs folder; the APK carries
+    # every ABI built so far, and a device runs its preferred one.
+    [ValidateSet('arm64-v8a', 'x86_64')] [string]$Abi = 'arm64-v8a',
+    [string]$BrawlOnline = 'lock',
+    # The ABIs the APK packs (staged ones only): 'arm64-v8a' alone makes a phone-only APK about half the size.
+    [string]$ApkAbis = 'arm64-v8a,x86_64',
+    [string]$Sdk = 'D:\WinPrograms\Android\sdk',
+    [string]$Jdk = 'D:\WinPrograms\Android\jdk17',
+    [string]$NdkVersion = '29.0.14206865',
+    [string]$GradleVersion = '8.7',
+    [string[]]$NativeArgs = @()
+)
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot\..\..").Path
+$toolchain = Join-Path $root 'toolchain'
+$build = Join-Path $root 'build'
+$androidBuild = Join-Path $build $(if ($Abi -eq 'x86_64') { 'android-x86_64' } else { 'android-arm64' })
+$app = Join-Path $root 'wiicompiled\android'
+$ndk = Join-Path $Sdk "ndk\$NdkVersion"
+$logs = Join-Path $build 'logs'
+New-Item -ItemType Directory -Force $logs | Out-Null
+
+function CMakePath([string]$Path) { [IO.Path]::GetFullPath($Path).Replace('\', '/') }
+
+# Native programs print status on stderr; PowerShell 5.1 would turn those lines into errors.
+function Run([string]$Log, [string]$Exe, [string[]]$Arguments) {
+    Write-Host "+ $Exe $($Arguments -join ' ')"
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath (Join-Path $logs $Log) | Select-Object -Last 0
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $previous
+    if ($code -ne 0) {
+        Get-Content (Join-Path $logs $Log) | Select-String -Pattern ' error[: ]|FAILED|Error|error:' |
+            Select-Object -First 25 | ForEach-Object Line
+        throw "$Exe failed ($code); log: $(Join-Path $logs $Log)"
+    }
+}
+
+if (-not (Test-Path (Join-Path $ndk 'build\cmake\android.toolchain.cmake'))) { throw "NDK missing: $ndk" }
+. (Join-Path $toolchain 'env.ps1')
+$cmake = Join-Path $toolchain 'CMake\bin\cmake.exe'
+$ninja = Join-Path $toolchain 'Ninja\ninja.exe'
+
+if (-not $SkipNative) {
+    # 1. Translation (host).
+    Run 'translate.log' 'python' @((Join-Path $root 'tools\build.py'), '--cmake', $cmake, "--jobs=$Jobs", '--translate-only')
+
+    # Brawl Online's core, in-process (as the desktop releases): at brawl_online.lock's commit, or a
+    # brawlonline.net checkout given with -BrawlOnline.
+    $lock = Get-Content (Join-Path $root 'brawl_online.lock') -Raw | ConvertFrom-Json
+    if ($BrawlOnline -eq 'lock') {
+        # Its own copy (the desktop build's build/brawl-online stays as fetched), with the Android
+        # changes the pinned core does not have yet (brawl-online-core-android.patch: the platform
+        # "android" mm holds it to, logcat, the AndroidCommon stand-in). Once the lock names a core
+        # that has them, the patch is empty and this is a plain fetch.
+        $core = Join-Path $build 'brawl-online-android'
+        Run 'fetch-core.log' 'python' @((Join-Path $root 'tools\fetch_brawl_online.py'), $core)
+        $patch = Join-Path $PSScriptRoot 'brawl-online-core-android.patch'
+        $git = 'C:\Program Files\Git\cmd\git.exe'
+        $ErrorActionPreference = 'Continue'  # git's "patch does not apply" on stderr is the answer, not an error
+        & $git -C $core apply --reverse --check $patch 2>&1 | Out-Null
+        $applied = $LASTEXITCODE -eq 0
+        $ErrorActionPreference = 'Stop'
+        if (-not $applied) {
+            Run 'patch-core.log' $git @('-C', $core, 'apply', '--whitespace=nowarn', $patch)
+            'core: brawl-online-core-android.patch applied'
+        }
+    } else {
+        $core = (Resolve-Path $BrawlOnline).Path
+    }
+
+    # 2. The NDK build. Only the NDK's clang may be found: the host llvm-mingw leaves PATH.
+    $savedPath = $env:PATH
+    $env:PATH = "$toolchain\CMake\bin;$toolchain\Ninja;$toolchain\py312\tools;C:\Program Files\Git\cmd;$env:SystemRoot\System32;$env:SystemRoot"
+    try {
+        $configure = @(
+            '-S', (CMakePath (Join-Path $build 'source\wiicompiled\runtime')),
+            '-B', (CMakePath $androidBuild),
+            '-G', 'Ninja',
+            "-DCMAKE_MAKE_PROGRAM=$(CMakePath $ninja)",
+            "-DCMAKE_TOOLCHAIN_FILE=$(CMakePath (Join-Path $ndk 'build\cmake\android.toolchain.cmake'))",
+            "-DANDROID_ABI=$Abi",
+            '-DANDROID_PLATFORM=android-30',
+            '-DANDROID_STL=c++_static',
+            '-DCMAKE_BUILD_TYPE=Release',
+            '-DAURORA_SDL3_PROVIDER=vendor',
+            '-DCMAKE_POLICY_DEFAULT_CMP0168=NEW',
+            "-DPython3_EXECUTABLE=$(CMakePath (Join-Path $toolchain 'py312\tools\python.exe'))",
+            "-DMKW_TRANSLATED_COMPILE_JOBS=$Jobs",
+            "-DBRAWL_ONLINE_ROOT=$(CMakePath $core)", "-DBRAWL_ONLINE_APP_VERSION=$($lock.appVersion)",
+            '-DMKW_RELEASE_VERSION='
+        ) + $(if ($Abi -eq 'x86_64') { @('-DMKW_HOST_ISA=v2') } else { @() }) + $NativeArgs
+        Run 'android-configure.log' $cmake $configure
+        $buildArgs = @('--build', $androidBuild, '--target', 'WiiCompiled', '--parallel', "$Jobs")
+        if ($KeepGoing) { $buildArgs += @('--', '-k', '0') }
+        Run 'android-build.log' $cmake $buildArgs
+    } finally {
+        $env:PATH = $savedPath
+    }
+}
+
+# 3. Staging.
+$strip = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-strip.exe'
+$lib = Join-Path $androidBuild 'libmain.so'
+if (-not (Test-Path $lib)) { throw "libmain.so is missing: $lib" }
+$native = Join-Path $app 'native'
+$libDir = Join-Path $native "jniLibs\$Abi"
+if (Test-Path $libDir) { Remove-Item -Recurse -Force $libDir }
+New-Item -ItemType Directory -Force $libDir | Out-Null
+& $strip --strip-unneeded -o (Join-Path $libDir 'libmain.so') $lib
+if ($LASTEXITCODE -ne 0) { throw 'llvm-strip failed' }
+# Shared libraries libmain.so depends on that the build made itself (none expected; system ones stay out).
+Get-ChildItem -LiteralPath $androidBuild -Recurse -Filter '*.so' | Where-Object { $_.Name -ne 'libmain.so' -and $_.FullName -notmatch '\\CMakeFiles\\' } |
+    ForEach-Object {
+        & $strip --strip-unneeded -o (Join-Path $libDir $_.Name) $_.FullName
+        "bundled $($_.Name)"
+    }
+$assets = Join-Path $native 'assets\runtime'
+if (Test-Path $assets) { Remove-Item -Recurse -Force $assets }
+New-Item -ItemType Directory -Force $assets | Out-Null
+foreach ($file in 'dsp_coef.bin', 'cacert.pem', 'initial_pipeline_cache.db') {
+    $source = Join-Path $androidBuild $file
+    if (Test-Path $source) { Copy-Item $source $assets } else { Write-Warning "not in the build: $file" }
+}
+# Brawl Online's Sys/ (Rollback's data, the UI's fonts and art), as desktop builds keep beside the program.
+foreach ($dir in 'wii_bootstrap', 'Sys') {
+    if (Test-Path (Join-Path $androidBuild $dir)) { Copy-Item (Join-Path $androidBuild $dir) $assets -Recurse }
+    else { Write-Warning "not in the build: $dir" }
+}
+'{0:N1} MB libmain.so' -f ((Get-Item (Join-Path $libDir 'libmain.so')).Length / 1MB)
+
+# 4. The APK. SDL's Java glue (app/src/main/java/org/libsdl/app) is SDL's own for the SDL aurora
+# vendors, with the port's changes marked "port change" (the 64 MB SDLThread stack the guest fibers
+# live in; aurora's surface-ready hook): keep them when updating SDL.
+$gradleHome = Join-Path $toolchain "gradle-$GradleVersion"
+if (-not (Test-Path (Join-Path $gradleHome 'bin\gradle.bat'))) {
+    $zip = Join-Path $toolchain "gradle-$GradleVersion-bin.zip"
+    Invoke-WebRequest -UseBasicParsing "https://services.gradle.org/distributions/gradle-$GradleVersion-bin.zip" -OutFile $zip
+    Expand-Archive -Force $zip $toolchain
+}
+$env:JAVA_HOME = $Jdk
+$env:ANDROID_HOME = $Sdk
+$env:GRADLE_USER_HOME = Join-Path $toolchain 'gradle-home'
+Set-Content -Path (Join-Path $app 'local.properties') -Value ("sdk.dir=" + $Sdk.Replace('\', '/')) -Encoding ASCII
+# Through cmd with stdin from NUL: Gradle stops when it can't tell whether a piped stdin is a console.
+$gradleBat = Join-Path $gradleHome 'bin\gradle.bat'
+Run 'gradle.log' "$env:SystemRoot\System32\cmd.exe" @('/c', "`"`"$gradleBat`" -p `"$app`" assembleDebug -Pabis=$ApkAbis --no-daemon --console=plain < NUL`"")
+$apk = Join-Path $app 'app\build\outputs\apk\debug\app-debug.apk'
+'{0:N1} MB {1}' -f ((Get-Item $apk).Length / 1MB), $apk
+# A copy named for what it packs (build\apk\emissary-arm64-v8a.apk, emissary-arm64-v8a+x86_64.apk): the
+# next build's app-debug.apk may pack other ABIs.
+$named = Join-Path $build "apk\emissary-$($ApkAbis.Replace(',', '+')).apk"
+New-Item -ItemType Directory -Force (Split-Path $named) | Out-Null
+Copy-Item -Force $apk $named
+"copy: $named"
+
+if ($Install) {
+    Run 'install.log' (Join-Path $Sdk 'platform-tools\adb.exe') @('install', '-r', $apk)
+    'installed'
+}

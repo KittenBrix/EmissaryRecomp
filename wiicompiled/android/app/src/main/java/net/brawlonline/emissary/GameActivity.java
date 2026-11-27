@@ -1,0 +1,206 @@
+package net.brawlonline.emissary;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.res.AssetManager;
+import android.os.Bundle;
+import android.os.Process;
+import android.system.Os;
+import android.util.Log;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import org.libsdl.app.SDLActivity;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Brawl on Android: SDL's activity running libmain.so (the translated game, its runtime and SDL in
+ * one library).
+ *
+ * <ul>
+ * <li>Runtime files (DSP coefficients, Wii bootstrap NAND, CA bundle) travel in the APK's
+ * assets/runtime and are unpacked to internal storage once per install or update; the runtime
+ * finds them through WIICOMPILED_RUNTIME_DIR.</li>
+ * <li>User data (Config.toml, NAND, caches, logs) and the extracted disc (game/sys, game/files)
+ * live in Android/data/net.brawlonline.emissary/files, reachable over USB and adb;
+ * WIICOMPILED_DATA_DIR.</li>
+ * </ul>
+ */
+public final class GameActivity extends SDLActivity {
+    private static final String TAG = "Emissary";
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        try {
+            prepareRuntime(this);
+            writeConfig(this);
+            // Read by runtime/src/platform/host_platform.cpp before anything else starts.
+            Os.setenv("WIICOMPILED_RUNTIME_DIR", runtimeDir(this).getAbsolutePath(), true);
+            Os.setenv("WIICOMPILED_DATA_DIR", dataDir(this).getAbsolutePath(), true);
+            // Brawl Online: the online card's codes, the netplay save, the core's User folder (or none, offline).
+            Online.prepareLaunch(this);
+        } catch (Exception e) {
+            Log.e(TAG, "could not prepare the game's files", e);
+            Toast.makeText(this, "Could not prepare the game's files: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        if (!new File(gameDir(this), "sys/main.dol").isFile()) {
+            Toast.makeText(this, "No extracted Brawl disc in " + gameDir(this), Toast.LENGTH_LONG).show();
+        }
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    /** SDL is linked into libmain.so, so that one library is all there is to load. */
+    @Override
+    protected String[] getLibraries() {
+        return new String[] {"main"};
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        hideSystemBars();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemBars();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (isFinishing()) {
+            // The runtime starts once per process; the next start must get a fresh one.
+            Process.killProcess(Process.myPid());
+        }
+    }
+
+    private void hideSystemBars() {
+        getWindow().setDecorFitsSystemWindows(false);
+        final WindowInsetsController controller = getWindow().getInsetsController();
+        if (controller != null) {
+            controller.hide(WindowInsets.Type.systemBars());
+            controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        }
+    }
+
+    // --- files ---------------------------------------------------------------------------------
+
+    /**
+     * Where the disc, the cards, saves, settings and logs live: the external files folder (a PC can
+     * reach it over USB), or internal storage's files/data once that folder exists. tools/android/
+     * device.ps1 fills that one over `adb exec-in run-as` on a phone without root, where files adb
+     * pushes to the external folder stay the shell's and the game can't read them. The runtime's
+     * fallback (host_platform.cpp AndroidAppDirectory) follows the same rule.
+     */
+    static File dataDir(Context context) {
+        final File internal = new File(context.getFilesDir(), "data");
+        final File external = context.getExternalFilesDir(null);
+        final File dir = internal.isDirectory() || external == null ? internal : external;
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        return dir;
+    }
+
+    static File gameDir(Context context) { return new File(dataDir(context), "game"); }
+
+    static File runtimeDir(Context context) { return new File(context.getFilesDir(), "runtime"); }
+
+    /** Points the game at the extracted disc; keeps every other setting of an existing Config.toml. */
+    static void writeConfig(Context context) throws IOException {
+        final File config = new File(dataDir(context), "Config.toml");
+        final String setting = "dvd_root = '" + gameDir(context).getAbsolutePath() + "'";
+        String text = readText(config, 1 << 20);
+        if (text.matches("(?s).*(^|\\n)dvd_root\\s*=.*")) {
+            text = text.replaceAll("(?m)^dvd_root\\s*=.*$", java.util.regex.Matcher.quoteReplacement(setting));
+        } else if (text.matches("(?s).*(^|\\n)\\[paths\\]\\s*(\\n.*|$)")) {
+            text = text.replaceFirst("(?m)^\\[paths\\]\\s*$", java.util.regex.Matcher.quoteReplacement("[paths]\n" + setting));
+        } else {
+            text = text + "\n[paths]\n" + setting + "\n";
+        }
+        writeText(config, text);
+    }
+
+    /** Unpacks assets/runtime when this APK has not done it yet. */
+    static void prepareRuntime(Context context) throws IOException {
+        final File dir = runtimeDir(context);
+        final File stampFile = new File(dir, ".apk-stamp");
+        final String stamp = apkStamp(context);
+        if (stamp.equals(readText(stampFile, 4096))) {
+            return;
+        }
+        deleteRecursively(dir);
+        if (!dir.mkdirs() && !dir.isDirectory()) {
+            throw new IOException("cannot create " + dir);
+        }
+        copyAssetTree(context.getAssets(), "runtime", dir);
+        writeText(stampFile, stamp);
+    }
+
+    private static String apkStamp(Context context) {
+        try {
+            final PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            return info.getLongVersionCode() + ":" + info.lastUpdateTime;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "unknown";
+        }
+    }
+
+    /** Copies an asset directory recursively. AssetManager.list() is empty for a file. */
+    private static void copyAssetTree(AssetManager assets, String path, File target) throws IOException {
+        final String[] children = assets.list(path);
+        if (children == null || children.length == 0) {
+            try (InputStream in = assets.open(path); OutputStream out = new FileOutputStream(target)) {
+                final byte[] buffer = new byte[1 << 16];
+                int read;
+                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+            }
+            return;
+        }
+        if (!target.mkdirs() && !target.isDirectory()) {
+            throw new IOException("cannot create " + target);
+        }
+        for (String child : children) {
+            copyAssetTree(assets, path + "/" + child, new File(target, child));
+        }
+    }
+
+    private static void deleteRecursively(File file) {
+        final File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteRecursively(child);
+        }
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
+    }
+
+    private static String readText(File file, int limit) {
+        if (!file.isFile()) return "";
+        try (InputStream in = new FileInputStream(file)) {
+            final byte[] bytes = new byte[(int) Math.min(file.length(), limit)];
+            int total = 0, read;
+            while (total < bytes.length && (read = in.read(bytes, total, bytes.length - total)) > 0) total += read;
+            return new String(bytes, 0, total, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static void writeText(File file, String text) throws IOException {
+        try (OutputStream out = new FileOutputStream(file)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+}

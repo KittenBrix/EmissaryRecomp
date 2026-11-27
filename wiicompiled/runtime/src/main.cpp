@@ -1709,8 +1709,30 @@ int RuntimeMain(int argc, char** argv) {
 }
 
 #if defined(__ANDROID__)
+namespace {
+// The app's launch environment (GameActivity.writeLaunchEnv): `NAME=value` lines in the data
+// directory's launch.env, set here unless the variable already has a value. The activity sets
+// them with Os.setenv too, but under a native bridge (an arm64 build on an x86_64 device) the
+// translated library has its own environment that Os.setenv never reaches; a file reaches both.
+// It carries what a desktop launcher passes a recomp: BRAWL_ONLINE_CORE (the User folder of
+// Brawl Online's core) and BRAWL_SD_VOLATILE_WRITES (the online card stays unwritten).
+void ApplyAndroidLaunchEnvironment() {
+    std::ifstream file(RuntimeConfigFile::ApplicationDataDirectory() / "launch.env");
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto equals = line.find('=');
+        if (line.empty() || line[0] == '#' || equals == std::string::npos || equals == 0) continue;
+        const std::string name = line.substr(0, equals);
+        if (const char* current = std::getenv(name.c_str()); current && *current) continue;
+        setenv(name.c_str(), line.c_str() + equals + 1, 1);
+    }
+}
+}  // namespace
+
 // SDL's Android activity loads libmain.so and runs the game through its exported SDL_main.
 extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {
+    ApplyAndroidLaunchEnvironment();
     return RuntimeMain(argc, argv);
 }
 #elif defined(MKW_ENGINE_MODULE)

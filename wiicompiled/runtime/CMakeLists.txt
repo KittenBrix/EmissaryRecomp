@@ -42,16 +42,17 @@ elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|arm
 elseif(NINTENDO_SWITCH AND MKW_TARGET_ARM64)
     # Cross-built with cmake/Horizon.cmake. The game is an NRO; see cmake/PublicProducts.cmake.
     set(MKW_PLATFORM_SWITCH TRUE)
-elseif(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+elseif(ANDROID AND CMAKE_ANDROID_ARCH_ABI MATCHES "^(arm64-v8a|x86_64)$")
     # Cross-built with the NDK. The game is a shared library (libmain.so) that SDL's Android
-    # activity loads; see cmake/PublicProducts.cmake.
+    # activity loads; see cmake/PublicProducts.cmake. x86_64 is for the emulator (and x86 Chromebooks),
+    # which otherwise run arm64-v8a through ARM translation; it wants MKW_HOST_ISA=v2 (emulators hide AVX).
     set(MKW_PLATFORM_ANDROID TRUE)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|aarch64|arm64|ARM64)$")
     set(MKW_PLATFORM_LINUX TRUE)
 else()
     message(FATAL_ERROR
         "WiiCompiled supports 64-bit LLVM-MinGW Clang on Windows, native Linux x86_64/aarch64, "
-        "Apple Clang on macOS x86_64/arm64, or the NDK for Android arm64-v8a")
+        "Apple Clang on macOS x86_64/arm64, or the NDK for Android arm64-v8a/x86_64")
 endif()
 
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
@@ -190,7 +191,9 @@ set_target_properties(mkw_fatfs PROPERTIES UNITY_BUILD OFF)
 # Vendored from upstream (higan-emu/libco @ e18e09d, 2019-10-16, ISC license; valgrind.h is
 # separately BSD-style licensed, see third_party/libco/LICENSE). Windows keeps native Fibers;
 # AArch64 uses the shared assembly backend, avoiding executable data mappings.
-if((MKW_PLATFORM_LINUX AND NOT MKW_TARGET_ARM64) OR MKW_PLATFORM_MACOS_X86_64)
+# Android x86_64 (the emulator) takes the same libco path as Linux x86_64.
+if((MKW_PLATFORM_LINUX AND NOT MKW_TARGET_ARM64) OR MKW_PLATFORM_MACOS_X86_64 OR
+   (MKW_PLATFORM_ANDROID AND NOT MKW_TARGET_ARM64))
     add_library(mkw_libco STATIC third_party/libco/libco.c)
     add_library(mkw::libco ALIAS mkw_libco)
     target_include_directories(mkw_libco PUBLIC third_party/libco)

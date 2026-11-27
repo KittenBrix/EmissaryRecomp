@@ -1,0 +1,133 @@
+diff --git a/core/compat/include/jni/AndroidCommon/AndroidCommon.h b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
+new file mode 100644
+index 00000000..a3e7f397
+--- /dev/null
++++ b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
+@@ -0,0 +1,65 @@
++// Copyright 2026 Brawl Online
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The standalone core on Android (EmissaryRecomp's app): a stand-in for Dolphin's
++// Source/Android/jni/AndroidCommon/AndroidCommon.h, which Common's FileUtil and IOFile include on
++// Android for Storage Access Framework paths (content:// URIs). Dolphin's Android app resolves those
++// through its Java side; the recomp's app hands the runtime plain file paths only (its own storage),
++// so no path is content and the content operations all fail.
++
++#pragma once
++
++#include <ios>
++#include <span>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include <jni.h>
++
++inline bool IsPathAndroidContent(std::string_view)
++{
++  return false;
++}
++
++inline std::string OpenModeToAndroid(std::string mode)
++{
++  return mode;
++}
++
++inline std::string OpenModeToAndroid(std::ios_base::openmode)
++{
++  return {};
++}
++
++inline int OpenAndroidContent(std::string_view, std::string_view)
++{
++  return -1;
++}
++
++inline bool DeleteAndroidContent(std::string_view)
++{
++  return false;
++}
++
++// Dolphin's convention: -1 when the content doesn't exist, -2 for a directory, else the size.
++inline jlong GetAndroidContentSizeAndIsDirectory(std::string_view)
++{
++  return -1;
++}
++
++inline std::string GetAndroidContentDisplayName(std::string_view)
++{
++  return {};
++}
++
++inline std::vector<std::string> GetAndroidContentChildNames(std::string_view)
++{
++  return {};
++}
++
++inline std::vector<std::string> DoFileSearchAndroidContent(std::string_view,
++                                                           std::span<const std::string_view>, bool)
++{
++  return {};
++}
+diff --git a/core/compat/src/Compat.cpp b/core/compat/src/Compat.cpp
+index d34111f2..1c27b3c9 100644
+--- a/core/compat/src/Compat.cpp
++++ b/core/compat/src/Compat.cpp
+@@ -111,6 +111,13 @@ private:
+ 
+ void InitCompat(const std::string& user_dir)
+ {
++#ifdef ANDROID
++  // Dolphin's Common finds Sys/ (Rollback's data, the UI's fonts and art) beside the executable
++  // everywhere but on Android, where it must be told. EmissaryRecomp's app unpacks Sys/ from its APK
++  // and names it in BRAWL_ONLINE_SYS_DIR.
++  if (const char* sys = std::getenv("BRAWL_ONLINE_SYS_DIR"); sys && *sys)
++    File::SetSysDirectory(sys);
++#endif
+   File::SetUserPath(D_USER_IDX, user_dir);
+   File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
+   File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
+diff --git a/core/include/BrawlOnline/Online/User.h b/core/include/BrawlOnline/Online/User.h
+index 9cf89542..4a117d97 100644
+--- a/core/include/BrawlOnline/Online/User.h
++++ b/core/include/BrawlOnline/Online/User.h
+@@ -40,11 +40,15 @@ constexpr char APP_VERSION[] = "0.1.0";
+ 
+ // The platform this build is published for, sent as `platform` with APP_VERSION: the mm server
+ // holds each platform to its own update feed's newest build (the macOS one goes live later, and
+-// so can the arm64 Linux one: its own build and feed, latest-linux-arm64.yml).
++// so can the arm64 Linux one: its own build and feed, latest-linux-arm64.yml). Android is
++// EmissaryRecomp's app only (no Dolphin of ours runs there): mm holds it to the recomp release that
++// has an Android download (server/crates/mm/src/versions.rs).
+ #if defined(_WIN32)
+ constexpr char APP_PLATFORM[] = "win";
+ #elif defined(__APPLE__)
+ constexpr char APP_PLATFORM[] = "mac";
++#elif defined(__ANDROID__)
++constexpr char APP_PLATFORM[] = "android";
+ #elif defined(__aarch64__)
+ constexpr char APP_PLATFORM[] = "linux-arm64";
+ #else
+diff --git a/core/standalone/CMakeLists.txt b/core/standalone/CMakeLists.txt
+index 8ab7e2fa..c5d5f576 100644
+--- a/core/standalone/CMakeLists.txt
++++ b/core/standalone/CMakeLists.txt
+@@ -131,6 +131,8 @@ if(APPLE)
+ endif()
+ if(WIN32)
+   list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerWin.cpp)
++elseif(ANDROID)
++  list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerDroid.cpp)  # logcat (ConsoleListener.h has no colour there)
+ else()
+   list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerNix.cpp)
+ endif()
+@@ -201,6 +203,9 @@ target_link_libraries(brawl_online_common PUBLIC fmt::fmt enet::enet
+ if(WIN32)
+   # qwave: Online/MatchQoS.cpp marks a match's traffic as voice (qWAVE).
+   target_link_libraries(brawl_online_common PUBLIC ws2_32 iphlpapi winmm shlwapi bcrypt qwave)
++elseif(ANDROID)
++  # Bionic has pthreads in libc (no libpthread); log: Common's ConsoleListenerDroid.cpp.
++  target_link_libraries(brawl_online_common PUBLIC log ${CMAKE_DL_LIBS})
+ else()
+   target_link_libraries(brawl_online_common PUBLIC pthread ${CMAKE_DL_LIBS})
+ endif()
