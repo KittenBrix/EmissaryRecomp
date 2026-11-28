@@ -123,14 +123,31 @@ Verified (2026-11-27), x86_64 emulator on the original PC, against **prod**:
   The iPad uses Metal, so this doesn't apply there.
 - The phone must be unlocked with the screen on (the game gets no surface otherwise): `adb shell svc power stayon usb`.
 
-Not yet: the Galaxy S24 Ultra; the arm64 build running natively; on-device creation of the online card (the app
+**Options menu on Android (2026-11-27, built, partly verified).** The runtime's options menu (an ImGui overlay drawn like
+the game's menus: Graphics, Audio, Controls with per-port bindings, vibration, the controller mapping wizard) works on
+a phone: Escape opened it on the Pixel 7 and a tap opened the CONTROLS tab (touch reaches ImGui as SDL's
+touch-to-mouse). A controller opens it with Home, Back+Start, or START held 1 s outside a fight (settings_menu.inc
+PollMenuButton; untested on a phone: no controller was paired). A phone has no Escape/F10, so the system **Back**
+(button or gesture) now does what Escape does (settings_overlay.cpp HandleEvents, menu_kit.h ReadNav AppBack,
+the wizard's cancel). On Android 13+ Back is a predictive-back callback, not a key: GameActivity registers an
+OnBackInvokedCallback that sends SDL KEYCODE_BACK, and the manifest opts in (`android:enableOnBackInvokedCallback`);
+`SDL_ANDROID_TRAP_BACK_BUTTON=1` keeps SDL from finishing the activity. On the Pixel 7 the callback was seen firing
+("system Back: sent to the game as AC_BACK"); the native half was rebuilt after a compile error, and the device was
+unplugged before that build was tried. On Android the footer shows TAP/BACK, and Graphics hides the Display row.
+
+**Galaxy S24 Ultra** (SM-S928U, Snapdragon 8 Gen 3 / SM8650, Android 16): set up with device.ps1 the same day; results
+pending.
+
+Not yet: the S24 Ultra's numbers; on-device creation of the online card (the app
 takes the launcher's card); touch controls (controller/keyboard only); an APK in upstream releases (CI).
 
 ## 5. Next steps
 
 ### A. Real Android devices (from the Windows PC, where the Android toolchain is)
 
-Devices: Galaxy S24 Ultra (Snapdragon 8 Gen 3, Adreno 750), Pixel 6a (Tensor G1, Mali-G78).
+Devices: Galaxy S24 Ultra (Snapdragon 8 Gen 3, Adreno 750), Pixel 7 (done, section 4). Before testing: verify the
+Back-opens-the-menu build (section 4) on a device, and pair a Bluetooth controller to test the Controls tab and the
+mapping wizard.
 1. Developer options -> USB debugging; plug in; accept the prompt. Same Wi-Fi as the PC.
 2. `tools\android\device.ps1 -Install -Account <user.json>` (one device at a time, or `-Serial`). The second prod
    test account is the user's; get its user.json from them, or sign in on the setup screen.
@@ -138,7 +155,7 @@ Devices: Galaxy S24 Ultra (Snapdragon 8 Gen 3, Adreno 750), Pixel 6a (Tensor G1,
    in it). Target: 60 fps windows, game thread well under 16.7 ms, no thermal throttling over 10 minutes.
 4. Online: Direct vs the desktop (section 3's join-room.json, or by hand), `perf.ps1 -NoRestart` during it; the
    core log's `gprb: session ended ... rollbacks, desyncs` and `recomp display:` lines. Then phone vs phone.
-5. Same on the Pixel 6a (the lower bound).
+5. Pixel 7 is the lower bound measured so far (section 4).
 
 ### B. iPadOS / iOS port (on the Mac)
 
@@ -175,7 +192,12 @@ Start:
    build the core for iOS (its `core/standalone` CMake; the Android patch shows the kinds of changes), mm feed entry
    for `ios`. Sign-in: the same accounts API as Android's SetupActivity (`POST /v1/auth/login`).
 7. Controllers: iPadOS supports MFi/Xbox/PlayStation pads through SDL's GameController; that's the first input.
-   Touch controls are a later project.
+   The options menu (Controls tab: bindings, mapping wizard) opens from a controller with Home (iPadOS may keep the
+   Home/guide button for itself: then Back+Start, or START held 1 s) and works by touch (ImGui gets SDL's
+   touch-to-mouse; verified on Android). iPadOS has no Back button: give touch-only players a way to open the menu,
+   e.g. a two- or three-finger tap or a small corner button, routed to the same code as Escape/AC_BACK in
+   settings_overlay.cpp HandleEvents. On Android the footer hints are `#if defined(__ANDROID__)` (settings_menu.inc
+   FooterDraw) and the Display row is hidden: do the same for iOS. Touch controls for playing are a later project.
 8. Measure as on Android: the runtime's `NSMBW_LOG_FPS=1` (set it in the scheme's environment) gives the
    `fps ...: game ... ms` line every 2 s.
 
@@ -190,4 +212,14 @@ Start:
 - Under ARM translation (arm64 APK on an x86_64 emulator) `Os.setenv` doesn't reach native code: `launch.env`.
 - Two copies of one account online kick each other ("Signed in from another game."); Direct refuses your own code.
   A cross-play test needs two accounts.
-- mm sees two devices behind one public IP and hands them each other's LAN address (Slippi's rule).
+- mm sees two devices behind one public IP and hands them each other's LAN address (Slippi's rule). A desktop whose
+  launcher has "Network for online games" set to a virtual adapter (`[Online] ForceLanIP = True`, `LanIP =
+  172.x.x.x/20`) advertises that address and can't be reached from a phone on the same Wi-Fi: turn it off.
+- Mali GPUs (most Pixels, Exynos/MediaTek phones) lack Vulkan shaderClipDistance; SDL_GPU must be told it isn't
+  needed (aurora gpu.cpp, Android only).
+- `build.ps1` failing at the native step still leaves the previous `libmain.so` staged: check the build's exit code
+  (or that a new string is in the library) before installing; a `-SkipNative` APK after a failed native build ships
+  the old library.
+- The native build compiles a copy of the sources in `build/source` (synced by the translate step).
+- `runtime/src/main.cpp`'s Android SDL_main has no SDL headers: set SDL hints there with `setenv` (SDL reads a hint
+  from the environment variable of the same name).

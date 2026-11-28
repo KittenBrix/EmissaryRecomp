@@ -1733,6 +1733,9 @@ void ApplyAndroidLaunchEnvironment() {
 // SDL's Android activity loads libmain.so and runs the game through its exported SDL_main.
 extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {
     ApplyAndroidLaunchEnvironment();
+    // The system Back button or gesture belongs to the game: it opens and works the options menu (settings_overlay.cpp,
+    // AC_BACK as Escape) instead of closing the activity.
+    setenv("SDL_ANDROID_TRAP_BACK_BUTTON", "1", 1);  // SDL_HINT_ANDROID_TRAP_BACK_BUTTON: SDL reads a hint from its env var too
     return RuntimeMain(argc, argv);
 }
 #elif defined(MKW_ENGINE_MODULE)

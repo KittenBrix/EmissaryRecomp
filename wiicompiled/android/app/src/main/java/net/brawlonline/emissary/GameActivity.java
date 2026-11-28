@@ -4,14 +4,17 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.system.Os;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
 
 import org.libsdl.app.SDLActivity;
 
@@ -58,6 +61,16 @@ public final class GameActivity extends SDLActivity {
         }
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // The system Back (button or gesture) opens and works the game's options menu (settings_overlay.cpp takes SDL's
+        // AC_BACK as Escape). From Android 13, with predictive back, the system hands Back to a callback instead of
+        // sending the activity a key (Android 17 calls it a key gesture), so SDL never saw it: the callback sends the key.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !mBrokenLibraries) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> {
+                Log.i(TAG, "system Back: sent to the game as AC_BACK");
+                SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_BACK);
+                SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_BACK);
+            });
+        }
     }
 
     /** SDL is linked into libmain.so, so that one library is all there is to load. */

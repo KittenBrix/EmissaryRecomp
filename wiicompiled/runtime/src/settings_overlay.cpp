@@ -2338,7 +2338,10 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         // Escape opens the options menu, as a PC game's Escape does (Sarah's board, card 797); open, it is the menu's
         // Back (MK::ReadNav), which closes it from the tabs. It closes the quit prompt and a controller's mapping wizard
         // first, and stays the game's when a player has bound it to a button.
-        if (!g_rebind.active && IsToggleKey(ev->sdl, SDL_SCANCODE_ESCAPE)) {
+        // Android: the system Back button or gesture (SDL's AC_BACK; SDL_HINT_ANDROID_TRAP_BACK_BUTTON keeps it from
+        // closing the activity) is Escape: a phone has no Escape or F10, so Back is how the menu opens without a
+        // controller.
+        if (!g_rebind.active && (IsToggleKey(ev->sdl, SDL_SCANCODE_ESCAPE) || IsToggleKey(ev->sdl, SDL_SCANCODE_AC_BACK))) {
             if (g_exitPromptOpen) {
                 g_exitPromptOpen = false;
             } else if (!g_topBarVisible && !wizardWasActive && !OnlineMenu::IsOpen() && !StartupScreenVisible() &&

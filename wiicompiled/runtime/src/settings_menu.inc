@@ -69,12 +69,14 @@ void OpenFolder(const std::filesystem::path& folder) {
 void GraphicsRows(std::vector<MenuRow>& rows) {
     static constexpr const char* kModes[] = {"WINDOW", "BORDERLESS", "FULLSCREEN"};
     g_displayMode = static_cast<int>(aurora_get_display_mode());
+#if !defined(__ANDROID__)  // a phone's game is always the whole screen: no window to switch to
     rows.push_back({"Display", kModes[std::clamp(g_displayMode, 0, 2)], "F11 also switches between a window and fullscreen.",
                     [](int step) {
                         aurora_set_display_mode(static_cast<AuroraDisplayMode>(Cycle(g_displayMode, step, 3)));
                         g_displayMode = static_cast<int>(aurora_get_display_mode());
                         RuntimeConfigFile::SetDisplayMode(std::string(kDisplayModeConfigNames[static_cast<size_t>(g_displayMode)]));
                     }});
+#endif
     QualityRow(rows);
     int res = 0;
     for (size_t i = 0; i < kResolutions.size(); ++i) if (std::fabs(kResolutions[i].scale - g_resolutionScale) < 0.001f) res = static_cast<int>(i);
@@ -756,7 +758,12 @@ void FooterDraw(const MK::Canvas& c) {
     const bool pad = MK::LastInputController();
     const Prompt controller[] = {{0, "A", 0x1FA88AFFu, "choose"}, {1, "<>", 0x4A5272FFu, "change"},
                                  {0, "B", 0xD8392BFFu, "back"}, {1, "START", 0x6A7090FFu, "close"}};
+#if defined(__ANDROID__)
+    // A phone: touch and the system Back (settings_overlay.cpp HandleEvents), not a keyboard's keys.
+    const Prompt keyboard[] = {{2, "TAP", 0, "choose"}, {2, "<>", 0, "change"}, {2, "BACK", 0, "back"}, {2, "RESUME", 0, "close"}};
+#else
     const Prompt keyboard[] = {{2, "ENTER", 0, "choose"}, {2, "<>", 0, "change"}, {2, "ESC", 0, "back"}, {2, "F10", 0, "close"}};
+#endif
     const Prompt* list = pad ? controller : keyboard;
     constexpr float kWordSize = 15, kGap = 7, kSpace = 30;
     float total = 0;
