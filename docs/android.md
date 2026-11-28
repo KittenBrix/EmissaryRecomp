@@ -137,7 +137,12 @@ fires. On Android, guest fiber stacks are carved out of the host thread's own st
 saved fiber stacks writes over live host frames. This is the manual quick save feature; rollback uses the snapshot
 store, whose tests pass.
 
-### Galaxy S24 Ultra: render encoding is the bottleneck
+### Galaxy S24 Ultra: render encoding (no bottleneck once the debug layer is gone)
+
+Measured again with the debug settings cleared and the layer file deleted (same replay, `AURORA_FRAME_WORKER_STATS=1`):
+the frame worker's encode is 5.1 ms a frame on Samsung's driver and 11.1 ms on Turnip, and the replay holds 60 FPS on
+both (it was 35 and 50 ms with the layer). Samsung's driver is the faster one; Turnip stays the option for the
+rendering bugs it was added for.
 
 **Correction (later the same day): these Galaxy numbers were taken with the Khronos validation layer loaded.** The
 global GPU debug settings from the CSS-icon investigation (`enable_gpu_debug_layers`, `gpu_debug_app`,
@@ -147,11 +152,12 @@ Clear them (`adb shell settings delete global enable_gpu_debug_layers`, and the 
 `gpu_debug_layers`) before measuring; deleting the layer file alone makes the app abort at start (HWUI cannot create its
 Vulkan instance with a requested layer missing). The measurements below stand only as with-the-layer figures.
 
-With `AURORA_FRAME_WORKER_STATS=1`, aurora's frame worker logs its stages. On the Galaxy, recording a Brawl frame's
+With the layer loaded (the history): with `AURORA_FRAME_WORKER_STATS=1`, aurora's frame worker logs its stages. On the Galaxy, recording a Brawl frame's
 Vulkan commands (about 9,500 draws) takes 35 ms on the stock driver and 45-50 ms on Turnip, so the game runs at
 20-27 FPS whatever the game code costs; the GPU is about a third busy. The Pixel 7 plays the same replay at 60 FPS. The
 Galaxy also caps its clocks (cpu7, a 3.4 GHz Cortex-X4, at 1.9-2.3 GHz, and seen at 902 MHz under this load).
 SDL's uniform buffers are 1 MiB on Android (AuroraSDL3Patches.cmake; a new descriptor set every ~13 draws before):
 -10% encode on Turnip, -3% on the stock driver. Declaring the app a game (`android:appCategory`) did not help.
-Next: a CPU profile of the frame worker (simpleperf needs `adb shell setprop security.perf_harden 0`).
+A CPU profile of the frame worker (simpleperf, run from `adb shell` with `--app`, after `setprop
+security.perf_harden 0`) is what showed the layer.
 
