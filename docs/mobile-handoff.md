@@ -135,8 +135,20 @@ OnBackInvokedCallback that sends SDL KEYCODE_BACK, and the manifest opts in (`an
 ("system Back: sent to the game as AC_BACK"); the native half was rebuilt after a compile error, and the device was
 unplugged before that build was tried. On Android the footer shows TAP/BACK, and Graphics hides the Display row.
 
-**Galaxy S24 Ultra** (SM-S928U, Snapdragon 8 Gen 3 / SM8650, Android 16): set up with device.ps1 the same day; results
-pending.
+**Galaxy S24 Ultra** (SM-S928U, Snapdragon 8 Gen 3 / SM8650, Adreno 750, Android 16), 2026-11-27:
+- Menus: a steady 60 fps (44 of 44 two-second windows at 59.9), no thermal change.
+- Direct vs the desktop Dolphin over the LAN: 27 s to game set at 59.7 frames/s, 0 desyncs, frame pacing sd 3.3 ms
+  (Pixel 7: 5.4); this side never rolled back in that game, so its rollback cost is still unmeasured.
+- Back opens and closes the options menu (verified here). A KEYCODE_BACK sent from the back callback never reached
+  the menu (cause not found); the callback sends Escape, which works.
+- **Open bug: the character select's icons don't draw on Adreno** (the grid's slots are empty; the big portrait of
+  the hovered fighter draws; the Pixel 7's Mali draws them all). Not data: the SD reads of menu2/sc_selcharacter*.pac
+  succeed. Not BC textures (aurora decodes GX CMPR to RGBA; BC is only for HD packs), not safe vertex fetch
+  (`nosafefetch`), not the FIFO path (`fifo`); `immediate` crashes on Adreno. Next: find the icons' GX texture
+  format and TEV setup (harness on the desktop build: the CSS draws), dump the shaders (`AURORA_GFX_FLAGS=dumpshaders`)
+  and capture a frame with Android GPU Inspector on the Galaxy. iPads (Metal) won't share it, but check there too.
+- Developer variables on a device: `files/data/debug.env` (NAME=value lines) is added to launch.env at each start
+  (Online.java), e.g. `AURORA_GFX_FLAGS=...`; device.ps1-style: push to /data/local/tmp, `run-as ... cp`.
 
 Not yet: the S24 Ultra's numbers; on-device creation of the online card (the app
 takes the launcher's card); touch controls (controller/keyboard only); an APK in upstream releases (CI).
@@ -220,6 +232,8 @@ Start:
 - `build.ps1` failing at the native step still leaves the previous `libmain.so` staged: check the build's exit code
   (or that a new string is in the library) before installing; a `-SkipNative` APK after a failed native build ships
   the old library.
+- `adb exec-in run-as ... cat > file` with a large stdin (a 2 GB card, a tar of the disc) stalls over USB on real
+  phones: device.ps1 pushes to /data/local/tmp and copies with `run-as cp`.
 - The native build compiles a copy of the sources in `build/source` (synced by the translate step).
 - `runtime/src/main.cpp`'s Android SDL_main has no SDL headers: set SDL hints there with `setenv` (SDL reads a hint
   from the environment variable of the same name).

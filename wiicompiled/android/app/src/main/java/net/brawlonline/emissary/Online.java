@@ -150,6 +150,13 @@ final class Online {
             // Dolphin's Common needs Sys/ named on Android (core/compat/src/Compat.cpp): the APK's, unpacked.
             env.append("BRAWL_ONLINE_SYS_DIR=").append(sysDir(c).getAbsolutePath()).append('\n');
         }
+        // A developer's own variables (AURORA_GFX_FLAGS, NSMBW_LOG_FPS, ...): files/data/debug.env, NAME=value lines, kept
+        // across starts (adb: run-as ... to write it). launch.env is rewritten each start; SDL_main reads it.
+        final File debugEnv = new File(data, "debug.env");
+        if (debugEnv.isFile()) {
+            env.append("# from debug.env\n").append(readText(debugEnv)).append('\n');
+            Log.i(TAG, "debug.env added to the launch environment");
+        }
         writeText(new File(data, "launch.env"), env.toString());
         try {
             if (online) {

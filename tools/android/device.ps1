@@ -9,7 +9,7 @@ Why internal storage: on a device without root, files adb pushes into the app's 
 (Android/data/net.brawlonline.emissary/files) stay the shell's, and the game can't read them (on the emulator,
 online.ps1 hands them over with adb root). `run-as` (the debug APK is debuggable) runs as the app itself and can
 write its internal storage: folders go by `adb push` to /data/local/tmp and `run-as cp` from there (a tar piped
-into `adb exec-in` stalled over USB on a Pixel 7), single files by `adb exec-in run-as ... cat`; every copy is
+into `adb exec-in` stalled over USB on a Pixel 7), the 2 GB card the same way, small files by `adb exec-in run-as ... cat`; every copy is
 checked by size before its stamp is written. Once files/data exists in internal storage the app (GameActivity.dataDir) and the
 runtime (host_platform.cpp AndroidAppDirectory) use it instead of the external folder.
 
@@ -141,7 +141,13 @@ if (-not $Offline) {
     if ($Force -or (AsApp "cat $data/sd.raw.online 2>/dev/null; true") -ne $cardStamp) {
         "copying the online card ($([math]::Round($item.Length / 1MB)) MB)..."
         AsApp "rm -f $data/sd.raw.online $data/sd.raw; rm -rf $data/Codes" | Out-Null
-        RunCmd "$adbCmd exec-in run-as $package sh -c `"cat > $data/sd.raw`" < `"$card`""
+        # adb push + run-as cp, as the folders go: a 2 GB file streamed into `adb exec-in` stalled too (77 MB in, on a
+        # Galaxy S24 Ultra).
+        $tmp = '/data/local/tmp/emissary-sd.raw'
+        Adb @('push', $card, $tmp) | Select-Object -Last 1
+        Adb @('shell', "chmod a+r $tmp") | Out-Null
+        AsApp "cp $tmp $data/sd.raw" | Out-Null
+        Adb @('shell', "rm -f $tmp") | Out-Null
         $size = AsApp "stat -c %s $data/sd.raw"
         if ($size -ne "$($item.Length)") { throw "online card incomplete on the device: $size of $($item.Length) bytes" }
         PushText "$cardStamp`n" "$data/sd.raw.online"

@@ -63,12 +63,14 @@ public final class GameActivity extends SDLActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The system Back (button or gesture) opens and works the game's options menu (settings_overlay.cpp takes SDL's
         // AC_BACK as Escape). From Android 13, with predictive back, the system hands Back to a callback instead of
-        // sending the activity a key (Android 17 calls it a key gesture), so SDL never saw it: the callback sends the key.
+        // sending the activity a key (Android 17 calls it a key gesture), so SDL never saw it: the callback sends one.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !mBrokenLibraries) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> {
-                Log.i(TAG, "system Back: sent to the game as AC_BACK");
-                SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_BACK);
-                SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_BACK);
+                // As Escape: a KEYCODE_BACK sent this way never reached the game (Galaxy S24 Ultra, Android 16), and
+                // Escape is the same thing to the menu (open, back, cancel the mapping wizard).
+                Log.i(TAG, "system Back: sent to the game as Escape");
+                SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_ESCAPE);
+                SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_ESCAPE);
             });
         }
     }
