@@ -159,12 +159,31 @@ void SnapshotRestore(int key) {
     // replays deferred draws from resource display lists, vertex and matrix arrays in guest memory (g3d_native.cpp,
     // G3D_NATIVE_ASYNC=2), and only a GX sync orders those reads before the memory is reused. Without one, a rollback
     // every frame (the rollback benchmark's sync test) had the worker walk display lists of garbage length.
+    // BRAWL_SNAPSHOT_TIMING=1: every 600 loads, how long a load spent in each step (stderr).
+    static const bool timing = std::getenv("BRAWL_SNAPSHOT_TIMING") != nullptr;
+    using TimingClock = std::chrono::steady_clock;
+    const auto t0 = timing ? TimingClock::now() : TimingClock::time_point{};
     aurora_gx_sync();
+    const auto t1 = timing ? TimingClock::now() : TimingClock::time_point{};
     BrawlDirtyMemory::MarksRestored(s.markSequences.at(key));
     const auto& dirty = s.watch->Capture(s.total, s.store->Jobs());
+    const auto t2 = timing ? TimingClock::now() : TimingClock::time_point{};
     auto read = [cursor = size_t{0}](size_t offset, uint8_t* out, size_t n) mutable { s_snap.Transfer<false>(cursor, offset, out, n); };
     auto write = [cursor = size_t{0}](size_t offset, const uint8_t* in, size_t n) mutable { s_snap.Transfer<true>(cursor, offset, const_cast<uint8_t*>(in), n); };
     s.store->Restore(key, s.anchor, dirty, read, write);
+    if (timing) {
+        static double sync = 0, capture = 0, restore = 0;
+        static unsigned loads = 0;
+        const auto t3 = TimingClock::now();
+        const auto ms = [](TimingClock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        sync += ms(t1 - t0), capture += ms(t2 - t1), restore += ms(t3 - t2);
+        if (++loads == 600) {
+            std::fprintf(stderr, "[snapshot] 600 loads avg: gx sync %.3f ms, dirty capture %.3f ms, restore %.3f ms\n",
+                         sync / loads, capture / loads, restore / loads);
+            sync = capture = restore = 0;
+            loads = 0;
+        }
+    }
     // Capture consumed the marks; the direct restore copies do not set new ones.
     s.anchor = key;
 }

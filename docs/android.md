@@ -65,3 +65,57 @@ told to update). Game reports, speed checks and logs show the platform and engin
 Not done: making the online card on the device (installing the plugin onto a plain P+ card needs a FAT32
 writer; the app takes the launcher's card), touch controls (a controller or keyboard plays), and an APK in
 the releases (CI).
+
+## Performance and rollback (2026-11-28)
+
+Measured on a Pixel 7 (Tensor G2, Android 17) with today's Galaxy-vs-desktop replay through the rollback benchmark's
+probe (`tools/rollback_bench`), every frame rolled back 4 (`PPR_UNIFIED_BENCH_REPLAY=4`, unthrottled). The core logs a
+`gprb frame cost` line every 600 frames (`files/data/User/Logs/dolphin.log`).
+
+| build | re-run frame | shown frame | state load |
+|---|---|---|---|
+| flat memory (before) | 13.4 ms | 16.0 ms | 6.4 ms |
+| lean memory | 11.6 ms | 16-18 ms | 6.4 ms |
+| lean memory + P+ code variants | 7.9-8.6 ms | 11.6-13.0 ms | 2.9-5.2 ms |
+
+A desktop re-run frame is ~1.7 ms. Without variants, P+'s patched functions run in the interpreter (~1,900 calls and
+290K guest instructions a frame); with them, 22 calls. Saves stay under 0.7 ms. Most of a load is
+`aurora_gx_sync` (waiting for the GX thread to finish the frame just shown); the restore itself is ~1 ms
+(`BRAWL_SNAPSHOT_TIMING=1` splits it). Skipping re-run frames' draws in aurora did not shorten that wait.
+
+An online Direct on the final build (Pixel 7 vs Dolphin on the same LAN, 23 ms round trip, input delay 1): 59.9-60 fps,
+rollbacks on 0.2-1.3% of frames (depth 1, now and then 2), ~15 ms a rollback, no desync. Android's online input delay
+defaults to 3 frames, which makes them rarer still.
+
+What the build does:
+
+- **Lean memory** (`-DMKW_FLAT_MEMORY=OFF -DMKW_LEAN_MEMORY=ON`, stated in `build.ps1`): upstream's default; a build
+  folder configured before it stays on flat memory unless told. Also halves the APK (563 -> 283 MB).
+- **P+ code variants** (`build.ps1 -CodeVariants <spec.txt>`, or `EMISSARY_CODE_VARIANTS`): see below. Without a spec
+  the build works, only slower.
+- **Performance hints** (`src/android_perf_hint.cpp`, Android 13+): each presented frame reports the game thread's work
+  (less the pacing's sleeps) against 16.7 ms, so the kernel raises the clock from the first heavy frame (a rollback)
+  instead of a few frames later. `BRAWL_PERF_HINT=0` turns it off, `=log` logs what it reports.
+
+### Making the code-variant spec on a phone
+
+The spec is Project+'s code as it sits in memory: it stays out of this repository (keep it under `build/`). On a
+build without variants, with the app set up (`device.ps1`) and a Brawl Online replay pushed to the app's files:
+
+1. `files/data/bench/comm.json`: `{"commandId": "vdump", "replay": "<app files>/data/bench/r.brep"}`.
+2. `files/data/debug.env`: `BRAWL_ONLINE_REPLAY_COMM=<that comm.json>`, `BRAWL_PAD_SCRIPT=nosuchscene+99999:A`,
+   `BRAWL_DUMP_ON_SCENE=scMelee:80001800-80003000,80550000-80566000,80566000-80580000,80004000-80406500,80673F00-80B85000,81050000-81070000:<app files>/data/vdump/pp`.
+3. Start the app; when `comm.json.status.json` says `"at_end": true`, pull `vdump/pp_*.bin` and the run's
+   `Logs/<run>/console.log`.
+4. `python wiicompiled/projects/brawl/tools/gen_variant_spec.py build/source/wiicompiled <dumps>/pp <out> --patched-log
+   console.log` (against the translated source of a build without variants), then build with
+   `-CodeVariants <out>/spec.txt`.
+
+A new P+ card or plugin leaves the variants whose code changed to the interpreter until the spec is made again.
+
+### Measuring on a device
+
+`build.ps1 -BenchProbe` puts the benchmark's probe in the core (inert unless `PPR_UNIFIED_BENCH_OUTPUT` is set); a
+replay played through `BRAWL_ONLINE_REPLAY_COMM` with `BRAWL_UNTHROTTLED=1`, `PPR_GPRB_NO_FRAME_COST=1`,
+`PPR_UNIFIED_BENCH_REPLAY=<distance>`, `PPR_UNIFIED_BENCH_REGION_SET=gp-v29` and `PPR_UNIFIED_BENCH_OUTPUT=<csv>` runs
+as a sync test (every frame rolled back, desyncs reported). A build without `-BenchProbe` takes the probe out again.

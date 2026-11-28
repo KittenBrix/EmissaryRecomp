@@ -21,6 +21,12 @@ param(
     [switch]$Install,
     [switch]$SkipNative,
     [switch]$KeepGoing,
+    # The rollback benchmark's probe in the core (tools/rollback_bench/bench.py instrument): for measuring re-runs on a
+    # device (PPR_UNIFIED_BENCH_* in debug.env, a replay through BRAWL_ONLINE_REPLAY_COMM).
+    [switch]$BenchProbe,
+    # Project+'s code variants (docs/performance.md): a spec.txt made with tools/pplus_variants.py, or on a phone as
+    # docs/android.md says. Default: EMISSARY_CODE_VARIANTS when set. Never public (P+'s code); keep it under build/.
+    [string]$CodeVariants = $env:EMISSARY_CODE_VARIANTS,
     # arm64-v8a (phones), or x86_64 (the emulator, natively: no ARM translation; SSE4.2 baseline, as
     # emulators hide AVX). Each ABI has its own build directory and jniLibs folder; the APK carries
     # every ABI built so far, and a device runs its preferred one.
@@ -69,7 +75,15 @@ $ninja = Join-Path $toolchain 'Ninja\ninja.exe'
 
 if (-not $SkipNative) {
     # 1. Translation (host).
-    Run 'translate.log' 'python' @((Join-Path $root 'tools\build.py'), '--cmake', $cmake, "--jobs=$Jobs", '--translate-only')
+    $translate = @((Join-Path $root 'tools\build.py'), '--cmake', $cmake, "--jobs=$Jobs", '--translate-only')
+    if ($CodeVariants) {
+        $translate += @('--code-variants', (Resolve-Path $CodeVariants).Path)
+        "code variants: $CodeVariants"
+    }
+    $savedVariants = $env:EMISSARY_CODE_VARIANTS
+    $env:EMISSARY_CODE_VARIANTS = $null  # only what -CodeVariants says
+    Run 'translate.log' 'python' $translate
+    $env:EMISSARY_CODE_VARIANTS = $savedVariants
 
     # Brawl Online's core, in-process (as the desktop releases): at brawl_online.lock's commit, or a
     # brawlonline.net checkout given with -BrawlOnline.
@@ -90,6 +104,16 @@ if (-not $SkipNative) {
         if (-not $applied) {
             Run 'patch-core.log' $git @('-C', $core, 'apply', '--whitespace=nowarn', $patch)
             'core: brawl-online-core-android.patch applied'
+        }
+        # -BenchProbe: the rollback benchmark's probe and replay hand-over in the core (tools/rollback_bench; inert
+        # unless PPR_UNIFIED_BENCH_OUTPUT is set). Without it, a probe left by an earlier build is taken out.
+        $session = 'core/src/Rollback/GameplaySession.cpp'
+        if ($BenchProbe) {
+            Run 'bench-probe.log' 'python' @((Join-Path $root 'tools\rollback_bench\bench.py'), 'instrument', $core)
+            'core: rollback benchmark probe in'
+        } elseif (Select-String -Quiet -SimpleMatch 'UNIFIED_BENCH_INSTRUMENTED' (Join-Path $core $session)) {
+            Run 'bench-probe.log' $git @('-C', $core, 'checkout', '--', $session)
+            'core: rollback benchmark probe taken out'
         }
     } else {
         $core = (Resolve-Path $BrawlOnline).Path
@@ -114,7 +138,11 @@ if (-not $SkipNative) {
             "-DPython3_EXECUTABLE=$(CMakePath (Join-Path $toolchain 'py312\tools\python.exe'))",
             "-DMKW_TRANSLATED_COMPILE_JOBS=$Jobs",
             "-DBRAWL_ONLINE_ROOT=$(CMakePath $core)", "-DBRAWL_ONLINE_APP_VERSION=$($lock.appVersion)",
-            '-DMKW_RELEASE_VERSION='
+            '-DMKW_RELEASE_VERSION=',
+            # Lean memory (one masked window, inline dirty marks, no write traps), as upstream's default; stated so a
+            # build folder configured before that default (flat memory) changes too. On a Pixel 7 it made rollback
+            # re-runs 13% faster and halved the APK (docs/android.md).
+            '-DMKW_FLAT_MEMORY=OFF', '-DMKW_LEAN_MEMORY=ON'
         ) + $(if ($Abi -eq 'x86_64') { @('-DMKW_HOST_ISA=v2') } else { @() }) + $NativeArgs
         Run 'android-configure.log' $cmake $configure
         $buildArgs = @('--build', $androidBuild, '--target', 'WiiCompiled', '--parallel', "$Jobs")

@@ -20,6 +20,9 @@
 #include "platform/host_platform.h"
 #include "runtime_log.h"
 #include "ppc_interpreter.h"
+#if defined(__ANDROID__)
+#include "android_perf_hint.h"
+#endif
 
 #include <dolphin/gx/GXAurora.h>
 #include <dolphin/vi.h>
@@ -1155,6 +1158,20 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         s_lastDvd = dvdTotal;
         s_lastDvdReads = dvdReads;
         const Clock::time_point now = Clock::now();
+#if defined(__ANDROID__)
+        {
+            // Android's performance hints (android_perf_hint.cpp): the frame's work, less the deterministic clock's
+            // sleeps inside it (an online match's pacing), against a 60 Hz frame.
+            static uint64_t s_lastPacingNs = 0;
+            const uint64_t pacingNs = DetClock::PacingNanoseconds();
+            if (s_lastEnd != Clock::time_point{}) {
+                const int64_t work = std::chrono::duration_cast<std::chrono::nanoseconds>(paceStart - s_lastEnd).count() -
+                                     static_cast<int64_t>(pacingNs - s_lastPacingNs);
+                AndroidPerfHint::ReportFrame(work, 16'683'333);
+            }
+            s_lastPacingNs = pacingNs;
+        }
+#endif
         if (s_lastEnd != Clock::time_point{}) {
             const double frame = ms(now - s_lastEnd);
             if (now - s_windowStart > std::chrono::minutes(1)) {
