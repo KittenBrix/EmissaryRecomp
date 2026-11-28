@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -72,6 +73,33 @@ uint64_t calc_texture_size(SDL_GPUTextureFormat format, u32 width, u32 height, u
     total += mipBytes;
   }
   return total;
+}
+
+// Reads a static RGBA8 texture's top level back from the GPU and logs how many pixels have alpha (AURORA_READBACK_TEX).
+void debug_readback(const TextureRef& ref, const char* tag, size_t uploaded) noexcept {
+  const uint32_t pixelCount = ref.size.width * ref.size.height;
+  if (!ref.texture || ref.format != SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) return;
+  if (auto download = gpu::create_transfer_buffer(false, pixelCount * 4)) {
+    gpu::Encoder enc;
+    gpu::download_from_texture(enc, *ref.texture, 0, 0, ref.size.width, ref.size.height, *download, 0, ref.size.width);
+    SDL_GPUFence* fence = enc.submit_with_fence();
+    if (fence != nullptr) {
+      SDL_WaitForGPUFences(gpu::g_device, true, &fence, 1);
+      SDL_ReleaseGPUFence(gpu::g_device, fence);
+    }
+    const auto* pixels = static_cast<const uint8_t*>(SDL_MapGPUTransferBuffer(gpu::g_device, download->handle, false));
+    if (pixels != nullptr) {
+      size_t alpha = 0, rgb = 0;
+      for (uint32_t i = 0; i < pixelCount; ++i) {
+        alpha += pixels[i * 4 + 3] != 0;
+        rgb += (pixels[i * 4] | pixels[i * 4 + 1] | pixels[i * 4 + 2]) != 0;
+      }
+      Log.info("readback [{}] {} {}x{} mips {}: uploaded alpha>0 {}, gpu alpha>0 {} rgb>0 {} first {:02x}{:02x}{:02x}{:02x}",
+               tag, static_cast<const void*>(ref.texture->handle), ref.size.width, ref.size.height, ref.mipCount,
+               uploaded, alpha, rgb, pixels[0], pixels[1], pixels[2], pixels[3]);
+      SDL_UnmapGPUTransferBuffer(gpu::g_device, download->handle);
+    }
+  }
 }
 
 TextureHandle new_static_texture_2d(uint32_t width, uint32_t height, uint32_t mips, u32 format, ArrayRef<uint8_t> data,
@@ -154,6 +182,19 @@ TextureHandle new_static_texture_2d(uint32_t width, uint32_t height, uint32_t mi
   if (data.size() != UINT32_MAX && offset < data.size()) {
     Log.warn("new_static_texture_2d[{}]: texture used {} bytes, but given {} bytes", label, offset, data.size());
   }
+  // AURORA_READBACK_TEX=<label part>: reads the top level of the first static RGBA8 textures whose label holds it back
+  // from the GPU right after the upload and logs how many pixels have alpha (diagnosis: the Galaxy S24 Ultra's character
+  // select icons sample as empty though the data uploaded is right).
+  static const char* readbackLabel = std::getenv("AURORA_READBACK_TEX");
+  static int readbacks = 0;
+  if (readbackLabel != nullptr && readbacks < 80 && label != nullptr && std::strstr(label, readbackLabel) != nullptr &&
+      ref.format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM) UNLIKELY {
+    ++readbacks;
+    const uint32_t pixelCount = ref.size.width * ref.size.height;
+    size_t uploaded = 0;
+    for (size_t i = 0; i < pixelCount && i * 4 + 3 < data.size(); ++i) uploaded += data.data()[i * 4 + 3] != 0;
+    debug_readback(ref, label, uploaded);
+  }
   return handle;
 }
 
@@ -167,7 +208,16 @@ TextureHandle new_dynamic_texture_2d(uint32_t width, uint32_t height, uint32_t m
       .height = height,
       .depthOrArrayLayers = 1,
   };
-  auto texture = gpu::create_texture_2d(width, height, format, SDL_GPU_TEXTUREUSAGE_SAMPLER, label, mips);
+  // AURORA_TEX_TARGET_USAGE=1: also a colour target, which changes how a driver lays the image out (diagnosis: the
+  // Galaxy S24 Ultra's character select icons sample as empty though a copy of them reads back right).
+  // AURORA_TEX_STORAGE_USAGE=1: also storage-readable (drivers then usually store it uncompressed).
+  static const bool targetUsage = std::getenv("AURORA_TEX_TARGET_USAGE") != nullptr;
+  static const bool storageUsage = std::getenv("AURORA_TEX_STORAGE_USAGE") != nullptr;
+  const bool rgba8 = format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+  const SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_SAMPLER |
+                                         (targetUsage && rgba8 ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0) |
+                                         (storageUsage && rgba8 ? SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ : 0);
+  auto texture = gpu::create_texture_2d(width, height, format, usage, label, mips);
   return std::make_shared<TextureRef>(std::move(texture), size, format, mips, gxFormat);
 }
 

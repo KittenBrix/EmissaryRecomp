@@ -1,4 +1,8 @@
 #include "gpu.hpp"
+#if defined(AURORA_ADRENOTOOLS)
+#include <adrenotools/driver.h>
+#include <dlfcn.h>
+#endif
 #include "shader.hpp"
 
 #include <algorithm>
@@ -18,6 +22,7 @@
 #include <aurora/render_size_limits.hpp>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_vulkan.h>
 
@@ -749,7 +754,8 @@ static void choose_gpu_compat() {
     reason = qualcomm ? "on (auto: Qualcomm Adreno)" : mobile ? "on (auto: mobile GPU)" : "off (auto)";
   }
   g_shaderDebug = (gfx_flag("notex") ? ShaderDebugNoTextures : 0u) |
-                  (gfx_flag("uvvis") ? ShaderDebugTexCoords : 0u) |
+                  (gfx_flag("uvvis") ? ShaderDebugTexCoords : 0u) | (gfx_flag("texsize") ? ShaderDebugTexSize : 0u) | (gfx_flag("fetchuv") ? ShaderDebugFetchUv : 0u) |
+                  (gfx_flag("lod0") ? ShaderDebugLod0 : 0u) |
                   (gfx_flag("dumpshaders") ? ShaderDebugDumpSource : 0u);
   Log.info("GPU compatibility vertex fetch {} on {}", reason, g_adapterName);
 }
@@ -1442,6 +1448,43 @@ static void log_foreign_modules(const char* when) noexcept {
   Log.info("Other programs' DLLs in the game {}: {}", when, count == 0 ? std::string("none") : list);
 #else
   (void)when;
+#endif
+}
+
+void load_custom_vulkan_driver() noexcept {
+#if defined(AURORA_ADRENOTOOLS)
+  static bool done = false;
+  if (done) {
+    return;
+  }
+  done = true;
+  const char* path = std::getenv("AURORA_VULKAN_DRIVER");
+  if (path == nullptr || *path == '\0') {
+    return;
+  }
+  const std::string full(path);
+  const size_t slash = full.rfind('/');
+  if (slash == std::string::npos) {
+    Log.error("AURORA_VULKAN_DRIVER must be a full path: {}", full);
+    return;
+  }
+  const std::string dir = full.substr(0, slash + 1);
+  const std::string name = full.substr(slash + 1);
+  // The hook libraries (libmain_hook.so, ...) sit next to the driver unless AURORA_VULKAN_HOOKS names their folder.
+  const char* hooksEnv = std::getenv("AURORA_VULKAN_HOOKS");
+  std::string hooks = hooksEnv != nullptr && *hooksEnv != '\0' ? std::string(hooksEnv) : dir;
+  if (hooks.back() != '/') {
+    hooks += '/';
+  }
+  void* handle = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, nullptr, hooks.c_str(), dir.c_str(),
+                                            name.c_str(), nullptr, nullptr);
+  if (handle == nullptr) {
+    Log.error("Custom Vulkan driver {} failed to load (dlerror: {}); using the system driver", full,
+              dlerror() != nullptr ? dlerror() : "none");
+    return;
+  }
+  SDL_SetPointerProperty(SDL_GetGlobalProperties(), "WiiCompiled.vulkan.loader_handle", handle);
+  Log.info("Custom Vulkan driver loaded: {}", full);
 #endif
 }
 

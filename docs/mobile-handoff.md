@@ -144,7 +144,18 @@ unplugged before that build was tried. On Android the footer shows TAP/BACK, and
 - Vulkan 1.1 instance on Android (aurora gpu.cpp): aurora's shaders are SPIR-V 1.3, which a Vulkan 1.0 instance (SDL's
   default) doesn't allow; the Khronos validation layer (VUID-VkShaderModuleCreateInfo-pCode-08737) is clean since.
 - FPS counter on by default on Android (`[video] show_fps`; the options menu still turns it off).
-- **Open bug: the character select's icons don't draw on Adreno**. Narrowed on 2026-11-27 with the validation layer
+- **Character select icons on Adreno: Qualcomm's driver bug; Turnip draws them (2026-11-28).** Further diagnostics
+  showed the textures correct on the GPU (readback after upload and seconds later), bound by the icon draws, and the
+  geometry fine, but every texture-derived value in the icon shader (hash e1f92c2e17d63ddf) comes out 0, even with another
+  draw's known-good texture swapped in. On Mesa Turnip (v26.0.0 R8) the icons draw. Fix shipped as an option:
+  Settings > Graphics > **GPU driver: SYSTEM / TURNIP (MESA)** (`[video] gpu_driver`), shown on Adreno GPUs only. The APK
+  bundles Turnip and libadrenotools' hook libraries in `assets/runtime/gpu_drivers/turnip/` (build.ps1 downloads a pinned,
+  hash-checked build); runtime main.cpp sets `AURORA_VULKAN_DRIVER` to it, and aurora (`gpu::load_custom_vulkan_driver`)
+  opens it with libadrenotools before the window, handing the loader to SDL (AuroraSDL3Patches.cmake). If loading fails it
+  falls back to the system driver. Still open: a workaround on the stock driver (bisect the icon shader; suspect the TEV's
+  float-to-0..255 conversion of texture results), Turnip performance over a full match.
+  The AURORA_* diagnostics used (READBACK_TEX, ICON_STATE, ICON_SWAP, LOG_TEX_SLOTS, PALETTE_MAGENTA, WRAP, ...) are still in.
+- Earlier: **Open bug: the character select's icons don't draw on Adreno**. Narrowed on 2026-11-27 with the validation layer
   (clean, synchronization validation too), aurora's debug switches and new diagnostics: the icons are 43 static
   palette textures (64x64 GX C8, CPU-converted to RGBA8 in gx.cpp, 80-99% opaque on the CPU: `AURORA_LOG_PALETTE_TEX=1`);
   their quads draw with the right UVs (`notex`, `uvvis`), but sampling them returns alpha 0 (shown with

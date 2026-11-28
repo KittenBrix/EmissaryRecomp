@@ -207,7 +207,10 @@ extern bool g_safeVertexFetch;
 enum ShaderDebug : uint32_t {
   ShaderDebugNoTextures = 1u << 0,
   ShaderDebugTexCoords = 1u << 1,
+  ShaderDebugTexSize = 1u << 5,  // texsize: red/green = bound texture's width/height over 128, blue = its centre texel's alpha
   ShaderDebugDumpSource = 1u << 2,
+  ShaderDebugFetchUv = 1u << 6,  // fetchuv: texelFetch at the coordinate instead of a filtered sample
+  ShaderDebugLod0 = 1u << 7,     // lod0: textureLod(.., 0) instead of a biased sample
 };
 extern uint32_t g_shaderDebug;
 // The device's name, for AuroraInfo.gpuName.
@@ -216,6 +219,9 @@ const char* adapter_name() noexcept;
 bool adapter_integrated() noexcept;
 const char* backend_name() noexcept;
 
+// Android on Adreno: AURORA_VULKAN_DRIVER=<dir>/<driver>.so loads that Vulkan driver (Mesa Turnip) through
+// libadrenotools in place of the system one. Call before the window is made (SDL loads Vulkan then).
+void load_custom_vulkan_driver() noexcept;
 bool initialize(AuroraBackend backend);
 // ---- a lost device ----
 // A device the driver has taken away (VK_ERROR_DEVICE_LOST, DXGI_ERROR_DEVICE_REMOVED: a driver reset, a GPU fault, a

@@ -330,8 +330,12 @@ char *SDL_SYS_GetCurrentDirectory(void)
 ]==]
 [==[    // WiiCompiled: only while this is the one command buffer being recorded, with the gate held so none starts
     // meanwhile (defragmentation re-points buffers another thread's recording may be using), and from any submit.
+    static int noDefrag = -1;  // WiiCompiled: SDL_GPU_VULKAN_NO_DEFRAG=1 never defragments
+    if (noDefrag < 0) {
+        noDefrag = SDL_getenv_unsafe("SDL_GPU_VULKAN_NO_DEFRAG") != NULL;
+    }
     if (renderer->allocationsToDefragCount > 0 &&
-        !renderer->defragInProgress) {
+        !renderer->defragInProgress && !noDefrag) {
         SDL_LockMutex(renderer->defragGate);
         if (SDL_GetAtomicInt(&renderer->recordingCommandBuffers) <= 1) {
             if (!VULKAN_INTERNAL_DefragmentMemory(renderer, vulkanCommandBuffer))
@@ -618,6 +622,31 @@ static bool D3D12_Submit(
     SDL_LockMutex(renderer->submitLock);
     D3D12_INTERNAL_WiiTestRemoveDevice(renderer);
 ]==])
+  # Android: a Vulkan loader handle opened by the application (libadrenotools loading a custom driver such
+  # as Mesa Turnip) is used instead of dlopen("libvulkan.so"). Aurora sets it as the global property
+  # "WiiCompiled.vulkan.loader_handle" before the GPU device is created.
+  set(_androidvk "${sdl_source_dir}/src/video/android/SDL_androidvulkan.c")
+  if (EXISTS "${_androidvk}")
+    _aurora_sdl3_replace("${_androidvk}" "Android Vulkan loader handle from the application"
+[==[    _this->vulkan_config.loader_handle = SDL_LoadObject(path);
+    if (!_this->vulkan_config.loader_handle) {]==]
+[==[    _this->vulkan_config.loader_handle = SDL_GetPointerProperty(SDL_GetGlobalProperties(), "WiiCompiled.vulkan.loader_handle", NULL); // WiiCompiled
+    if (!_this->vulkan_config.loader_handle) {
+        _this->vulkan_config.loader_handle = SDL_LoadObject(path);
+    }
+    if (!_this->vulkan_config.loader_handle) {]==])
+    _aurora_sdl3_replace("${_androidvk}" "Android Vulkan loader handle from the application (kept loaded)"
+[==[    if (_this->vulkan_config.loader_handle) {
+        SDL_UnloadObject(_this->vulkan_config.loader_handle);
+        _this->vulkan_config.loader_handle = NULL;
+    }]==]
+[==[    if (_this->vulkan_config.loader_handle) {
+        if (_this->vulkan_config.loader_handle != SDL_GetPointerProperty(SDL_GetGlobalProperties(), "WiiCompiled.vulkan.loader_handle", NULL)) {
+            SDL_UnloadObject(_this->vulkan_config.loader_handle);
+        }
+        _this->vulkan_config.loader_handle = NULL;
+    }]==])
+  endif ()
 endfunction()
 
 # Script mode (FetchContent PATCH_COMMAND).

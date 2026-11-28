@@ -674,6 +674,12 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
       if (entry.handle && entry.texDataVersion == obj.texDataVersion && entry.tlutObjId == tlut.tlutObjId &&
           entry.tlutDataVersion == tlut.tlutDataVersion &&
           entry.validationRevision == s_staticTextureCacheValidationRevision) {
+        // AURORA_READBACK_TEX: every 2000th reuse of a cached 64x64 palette texture, read it back again.
+        static const bool readbackLater = std::getenv("AURORA_READBACK_TEX") != nullptr;
+        static u32 reuses = 0;
+        if (readbackLater && entry.handle->size.width == 64 && ++reuses % 2000 == 0) UNLIKELY {
+          gfx::debug_readback(*entry.handle, "reused", 0);
+        }
         return entry.handle;
       }
     }
@@ -692,6 +698,11 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
         if (obj.texObjId != 0) {
           store_cached_texture(obj, handle, tlut.tlutObjId, tlut.tlutDataVersion);
           record_tex_obj_palette_source_key(obj.texObjId, sourceKey);
+        }
+        static const bool readbackLater = std::getenv("AURORA_READBACK_TEX") != nullptr;
+        static u32 reuses = 0;
+        if (readbackLater && handle && handle->size.width == 64 && ++reuses % 2000 == 0) UNLIKELY {
+          gfx::debug_readback(*handle, "reused by source", 0);
         }
         return handle;
       }
@@ -726,6 +737,18 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
                obj.width(), obj.height(), static_cast<int>(obj.format()), obj.mip_count(), static_cast<int>(tlut.format),
                tlut.numEntries, obj.texObjId, alpha, pixels, converted.data.data()[0], converted.data.data()[1],
                converted.data.data()[2], converted.data.data()[3]);
+    }
+    // AURORA_PALETTE_MAGENTA=1: every static palette texture is solid opaque magenta (diagnosis: are the Galaxy S24
+    // Ultra's character select icon draws visible at all?).
+    static const bool paletteMagenta = std::getenv("AURORA_PALETTE_MAGENTA") != nullptr;
+    if (paletteMagenta) UNLIKELY {
+      for (size_t i = 0; i + 3 < converted.data.size(); i += 4) {
+        uint8_t* px = converted.data.data() + i;
+        px[0] = 0xff;
+        px[1] = 0x00;
+        px[2] = 0xff;
+        px[3] = 0xff;
+      }
     }
     handle =
         gfx::new_static_texture_2d(obj.width(), obj.height(), obj.mip_count(), GX_TF_RGBA8_PC,
@@ -2027,6 +2050,47 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
   config.depthUpdate = g_gxState.depthCompare && g_gxState.depthUpdate;  // GX never writes Z with the test off (Dolphin agrees)
   config.alphaUpdate = effective_alpha_update(g_gxState.pixelFmt, g_gxState.alphaUpdate);
   config.colorUpdate = g_gxState.colorUpdate;
+  // AURORA_ICON_STATE=1 logs the raster state of draws with a 64x64 palette texture in slot 0; =force also draws them
+  // without culling, depth test or blending (diagnosis: the Galaxy S24 Ultra's character select icons never show).
+  static const char* iconState = std::getenv("AURORA_ICON_STATE");
+  if (iconState != nullptr) UNLIKELY {
+    const auto& tex = g_gxState.textures[0];
+    if (tex && tex.ref->size.width == 64 && tex.ref->size.height == 64 && tex.ref->gxFormat == GX_TF_RGBA8_PC) {
+      static absl::flat_hash_set<u64> seenStates;
+      const u64 key = u64{config.cullMode} | (u64{config.depthCompare} << 4) | (u64{config.depthFunc} << 8) |
+                      (u64{config.blendMode} << 12) | (u64{config.blendFacSrc} << 16) | (u64{config.blendFacDst} << 20) |
+                      (u64{config.colorUpdate} << 24) | (u64{config.alphaUpdate} << 25) | (u64{config.depthUpdate} << 26) |
+                      (u64{config.shaderConfig.lineMode} << 28) | (u64{primitive} << 32);
+      if (seenStates.size() < 20 && seenStates.insert(key).second) {
+        Log.info("icon raster: prim {} line {} cull {} zcmp {} zfunc {} zupd {} blend {} src {} dst {} op {} cupd {} aupd {} pixfmt {}",
+                 static_cast<int>(primitive), static_cast<int>(config.shaderConfig.lineMode), static_cast<int>(config.cullMode),
+                 config.depthCompare, static_cast<int>(config.depthFunc), config.depthUpdate,
+                 static_cast<int>(config.blendMode), static_cast<int>(config.blendFacSrc), static_cast<int>(config.blendFacDst),
+                 static_cast<int>(config.blendOp), config.colorUpdate, config.alphaUpdate, static_cast<int>(config.pixelFmt));
+      }
+      if (std::strcmp(iconState, "nofog") == 0) {
+        config.shaderConfig.fogType = GX_FOG_NONE;
+        config.shaderConfig.fogRangeAdjust = false;
+      }
+      if (std::strcmp(iconState, "nocull") == 0) {
+        config.cullMode = GX_CULL_NONE;
+      }
+      if (std::strcmp(iconState, "noblend") == 0) {
+        config.blendMode = GX_BM_NONE;
+      }
+      if (std::strcmp(iconState, "nodepth") == 0) {
+        config.depthCompare = false;
+        config.depthUpdate = false;
+      }
+      if (std::strcmp(iconState, "force") == 0) {
+        config.cullMode = GX_CULL_NONE;
+        config.depthCompare = false;
+        config.depthUpdate = false;
+        config.blendMode = GX_BM_NONE;
+        config.colorUpdate = true;
+      }
+    }
+  }
 }
 
 static TextureBindGroupCacheKey make_texture_bind_group_cache_key(const ShaderInfo& info) noexcept {
@@ -2067,14 +2131,87 @@ static GXBindGroups build_bind_groups_uncached(const ShaderInfo& info) noexcept 
   // The slots' handles first: when the interned bindings already hold them (every set after its first draw), the id
   // and those bindings are the result, and no texture or sampler reference is taken and dropped (16 of each a call).
   // Handles, not references, across the loop: sampler_ref may insert, which moves its map's entries.
+  // AURORA_ICON_SWAP=1: draws with a 64x64 palette texture sample the 80x16 one (LEAVE) instead (diagnosis).
+  static const bool iconSwap = std::getenv("AURORA_ICON_SWAP") != nullptr;
+  static gfx::TextureHandle swapTexture;
+  if (iconSwap) UNLIKELY {
+    for (u32 i = 0; i < MaxTextures; ++i) {
+      const auto& tex = g_gxState.textures[i];
+      if (tex && tex.ref->texture && tex.ref->gxFormat == GX_TF_RGBA8_PC && tex.ref->size.width == 80 &&
+          tex.ref->size.height == 16 && !swapTexture) {
+        swapTexture = tex.ref;
+        Log.info("icon swap: using {} (80x16)", static_cast<const void*>(swapTexture->texture->handle));
+      }
+    }
+  }
   gfx::TextureBindingsRaw raw{};
   for (u32 i = 0; i < MaxTextures; ++i) {
     const auto& tex = g_gxState.textures[i];
-    if (tex && tex.ref->texture && (info.sampledTextures[i] || info.sampledIndTextures[i])) {
+    if (iconSwap && swapTexture && tex && tex.ref->texture && info.sampledTextures[i] && tex.ref->size.width == 64 &&
+        tex.ref->gxFormat == GX_TF_RGBA8_PC) UNLIKELY {
+      raw[i] = {.texture = swapTexture->texture->handle, .sampler = gfx::sampler_ref(tex.get_descriptor())->handle};
+    } else if (tex && tex.ref->texture && (info.sampledTextures[i] || info.sampledIndTextures[i])) {
       raw[i] = {.texture = tex.ref->texture->handle, .sampler = gfx::sampler_ref(tex.get_descriptor())->handle};
     } else {
       raw[i] = {.texture = sEmptyTexture->handle, .sampler = sEmptySampler->handle};
     }
+  }
+  // AURORA_FILL_TEX_SLOTS=1: unused slots get the draw's first texture instead of the empty one; logs each distinct
+  // set of sampled slots (diagnosis: the Galaxy S24 Ultra's character select icons sample as empty).
+  static const bool fillSlots = std::getenv("AURORA_FILL_TEX_SLOTS") != nullptr;
+  static const bool logSlots = std::getenv("AURORA_LOG_TEX_SLOTS") != nullptr;
+  if (logSlots) UNLIKELY {
+    static absl::flat_hash_set<const void*> seenTex;
+    for (u32 i = 0; i < MaxTextures; ++i) {
+      const auto& tex = g_gxState.textures[i];
+      if (tex && tex.ref->texture && info.sampledTextures[i] && tex.ref->size.width == 64 && tex.ref->size.height == 64 &&
+          seenTex.size() < 200 && seenTex.insert(tex.ref->texture->handle).second) {
+        Log.info("tex slot {} binds {} 64x64 sdl fmt {} gx fmt {} mips {} repl {}", i,
+                 static_cast<const void*>(tex.ref->texture->handle), static_cast<int>(tex.ref->format), tex.ref->gxFormat,
+                 tex.ref->mipCount, tex.ref->isReplacement);
+      }
+    }
+    static absl::flat_hash_set<u64> seenSlots;
+    const u64 slotKey = info.sampledTextures.to_ullong() | (info.sampledIndTextures.to_ullong() << 16);
+    if (seenSlots.size() < 100 && seenSlots.insert(slotKey).second) {
+      Log.info("tex slots sampled {:08b} ind {:08b}", info.sampledTextures.to_ullong(), info.sampledIndTextures.to_ullong());
+    }
+  }
+  bool filled = false;
+  if (fillSlots) UNLIKELY {
+    for (u32 i = 0; i < MaxTextures; ++i) {
+      if (raw[i].texture != sEmptyTexture->handle) {
+        for (u32 j = 0; j < MaxTextures; ++j) {
+          if (raw[j].texture == sEmptyTexture->handle) {
+            raw[j] = raw[i];
+            filled = true;
+          }
+        }
+        break;
+      }
+    }
+  }
+  if (filled) UNLIKELY {
+    gfx::TextureBindings bindings;
+    u32 first = 0;
+    while (!(g_gxState.textures[first] && g_gxState.textures[first].ref->texture &&
+             (info.sampledTextures[first] || info.sampledIndTextures[first]))) {
+      ++first;
+    }
+    for (u32 i = 0; i < MaxTextures; ++i) {
+      const auto& tex = g_gxState.textures[i];
+      const auto& src = tex && tex.ref->texture && (info.sampledTextures[i] || info.sampledIndTextures[i]) ? tex
+                                                                                                           : g_gxState.textures[first];
+      bindings.textures[i] = src.ref->texture;
+      bindings.samplers[i] = gfx::sampler_ref(src.get_descriptor());
+      bindings.raw[i] = {.texture = bindings.textures[i]->handle, .sampler = bindings.samplers[i]->handle};
+    }
+    bindings.count = MaxTextures;
+    if (const auto [id, interned] = gfx::find_texture_bindings(bindings.raw, MaxTextures); interned != nullptr) {
+      return {.textureBindGroup = id, .resolvedTextureBindGroup = interned};
+    }
+    const auto ref = gfx::texture_bindings_ref(std::move(bindings));
+    return {.textureBindGroup = ref, .resolvedTextureBindGroup = &gfx::find_texture_bindings(ref)};
   }
   if (const auto [id, interned] = gfx::find_texture_bindings(raw, MaxTextures); interned != nullptr) {
     return {
@@ -2085,7 +2222,11 @@ static GXBindGroups build_bind_groups_uncached(const ShaderInfo& info) noexcept 
   gfx::TextureBindings bindings;
   for (u32 i = 0; i < MaxTextures; ++i) {
     const auto& tex = g_gxState.textures[i];
-    if (tex && tex.ref->texture && (info.sampledTextures[i] || info.sampledIndTextures[i])) {
+    if (iconSwap && swapTexture && tex && tex.ref->texture && info.sampledTextures[i] && tex.ref->size.width == 64 &&
+        tex.ref->gxFormat == GX_TF_RGBA8_PC) UNLIKELY {
+      bindings.textures[i] = swapTexture->texture;
+      bindings.samplers[i] = gfx::sampler_ref(tex.get_descriptor());
+    } else if (tex && tex.ref->texture && (info.sampledTextures[i] || info.sampledIndTextures[i])) {
       bindings.textures[i] = tex.ref->texture;
       bindings.samplers[i] = gfx::sampler_ref(tex.get_descriptor());
     } else {
@@ -2261,12 +2402,44 @@ SDL_GPUSamplerCreateInfo aurora::gfx::TextureBind::get_descriptor() const noexce
       !(magFilter == SDL_GPU_FILTER_LINEAR && minFilter == SDL_GPU_FILTER_LINEAR && mipFilter == MipFilter::Linear)) {
     maxAnisotropy = 1;
   }
+  // AURORA_PLAIN_SAMPLER=1: one level, no anisotropy (diagnosis: the Galaxy S24 Ultra's character select icons).
+  static const bool plainSampler = std::getenv("AURORA_PLAIN_SAMPLER") != nullptr;
+  if (plainSampler) UNLIKELY {
+    mipFilter = MipFilter::None;
+    minLod = 0.f;
+    maxLod = 0.f;
+    maxAnisotropy = 1;
+  }
+  // AURORA_LOG_SAMPLERS=1: each distinct sampler made for a texture, with that texture's size and levels.
+  static const bool logSamplers = std::getenv("AURORA_LOG_SAMPLERS") != nullptr;
+  if (logSamplers && ref) UNLIKELY {
+    static absl::flat_hash_set<u64> seen;
+    const u64 key = (u64{texObj.mode0} << 32) ^ texObj.mode1 ^ (u64{ref->size.width} << 48) ^ (u64{ref->mipCount} << 40) ^
+                    (u64{ref->hasArbitraryMips} << 63);
+    if (seen.size() < 300 && seen.insert(key).second) {
+      Log.info("sampler for {}x{} mips {} arb {}: min {} mag {} mip {} lod {}..{} aniso {} wrap {} {} mode0 {:08x} mode1 {:08x}",
+               ref->size.width, ref->size.height, ref->mipCount, ref->hasArbitraryMips, static_cast<int>(minFilter),
+               static_cast<int>(magFilter), static_cast<int>(mipFilter), minLod, maxLod, maxAnisotropy,
+               static_cast<int>(texObj.wrap_s()), static_cast<int>(texObj.wrap_t()), texObj.mode0, texObj.mode1);
+    }
+  }
+  // AURORA_WRAP=clamp|repeat|mirror: every sampler wraps that way (diagnosis).
+  static const char* forcedWrap = std::getenv("AURORA_WRAP");
+  SDL_GPUSamplerAddressMode wrapU = sampler_address_mode(texObj.wrap_s());
+  SDL_GPUSamplerAddressMode wrapV = sampler_address_mode(texObj.wrap_t());
+  if (forcedWrap != nullptr) UNLIKELY {
+    const auto mode = std::strcmp(forcedWrap, "repeat") == 0   ? SDL_GPU_SAMPLERADDRESSMODE_REPEAT
+                      : std::strcmp(forcedWrap, "mirror") == 0 ? SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT
+                                                               : SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    wrapU = mode;
+    wrapV = mode;
+  }
   return {
       .min_filter = minFilter,
       .mag_filter = magFilter,
       .mipmap_mode = mipFilter == MipFilter::Linear ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
-      .address_mode_u = sampler_address_mode(texObj.wrap_s()),
-      .address_mode_v = sampler_address_mode(texObj.wrap_t()),
+      .address_mode_u = wrapU,
+      .address_mode_v = wrapV,
       .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT,
       .max_anisotropy = static_cast<float>(maxAnisotropy),
       .min_lod = minLod,

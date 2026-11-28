@@ -136,7 +136,8 @@ New-Item -ItemType Directory -Force $libDir | Out-Null
 & $strip --strip-unneeded -o (Join-Path $libDir 'libmain.so') $lib
 if ($LASTEXITCODE -ne 0) { throw 'llvm-strip failed' }
 # Shared libraries libmain.so depends on that the build made itself (none expected; system ones stay out).
-Get-ChildItem -LiteralPath $androidBuild -Recurse -Filter '*.so' | Where-Object { $_.Name -ne 'libmain.so' -and $_.FullName -notmatch '\\CMakeFiles\\' } |
+# libadrenotools' hook libraries are not among them: they go with the Turnip driver below.
+Get-ChildItem -LiteralPath $androidBuild -Recurse -Filter '*.so' | Where-Object { $_.Name -ne 'libmain.so' -and $_.FullName -notmatch '\\CMakeFiles\\' -and $_.FullName -notmatch '\\adrenotools\\' } |
     ForEach-Object {
         & $strip --strip-unneeded -o (Join-Path $libDir $_.Name) $_.FullName
         "bundled $($_.Name)"
@@ -152,6 +153,30 @@ foreach ($file in 'dsp_coef.bin', 'cacert.pem', 'initial_pipeline_cache.db') {
 foreach ($dir in 'wii_bootstrap', 'Sys') {
     if (Test-Path (Join-Path $androidBuild $dir)) { Copy-Item (Join-Path $androidBuild $dir) $assets -Recurse }
     else { Write-Warning "not in the build: $dir" }
+}
+# Mesa Turnip, the open-source Vulkan driver for Qualcomm Adreno GPUs (Settings > Graphics > GPU driver), with the
+# libadrenotools hook libraries that load it in place of the phone's driver (aurora's lib/gpu/gpu.cpp). A pinned
+# build, checked by hash, downloaded once into build/. arm64 only: Adreno phones are arm64.
+if ($Abi -eq 'arm64-v8a') {
+    $turnipUrl = 'https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v26.0.0-rc08/Turnip_v26.0.0_R8.zip'
+    $turnipHash = 'E634DB0F929E2205E95511C769071817D0390180EC72C8E690BC76375E813715'
+    $turnipZip = Join-Path $root 'build\turnip\Turnip_v26.0.0_R8.zip'
+    if (-not (Test-Path $turnipZip) -or (Get-FileHash $turnipZip -Algorithm SHA256).Hash -ne $turnipHash) {
+        New-Item -ItemType Directory -Force (Split-Path $turnipZip) | Out-Null
+        Invoke-WebRequest -Uri $turnipUrl -OutFile $turnipZip -UseBasicParsing
+        if ((Get-FileHash $turnipZip -Algorithm SHA256).Hash -ne $turnipHash) { throw "Turnip download does not match its hash: $turnipZip" }
+    }
+    $turnipDir = Join-Path $assets 'gpu_drivers\turnip'
+    New-Item -ItemType Directory -Force $turnipDir | Out-Null
+    $unpacked = Join-Path $root 'build\turnip\unpacked'
+    if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
+    Expand-Archive -LiteralPath $turnipZip -DestinationPath $unpacked
+    $meta = Get-Content -Raw (Join-Path $unpacked 'meta.json') | ConvertFrom-Json
+    Copy-Item (Join-Path $unpacked $meta.libraryName) (Join-Path $turnipDir 'libvulkan_turnip.so')
+    Copy-Item (Join-Path $unpacked 'meta.json') $turnipDir
+    Get-ChildItem -LiteralPath (Join-Path $androidBuild 'adrenotools') -Recurse -Filter '*.so' | Where-Object { $_.FullName -notmatch '\\CMakeFiles\\' } |
+        ForEach-Object { & $strip --strip-unneeded -o (Join-Path $turnipDir $_.Name) $_.FullName }
+    "staged Turnip: $($meta.name)"
 }
 '{0:N1} MB libmain.so' -f ((Get-Item (Join-Path $libDir 'libmain.so')).Length / 1MB)
 

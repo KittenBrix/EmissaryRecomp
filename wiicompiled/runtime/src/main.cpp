@@ -1465,6 +1465,19 @@ int RuntimeMain(int argc, char** argv) {
         if (!auroraResourcesPath.empty()) {
             auroraConfig.resourcesPath = auroraResourcesPath.c_str();
         }
+#if defined(__ANDROID__)
+        // GPU driver "turnip": Mesa's Turnip for Adreno, unpacked with the runtime (tools/android/build.ps1), loaded by
+        // aurora through libadrenotools. AURORA_VULKAN_DRIVER (debug.env) still wins.
+        if (runtimeDirectory && RuntimeConfigFile::GpuDriver() == "turnip" && std::getenv("AURORA_VULKAN_DRIVER") == nullptr) {
+            const auto turnip = *runtimeDirectory / "gpu_drivers" / "turnip" / "libvulkan_turnip.so";
+            std::error_code turnipError;
+            if (std::filesystem::exists(turnip, turnipError)) {
+                setenv("AURORA_VULKAN_DRIVER", RuntimeConfigFile::PathToUtf8(turnip).c_str(), 1);
+            } else {
+                std::cerr << "[runtime] video.gpu_driver=turnip, but this build has no Turnip driver" << std::endl;
+            }
+        }
+#endif
         auroraConfig.logCallback = &RuntimeAuroraLogCallback;
         auroraConfig.logLevel = LOG_DEBUG;
         // NSMBW display settings: aspect_mode, else the older widescreen/force_16_9 keys.

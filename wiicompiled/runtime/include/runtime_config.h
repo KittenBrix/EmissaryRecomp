@@ -34,6 +34,7 @@ struct RuntimeUserConfig {
     std::optional<uint32_t> windowHeight;
     std::optional<float> resolutionMultiplier;
     std::optional<std::string> graphicsApi;
+    std::optional<std::string> gpuDriver;  // [video] gpu_driver: "system" or "turnip" (Android on Adreno: Mesa Turnip)
     std::optional<std::string> displayMode;
     std::optional<uint32_t> frameInterpolationFps;
     std::optional<std::string> frameInterpolationMode;  // [video] frame_interpolation_mode: predict | interpolate
@@ -441,6 +442,10 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
     if (auto value = FindConfigInt(document, "video", "gpu_compat"); value && *value >= 0 && *value <= 2) {
         config.gpuCompat = *value;
+    }
+    if (auto value = FindConfigValue<std::string>(document, "video", "gpu_driver");
+        value && (*value == "system" || *value == "turnip")) {
+        config.gpuDriver = *value;
     }
     config.windowPosX = FindConfigInt(document, "video", "window_x");
     config.windowPosY = FindConfigInt(document, "video", "window_y");
@@ -1007,6 +1012,16 @@ inline int32_t GpuCompat() {
 inline bool SetGpuCompat(int32_t value) {
     Mutable().gpuCompat = value;
     return WriteSetting("video", "gpu_compat", std::to_string(value));
+}
+
+// The Vulkan driver on Android: "system" (the phone's), or "turnip" (Mesa's Turnip for Adreno GPUs, bundled in the APK).
+inline std::string GpuDriver() {
+    return Get().gpuDriver.value_or("system");
+}
+
+inline bool SetGpuDriver(const std::string& value) {
+    Mutable().gpuDriver = value;
+    return WriteSetting("video", "gpu_driver", FormatString(value));
 }
 
 inline bool SetAspectMode(int32_t value) {

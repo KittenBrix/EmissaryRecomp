@@ -165,6 +165,28 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                         RuntimeConfigFile::SetGpuCompat(Cycle(compat, step, 3));
                         g_menu.restartNeeded = true;
                     }});
+#if defined(__ANDROID__)
+    // Only builds that carry Turnip (arm64) offer it, and only on Qualcomm Adreno GPUs (the only ones it drives), unless
+    // it is already chosen, so it can always be switched back.
+    {
+        std::error_code turnipError;
+        const auto runtimeDirectory = RuntimeConfigFile::ExecutableDirectory();
+        std::string gpuName = GraphicsInfo::Name();
+        std::transform(gpuName.begin(), gpuName.end(), gpuName.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool turnipChosen = RuntimeConfigFile::GpuDriver() == "turnip";
+        if (runtimeDirectory && (turnipChosen || gpuName.find("adreno") != std::string::npos) &&
+            std::filesystem::exists(*runtimeDirectory / "gpu_drivers" / "turnip" / "libvulkan_turnip.so", turnipError)) {
+            const bool turnip = turnipChosen;
+            rows.push_back({"GPU driver", turnip ? "TURNIP (MESA)" : "SYSTEM",
+                            "Snapdragon (Adreno) phones only. Turnip, Mesa's open-source driver, can draw what the "
+                            "phone's own driver gets wrong (such as missing character icons). Takes effect after a restart.",
+                            [turnip](int) {
+                                RuntimeConfigFile::SetGpuDriver(turnip ? "system" : "turnip");
+                                g_menu.restartNeeded = true;
+                            }});
+        }
+    }
+#endif
     rows.push_back({"HD texture packs", "OPEN FOLDER", "Put a pack's RSBE01 folder (Dolphin's layout) in here, then restart.",
                     [](int step) { if (step == 0) OpenFolder(RuntimeConfigFile::ApplicationDataDirectory() / "texture_replacements"); }});
 }
