@@ -62,9 +62,10 @@ Brawl mods are installed the way they are on a Wii's SD card:
   `UserData\Codes\RSBE01.gct`, is installed with USB Loader GX's code handler, honouring a `gc.txt` beside it
   (code list address, hook type, pokes) exactly as the mods' own loaders do: the handler runs once before the
   game's first instruction and then at every frame.
-- Code the codes patch runs in a built-in PowerPC interpreter; everything else stays native. Modules a mod
-  replaces (every fighter in Project+, the character select and the whole melee engine in Project+Ex and REX)
-  run in the interpreter too, at full speed.
+- Code the codes patch runs in a built-in PowerPC interpreter, or, on x86-64 Linux and Windows, in PoyoJIT, which
+  compiles it to native code as it runs (`docs/jit-design.md`); everything else stays native. Modules a mod replaces
+  (every fighter in Project+, the character select and the whole melee engine in Project+Ex and REX) run the same way,
+  at full speed.
 
 Several builds can share one card; "Build to play" picks the one that runs, and "Vanilla Brawl (no mods)" plays
 the unmodded game whatever the card holds (no codes and no card). The builds tried, each copied from
@@ -140,30 +141,26 @@ saves in `build/native/UserData`. Rerun it to resume. Options for `build.cmake`:
 - `-DGAME=<folder>` uses an extracted disc other than `Disc/DATA` (give it to `extract.cmake` too)
 - `-DCMAKE_BUILD_TYPE=Debug` or `RelWithDebInfo` builds with debug symbols (the default is `Release`)
 - `-DMKW_HOST_ISA=v1` (SSE2) or `v2` (SSE4.2) builds for x86-64 processors older than the default `v3` (AVX2)
-- `-DMKW_FLAT_MEMORY=OFF` uses ordinary memory instead of reserving a fixed 4 GiB address range
+- `-DMKW_FLAT_MEMORY=ON` uses a fixed 4 GiB address range with page protections instead of the default lean window
+  (a build folder keeps the memory model it was first configured with: `-DMKW_FLAT_MEMORY=OFF -DMKW_LEAN_MEMORY=ON`
+  switches an older flat one)
 
 ### Experimental optimizations
 
-This branch carries performance work that is still experimental. All of it is compiled in, but the plain build above
-uses flat memory, and most of it only takes effect in a lean-memory build. A build with everything that is safe for
-mods (Linux shell; on Windows, set `$env:MKW_EABI_REGS` instead and quote the `-D` arguments the same way):
+This branch carries performance work that is still experimental. The plain build above has everything that is safe
+for mods. Vanilla Brawl only, with the remaining build-time options (Linux shell; on Windows, set `$env:MKW_EABI_REGS`
+instead and quote the `-D` arguments the same way):
 
 ```sh
-cmake -DMKW_FLAT_MEMORY=OFF "-DNATIVE_ARGS=-DMKW_LEAN_MEMORY=ON" -P build.cmake
+MKW_EABI_REGS=1 cmake "-DNATIVE_ARGS=-DMKW_FAST_FLOAT=ON;-DMKW_LEAN_DIRTY_MARKS=OFF" -P build.cmake
 ```
 
-Vanilla Brawl only, with the remaining build-time options:
-
-```sh
-MKW_EABI_REGS=1 cmake -DMKW_FLAT_MEMORY=OFF \
-  "-DNATIVE_ARGS=-DMKW_LEAN_MEMORY=ON;-DMKW_FAST_FLOAT=ON;-DMKW_LEAN_DIRTY_MARKS=OFF" -P build.cmake
-```
-
-Build-time switches (`build.cmake` passes `MKW_FLAT_MEMORY` itself; the others go in `NATIVE_ARGS`, separated by `;`):
+Build-time switches (`build.cmake` passes `MKW_FLAT_MEMORY` and `MKW_LEAN_MEMORY` itself; the others go in
+`NATIVE_ARGS`, separated by `;`):
 
 | Switch | Default | What it does |
 |---|---|---|
-| `-DMKW_FLAT_MEMORY=OFF` + `-DMKW_LEAN_MEMORY=ON` | off (on for Switch) | Guest memory as one masked 1 GiB window. The native library code and the lean code generation need it. |
+| `-DMKW_FLAT_MEMORY=OFF` + `-DMKW_LEAN_MEMORY=ON` | on | Guest memory as one masked 1 GiB window, laid out as Dolphin decodes addresses (`guest_memory_map.h`: MEM1 32 MiB with its mirrors as views of it). `-DMKW_FLAT_MEMORY=ON` selects the fixed 4 GiB mapping instead. |
 | `MKW_EABI_REGS=1` (environment, at translation) | off | Passes arguments between translated functions in host registers. Vanilla only: mods that patch code (Project+) break it. |
 | `-DMKW_FAST_FLOAT=ON` | off | Host float instructions instead of bit-exact Gekko float emulation. Gameplay matched in testing, but results are no longer bit-identical to a Wii or Dolphin. |
 | `-DMKW_ACCURATE_NANS=ON` | off | Gekko's own NaN results (which NaN operand an operation returns, the default NaN's sign), as Dolphin's Accurate NaN setting. Off, an operation returns the NaN the host CPU gives, as the Dolphin Brawl Online plays Project+ with; only NaN results differ, and off is faster. |
@@ -186,6 +183,7 @@ Run-time switches (environment variables; the default is the optimized path):
 | `AXFX_ASYNC` | on with `MKW_EABI_REGS`, else off | `0`/`1` to run the reverb and delay on the game thread or a worker |
 | `BRAWL_GX_DMA_FULL` | off | `1` to check every DMA write against tracked GX data |
 | `BRAWL_RESIM_HIDE` | `2` | `0` to draw re-simulated rollback frames in full |
+| `BRAWL_UNTHROTTLED` | off | `1` to run online play's clock as fast as the game goes (benchmarks: `tools/rollback_bench`) |
 
 The translator's tests are described in [`wiicompiled/translator/tests/README.md`](wiicompiled/translator/tests/README.md).
 
