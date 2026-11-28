@@ -8,6 +8,9 @@ final class LauncherEndpoints {
     private LauncherEndpoints() {}
 
     static void register(LauncherBridge bridge) {
+        bridge.handle("android:httpStream", payload -> LauncherHttp.stream(bridge, payload));
+        bridge.handle("android:httpAbort", LauncherHttp::abort);
+        LauncherGame.register(bridge);
         // launcher/src/settings/ipc.ts
         bridge.handle("updateSettings", payload -> {
             final org.json.JSONArray updates = payload.getJSONArray("updates");

@@ -14,6 +14,8 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -57,6 +59,10 @@ public final class LauncherActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
+        // The page sets its viewport's width (launcher/src/android/viewport.ts: the desktop's size, scaled to fit).
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setSupportZoom(false);
         bridge = new LauncherBridge(this, webView);
         webView.addJavascriptInterface(bridge, "AndroidLauncherBridge");
         webView.setWebChromeClient(new WebChromeClient() {
@@ -162,7 +168,24 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        hideSystemBars();
         if (bridge != null) bridge.onLauncherShown();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemBars();
+    }
+
+    /** Full screen, as the desktop launcher's window has the whole of it (a swipe shows the bars). */
+    private void hideSystemBars() {
+        getWindow().setDecorFitsSystemWindows(false);
+        final WindowInsetsController controller = getWindow().getInsetsController();
+        if (controller != null) {
+            controller.hide(WindowInsets.Type.systemBars());
+            controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        }
     }
 
     @Override

@@ -53,7 +53,7 @@ final class LauncherBridge {
 
     /** The launcher came to the front (started, or back from the game). */
     void onLauncherShown() {
-        emit("android:shown", new JSONObject());
+        LauncherGame.onLauncherShown(this);
     }
 
     // --- what the page calls ------------------------------------------------------------------------------------
@@ -110,8 +110,15 @@ final class LauncherBridge {
                     final JSONObject paths = new JSONObject();
                     paths.put("data", GameActivity.dataDir(activity).getAbsolutePath());
                     paths.put("replays", new File(GameActivity.dataDir(activity), "User/Replays").getAbsolutePath());
+                    paths.put("launcher", new File(activity.getFilesDir(), "launcher").getAbsolutePath());
+                    paths.put("cache", activity.getCacheDir().getAbsolutePath());
+                    paths.put("online", new File(Online.userDir(activity), "Online").getAbsolutePath());
+                    final File disc = GameActivity.gameDir(activity);
+                    paths.put("disc", new File(disc, "sys/main.dol").isFile() ? disc.getAbsolutePath() : "");
                     return paths.toString();
                 }
+                case "android:fs":
+                    return LauncherFiles.handle(activity, parse(payloadJson)).toString();
                 case "android:pathExists": {
                     final String path = parse(payloadJson).optString("path", "");
                     return path.isEmpty() ? "false" : String.valueOf(new File(path).exists());
