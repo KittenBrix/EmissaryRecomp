@@ -27,6 +27,10 @@ param(
     # Project+'s code variants (docs/performance.md): a spec.txt made with tools/pplus_variants.py, or on a phone as
     # docs/android.md says. Default: EMISSARY_CODE_VARIANTS when set. Never public (P+'s code); keep it under build/.
     [string]$CodeVariants = $env:EMISSARY_CODE_VARIANTS,
+    # Brawl Online's launcher for the app's start screen: a brawlonline.net launcher's `npm run build:android` output
+    # (launcher/release/android). Default: BRAWL_LAUNCHER_ANDROID, else ..\bo-android-platform's when built. Without
+    # it the app starts the game directly.
+    [string]$LauncherBundle = $env:BRAWL_LAUNCHER_ANDROID,
     # arm64-v8a (phones), or x86_64 (the emulator, natively: no ARM translation; SSE4.2 baseline, as
     # emulators hide AVX). Each ABI has its own build directory and jniLibs folder; the APK carries
     # every ABI built so far, and a device runs its preferred one.
@@ -184,6 +188,20 @@ New-Item -ItemType Directory -Force $assets | Out-Null
 foreach ($file in 'dsp_coef.bin', 'cacert.pem', 'initial_pipeline_cache.db') {
     $source = Join-Path $androidBuild $file
     if (Test-Path $source) { Copy-Item $source $assets } else { Write-Warning "not in the build: $file" }
+}
+# Brawl Online's launcher (LauncherActivity), into assets/launcher.
+$launcherAssets = Join-Path $native 'assets\launcher'
+if (Test-Path $launcherAssets) { Remove-Item -Recurse -Force $launcherAssets }
+if (-not $LauncherBundle) {
+    $sibling = Join-Path (Split-Path $root) 'bo-android-platform\launcher\release\android'
+    if (Test-Path (Join-Path $sibling 'index.html')) { $LauncherBundle = $sibling }
+}
+if ($LauncherBundle) {
+    if (-not (Test-Path (Join-Path $LauncherBundle 'index.html'))) { throw "no launcher bundle at $LauncherBundle (npm run build:android)" }
+    Copy-Item $LauncherBundle $launcherAssets -Recurse
+    "launcher: $LauncherBundle"
+} else {
+    Write-Warning 'no launcher bundle: the app starts the game directly'
 }
 # Brawl Online's Sys/ (Rollback's data, the UI's fonts and art), as desktop builds keep beside the program.
 foreach ($dir in 'wii_bootstrap', 'Sys') {

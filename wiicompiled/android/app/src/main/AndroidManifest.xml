@@ -22,8 +22,10 @@
         android:theme="@style/GameTheme">
 
         <!-- The native runtime starts once per process; leaving the game ends the process. -->
+        <!-- Its own process: quitting the game ends it and shows the launcher again (LauncherActivity). -->
         <activity
             android:name=".GameActivity"
+            android:process=":game"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
@@ -33,16 +35,26 @@
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
         </activity>
 
-        <!-- The launcher: imports the disc (and a Project+ SD card), then starts GameActivity. -->
+        <!-- The app's start: Brawl Online's launcher (the desktop one's UI) in a WebView. Without the disc, or
+             without the launcher's files in the APK, it opens SetupActivity. -->
+        <activity
+            android:name=".LauncherActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Imports the disc (and a Project+ SD card), then starts GameActivity. -->
         <activity
             android:name=".SetupActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:screenOrientation="sensorLandscape">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
         </activity>
 
         <!-- A second launcher icon that always opens the setup screen. -->
