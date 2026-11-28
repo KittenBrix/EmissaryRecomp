@@ -140,7 +140,11 @@ int g_displayMode = [] {
 }();
 bool g_skipUnreadyPipelines = RuntimeConfigFile::SkipUnreadyPipelines(true);
 bool g_disableCopyFilter = RuntimeConfigFile::DisableCopyFilter(true);
+#if defined(__ANDROID__)
+bool g_showFps = RuntimeConfigFile::ShowFps(true);  // on by default on a phone, as Brawl Online's Dolphin shows FPS
+#else
 bool g_showFps = RuntimeConfigFile::ShowFps(false);  // off unless turned on
+#endif
 bool g_frameGraph = RuntimeConfigFile::FrameGraph(false);
 std::atomic<bool> g_vsync{RuntimeConfigFile::VSync(false)};  // auto (no true/false key) starts off: UpdateAutoVSync
 #if defined(__APPLE__)

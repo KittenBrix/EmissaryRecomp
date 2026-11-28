@@ -205,6 +205,18 @@ std::string assemble_msl(const Interface& iface, std::string_view helpers, std::
 
 std::string assemble_glsl(const Interface& iface, std::string_view helpers, std::string_view body) {
   std::string out{GlslPrelude};
+  // AURORA_GLSL_EXTRA: text added to every GLSL shader after the prelude's macros, "\\n" for a new line: driver
+  // experiments without a rebuild (e.g. "#undef SAMPLE_BIAS\\n#define SAMPLE_BIAS(t, uv, b) texture(t, (uv))").
+  static const std::string extra = [] {
+    const char* env = std::getenv("AURORA_GLSL_EXTRA");
+    std::string text = env != nullptr ? env : "";
+    for (size_t at = 0; (at = text.find("\\n", at)) != std::string::npos;) text.replace(at, 2, "\n");
+    return text;
+  }();
+  if (!extra.empty()) {
+    out += extra;
+    out += '\n';
+  }
   const bool vertex = !iface.compute && iface.stage == SDL_GPU_SHADERSTAGE_VERTEX;
   const bool fragment = !iface.compute && iface.stage == SDL_GPU_SHADERSTAGE_FRAGMENT;
   // SDL_GPU's SPIR-V sets: graphics resources in set 0 (vertex) or 2 (fragment), uniforms in the next set;

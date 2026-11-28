@@ -141,7 +141,24 @@ unplugged before that build was tried. On Android the footer shows TAP/BACK, and
   (Pixel 7: 5.4); this side never rolled back in that game, so its rollback cost is still unmeasured.
 - Back opens and closes the options menu (verified here). A KEYCODE_BACK sent from the back callback never reached
   the menu (cause not found); the callback sends Escape, which works.
-- **Open bug: the character select's icons don't draw on Adreno** (the grid's slots are empty; the big portrait of
+- Vulkan 1.1 instance on Android (aurora gpu.cpp): aurora's shaders are SPIR-V 1.3, which a Vulkan 1.0 instance (SDL's
+  default) doesn't allow; the Khronos validation layer (VUID-VkShaderModuleCreateInfo-pCode-08737) is clean since.
+- FPS counter on by default on Android (`[video] show_fps`; the options menu still turns it off).
+- **Open bug: the character select's icons don't draw on Adreno**. Narrowed on 2026-11-27 with the validation layer
+  (clean, synchronization validation too), aurora's debug switches and new diagnostics: the icons are 43 static
+  palette textures (64x64 GX C8, CPU-converted to RGBA8 in gx.cpp, 80-99% opaque on the CPU: `AURORA_LOG_PALETTE_TEX=1`);
+  their quads draw with the right UVs (`notex`, `uvvis`), but sampling them returns alpha 0 (shown with
+  `AURORA_GLSL_EXTRA=#undef SAMPLE_BIAS\n#define SAMPLE_BIAS(t, uv, b) vec4(texture(t, (uv)).aaa, 1.0)`), also when
+  they are re-made every frame (`SPM_TEX_NOCACHE=1`), with the GPU idle after each upload (`AURORA_UPLOAD_WAIT=1`), without
+  the LOD bias, without merging or compiled draws, at 3x resolution. The two EFB copies on that screen are the
+  full-screen frame (`NSMBW_LOG_COPIES=<frame>`), not the icons. So: what the draw binds is not what was uploaded, or
+  the upload into these textures yields nothing on Adreno. Next: an Android GPU Inspector frame capture of the
+  character select (which image the icon draws bind, and its contents), or a readback of one palette texture after
+  its upload. The ordinary static textures (same `write_texture` path) draw fine.
+  The validation layer on a device: push Khronos's android-binaries libVkLayer_khronos_validation.so, `run-as ... cp`
+  it into the app's data dir, `settings put global enable_gpu_debug_layers 1`, `gpu_debug_app <package>`,
+  `gpu_debug_layers VK_LAYER_KHRONOS_validation`; messages are in logcat (tag VALIDATION).
+- Earlier notes on the bug: the character select's icons don't draw on Adreno (the grid's slots are empty; the big portrait of
   the hovered fighter draws; the Pixel 7's Mali draws them all). Not data: the SD reads of menu2/sc_selcharacter*.pac
   succeed. Not BC textures (aurora decodes GX CMPR to RGBA; BC is only for HD packs), not safe vertex fetch
   (`nosafefetch`), not the FIFO path (`fifo`); `immediate` crashes on Adreno. Next: find the icons' GX texture

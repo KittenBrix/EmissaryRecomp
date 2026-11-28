@@ -711,6 +711,22 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
     if (converted.data.empty()) {
       return {};
     }
+    // AURORA_LOG_PALETTE_TEX=1: each static palette texture made (the Galaxy S24 Ultra's missing character select
+    // icons): its size, formats and how many of its top level's pixels have any alpha.
+    static const bool logPaletteTex = std::getenv("AURORA_LOG_PALETTE_TEX") != nullptr;
+    static int loggedPaletteTex = 0;
+    if (logPaletteTex && loggedPaletteTex < 600) UNLIKELY {
+      ++loggedPaletteTex;
+      const size_t pixels = static_cast<size_t>(obj.width()) * obj.height();
+      size_t alpha = 0;
+      for (size_t i = 0; i < pixels && i * 4 + 3 < converted.data.size(); ++i) {
+        alpha += converted.data.data()[i * 4 + 3] != 0;
+      }
+      Log.info("palette tex {}x{} fmt {} mips {} tlut fmt {} entries {} texObj {}: alpha>0 {}/{} first {:02x}{:02x}{:02x}{:02x}",
+               obj.width(), obj.height(), static_cast<int>(obj.format()), obj.mip_count(), static_cast<int>(tlut.format),
+               tlut.numEntries, obj.texObjId, alpha, pixels, converted.data.data()[0], converted.data.data()[1],
+               converted.data.data()[2], converted.data.data()[3]);
+    }
     handle =
         gfx::new_static_texture_2d(obj.width(), obj.height(), obj.mip_count(), GX_TF_RGBA8_PC,
                                    {converted.data.data(), converted.data.size()}, false, "GX Static Palette Texture");

@@ -100,6 +100,17 @@ TextureHandle new_static_texture_2d(uint32_t width, uint32_t height, uint32_t mi
       ref.hasArbitraryMips = converted.hasArbitraryMips;
     }
   }
+  // AURORA_LOG_PALETTE_TEX=1 also logs every static texture: label, size, GX format, top level's pixels with alpha.
+  static const bool logTex = std::getenv("AURORA_LOG_PALETTE_TEX") != nullptr;
+  static int loggedTex = 0;
+  if (logTex && loggedTex < 1500 && ref.format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM && data.data() != nullptr) UNLIKELY {
+    ++loggedTex;
+    const size_t pixels = static_cast<size_t>(width) * height;
+    size_t alpha = 0;
+    for (size_t i = 0; i < pixels && i * 4 + 3 < data.size(); ++i) alpha += data.data()[i * 4 + 3] != 0;
+    Log.info("static tex [{}] {}x{} gx fmt {} mips {}: alpha>0 {}/{}", label, width, height, ref.gxFormat, mips, alpha,
+             pixels);
+  }
 
   if (!ref.texture) {
     return handle;

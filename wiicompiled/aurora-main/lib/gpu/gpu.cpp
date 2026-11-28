@@ -579,7 +579,8 @@ void upload_to_texture(Encoder& enc, const TransferBufferObject& src, uint32_t s
       .h = height,
       .d = 1,
   };
-  SDL_UploadToGPUTexture(enc.copy_pass(), &from, &to, false);
+  static const bool cycleUploads = std::getenv("AURORA_UPLOAD_CYCLE") != nullptr;  // diagnosis, as AURORA_UPLOAD_WAIT
+  SDL_UploadToGPUTexture(enc.copy_pass(), &from, &to, cycleUploads);
 }
 
 void download_from_texture(Encoder& enc, const TextureObject& src, uint32_t x, uint32_t y, uint32_t width,
@@ -662,6 +663,10 @@ void write_texture(const TextureObject& dst, uint32_t x, uint32_t y, uint32_t wi
   Encoder enc;
   upload_to_texture(enc, *staging, 0, pixelsPerRow, rowsPerLayer * block, dst, x, y, width, height, mip, layer);
   enc.submit();
+  // AURORA_UPLOAD_WAIT=1: wait for the GPU after each such upload (diagnosis: the Galaxy S24 Ultra's character select
+  // icons sample as empty though their data is right).
+  static const bool waitAfterUpload = std::getenv("AURORA_UPLOAD_WAIT") != nullptr;
+  if (waitAfterUpload) SDL_WaitForGPUIdle(g_device);
 }
 
 // ---- configuration ----
@@ -1472,6 +1477,12 @@ bool initialize(AuroraBackend auroraBackend) {
     if (driver != nullptr) {
       SDL_SetStringProperty(createProps, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, driver);
     }
+    // aurora's shaders are SPIR-V 1.3 (glslang for Vulkan 1.1, shader.cpp), but SDL makes a Vulkan 1.0 instance unless
+    // asked: SPIR-V 1.3 under Vulkan 1.0 is invalid (the validation layer: VUID-VkShaderModuleCreateInfo-pCode-08737),
+    // which Mali tolerated and Adreno (Galaxy S24 Ultra) answered with the character select's icons not drawing.
+    SDL_GPUVulkanOptions vulkanOptions{};
+    vulkanOptions.vulkan_api_version = (1u << 22) | (1u << 12);  // VK_MAKE_VERSION(1, 1, 0)
+    SDL_SetPointerProperty(createProps, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER, &vulkanOptions);
     g_device = SDL_CreateGPUDeviceWithProperties(createProps);
     SDL_DestroyProperties(createProps);
 #else
