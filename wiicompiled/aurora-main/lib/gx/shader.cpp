@@ -766,7 +766,10 @@ auto attr_load(const ShaderConfig& config, GXAttr attr, std::string_view vidx) -
   }
   switch (attr) {
   case GX_VA_PNMTXIDX:
-    return fmt::format("(raw_fetch_u8_1(BUFSEL({}), {}) / 3u)", buf, offs);
+    // Matrix indices are byte offsets in 3-row units: n / 3 as (n * 43691) >> 17, exact for n < 98304. Qualcomm's Adreno
+    // driver (512.762, Galaxy S24 Ultra) miscompiles this integer divide by 3, and the character select's icons, drawn
+    // with a per-vertex matrix index, came out with no position; Mesa Turnip, Mali and desktop drivers were fine.
+    return fmt::format("((raw_fetch_u8_1(BUFSEL({}), {}) * 43691u) >> 17u)", buf, offs);
   case GX_VA_TEX0MTXIDX:
   case GX_VA_TEX1MTXIDX:
   case GX_VA_TEX2MTXIDX:
@@ -1724,7 +1727,7 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
     }
     if (tcg.type == GX_TG_MTX2x4 || tcg.type == GX_TG_MTX3x4) {
       if (info.indexAttr.test(GX_VA_TEX0MTXIDX + i)) {
-        vtxXfrAttrs += fmt::format("\n    vec3 tc{0}_tmp = tc{0} * ubuf.postex_mtx[in_texmtxidx{0} / 3u];", i);
+        vtxXfrAttrs += fmt::format("\n    vec3 tc{0}_tmp = tc{0} * ubuf.postex_mtx[(in_texmtxidx{0} * 43691u) >> 17u];  // n / 3: see GX_VA_PNMTXIDX", i);
       } else if (tcg.mtx == GX_IDENTITY) {
         vtxXfrAttrs += fmt::format("\n    vec3 tc{0}_tmp = tc{0}.xyz;", i);
       } else {
@@ -2212,7 +2215,24 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
 GXShaders build_shader(const ShaderConfig& config) noexcept {
   ZoneScoped;
   const auto hash = xxh3_hash(config);
-  const auto source = build_shader_source(config);
+  auto source = build_shader_source(config);
+  // AURORA_SHADER_OVERRIDE=<dir>: a <config hash>.vs.body / .fs.body file there replaces that shader's body (what
+  // AURORA_SHADER_DUMP writes as .vs.body / .fs.body), to try driver workarounds on a device without a rebuild.
+  static const char* overrideDir = std::getenv("AURORA_SHADER_OVERRIDE");
+  if (overrideDir != nullptr && overrideDir[0] != '\0') UNLIKELY {
+    for (const auto& [suffix, body] : {std::pair{"vs", &source.vertexBody}, std::pair{"fs", &source.fragmentBody}}) {
+      const std::string path = fmt::format("{}/{:016x}.{}.body", overrideDir, hash, suffix);
+      if (FILE* file = std::fopen(path.c_str(), "rb")) {
+        std::string text;
+        char chunk[4096];
+        size_t n;
+        while ((n = std::fread(chunk, 1, sizeof(chunk), file)) > 0) text.append(chunk, n);
+        std::fclose(file);
+        *body = std::move(text);
+        Log.warn("AURORA_SHADER_OVERRIDE: {} replaced", path);
+      }
+    }
+  }
   const auto vertexLabel = fmt::format("GX Shader {:x} vs", hash);
   const auto fragmentLabel = fmt::format("GX Shader {:x} fs", hash);
   // AURORA_SHADER_DUMP=<dir>: each GX shader's assembled source as <config hash>.vs / .fs. The hash is of the
@@ -2230,6 +2250,10 @@ GXShaders build_shader(const ShaderConfig& config) noexcept {
       if (FILE* file = std::fopen(path.c_str(), "w")) {
         const std::string text = gpu::shader::assemble(*iface, helpers, *body);
         std::fwrite(text.data(), 1, text.size(), file);
+        std::fclose(file);
+      }
+      if (FILE* file = std::fopen((path + ".body").c_str(), "w")) {
+        std::fwrite(body->data(), 1, body->size(), file);
         std::fclose(file);
       }
     }

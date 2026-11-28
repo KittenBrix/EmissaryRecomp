@@ -144,7 +144,15 @@ unplugged before that build was tried. On Android the footer shows TAP/BACK, and
 - Vulkan 1.1 instance on Android (aurora gpu.cpp): aurora's shaders are SPIR-V 1.3, which a Vulkan 1.0 instance (SDL's
   default) doesn't allow; the Khronos validation layer (VUID-VkShaderModuleCreateInfo-pCode-08737) is clean since.
 - FPS counter on by default on Android (`[video] show_fps`; the options menu still turns it off).
-- **Character select icons on Adreno: Qualcomm's driver bug; Turnip draws them (2026-11-28).** Further diagnostics
+- **Character select icons on Adreno: FIXED on the stock driver (2026-11-28).** Cause: Qualcomm's compiler (driver
+  512.762) miscompiles the vertex shader's integer `n / 3u` that turns a per-vertex matrix index (GX PNMTXIDX, a byte
+  offset in 3-row units) into an array index, so the icon quads (drawn with per-vertex matrices) got no position. The raw
+  byte was right (3), a constant `postex_mtx[1]` drew them, `(n * 43691u) >> 17u` (exact for n < 98304) draws them:
+  gx/shader.cpp now emits that for PNMTXIDX and TEXnMTXIDX on every platform. Found with `AURORA_SHADER_OVERRIDE=<dir>`
+  (a `<config hash>.vs.body` / `.fs.body` there replaces that shader's body; `AURORA_SHADER_DUMP` writes the bodies),
+  which turns each experiment into an edit and a relaunch. Earlier conclusions that the texture reads were at fault were
+  wrong: the quads never reached the screen. Turnip stays as an option (below).
+- Before the fix: **Character select icons on Adreno: Qualcomm's driver bug; Turnip draws them (2026-11-28).** Further diagnostics
   showed the textures correct on the GPU (readback after upload and seconds later), bound by the icon draws, and the
   geometry fine, but every texture-derived value in the icon shader (hash e1f92c2e17d63ddf) comes out 0, even with another
   draw's known-good texture swapped in. On Mesa Turnip (v26.0.0 R8) the icons draw. Fix shipped as an option:
