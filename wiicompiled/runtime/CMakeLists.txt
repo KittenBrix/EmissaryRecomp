@@ -530,6 +530,9 @@ if(MKW_BUILD_PSQ_TESTS)
             "${CMAKE_CURRENT_LIST_DIR}/include")
         target_compile_features(${psq_target} PRIVATE cxx_std_17)
         target_compile_definitions(${psq_target} PRIVATE MKW_LEAN_MEMORY=${psq_lean})
+        # A lean-memory build (the default) also defines MKW_LEAN_MEMORY=1 for the whole directory, after this one on
+        # the command line, so the non-lean variants were built lean. The options come after every definition.
+        target_compile_options(${psq_target} PRIVATE -UMKW_LEAN_MEMORY -DMKW_LEAN_MEMORY=${psq_lean})
         target_compile_options(${psq_target} PRIVATE
             "$<$<CONFIG:Release>:-O2>" ${MKW_TRANSLATED_PPC_FP_OPTIONS} -fno-slp-vectorize)
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
