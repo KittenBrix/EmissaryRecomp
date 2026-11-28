@@ -131,3 +131,43 @@ index 8ab7e2fa..c5d5f576 100644
  else()
    target_link_libraries(brawl_online_common PUBLIC pthread ${CMAKE_DL_LIBS})
  endif()
+diff --git a/core/src/Rollback/GameplaySession.cpp b/core/src/Rollback/GameplaySession.cpp
+index eef296e..6d6884c 100644
+--- a/core/src/Rollback/GameplaySession.cpp
++++ b/core/src/Rollback/GameplaySession.cpp
+@@ -4788,6 +4788,23 @@ std::array<Cleared, 2 * LAYERS + 1> s_cleared;
+ int s_count = 0;
+ u64 s_passes = 0;  // gprb_status resim_hidden_passes
+ 
++// Every re-run pass hidden, the last one too, for an engine that shows the last real frame's picture again after an
++// update instead of the last re-run's (EmissaryRecomp on Android: a re-run with its layers drawn costs about twice a
++// hidden one on a phone, and a rollback is mostly one pass). The correction then shows one frame later.
++// PPR_GPRB_RESIM_HIDE_LAST=1/0 sets it on any platform; on by default on Android.
++bool HideLast()
++{
++  static const bool on = [] {
++    const char* v = std::getenv("PPR_GPRB_RESIM_HIDE_LAST");
++#if defined(__ANDROID__)
++    return !v || std::strcmp(v, "0") != 0;
++#else
++    return v && std::strcmp(v, "1") == 0;
++#endif
++  }();
++  return on;
++}
++
+ bool Enabled()
+ {
+   static const bool enabled = [] {
+@@ -8612,7 +8629,10 @@ bool RunFrame(const Core::CPUThreadGuard& guard)
+     s.mutex.lock();
+   }
+   // Only another re-run pass follows this one: nobody sees its picture (ResimHide).
+-  if (s.mode != Mode::Playback && s.resim_pass && i + 2 < s.ops.adv_count && ResimHide::Enabled())
++  // Android hides the last re-run too (ResimHide::HideLast): the engine shows the last real frame's picture again on
++  // the frame after the update (EmissaryRecomp's VI_HLE_BeginLightResim) instead of this pass's.
++  if (s.mode != Mode::Playback && s.resim_pass && (i + 2 < s.ops.adv_count || ResimHide::HideLast()) &&
++      ResimHide::Enabled())
+     ResimHide::Hide(system);
+   SetLoopDefault();
+   SetWhere("guest");

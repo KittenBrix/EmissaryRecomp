@@ -78,7 +78,9 @@ probe (`tools/rollback_bench`), every frame rolled back 4 (`PPR_UNIFIED_BENCH_RE
 | lean memory | 11.6 ms | 16-18 ms | 6.4 ms |
 | lean memory + P+ code variants | 7.9-8.6 ms | 11.6-13.0 ms | 2.9-5.2 ms |
 
-A desktop re-run frame is ~1.7 ms. Without variants, P+'s patched functions run in the interpreter (~1,900 calls and
+A desktop re-run frame is ~1.7 ms. The interpreter's remaining time with variants is ~1.1 ms a frame (an interpreter profile: `MKW_INTERP_PROFILE`, which now
+also builds for arm64): about half in Brawl Online's plugin (0x817C...), the rest in P+'s fighter and stage modules
+loaded into heaps. Without variants, P+'s patched functions run in the interpreter (~1,900 calls and
 290K guest instructions a frame); with them, 22 calls. Saves stay under 0.7 ms. Most of a load is
 `aurora_gx_sync` (waiting for the GX thread to finish the frame just shown); the restore itself is ~1 ms
 (`BRAWL_SNAPSHOT_TIMING=1` splits it). Skipping re-run frames' draws in aurora did not shorten that wait.
@@ -93,6 +95,12 @@ What the build does:
   folder configured before it stays on flat memory unless told. Also halves the APK (563 -> 283 MB).
 - **P+ code variants** (`build.ps1 -CodeVariants <spec.txt>`, or `EMISSARY_CODE_VARIANTS`): see below. Without a spec
   the build works, only slower.
+- **Light re-runs** (Android's default): every rollback re-run hides the scene's layers and shadows, the last one too
+  (the core's `ResimHide`, extended by `brawl-online-core-android.patch`: `PPR_GPRB_RESIM_HIDE_LAST`), and draws no
+  models (`g3dn::SetDrawSuppressed`, `BRAWL_RESIM_LIGHT`). The frame after a rollback shows the last real frame's
+  picture again (`VI_HLE_BeginLightResim` keeps the display copy), so a correction shows one frame later. Online on the
+  Pixel 7: a re-run frame 10.2-11.9 -> ~7 ms, a one-frame rollback ~14.5 -> ~10.5 ms, 0 desyncs over a full game.
+  `BRAWL_RESIM_LIGHT=0` and `PPR_GPRB_RESIM_HIDE_LAST=0` draw the last re-run in full again.
 - **Performance hints** (`src/android_perf_hint.cpp`, Android 13+): each presented frame reports the game thread's work
   (less the pacing's sleeps) against 16.7 ms, so the kernel raises the clock from the first heavy frame (a rollback)
   instead of a few frames later. `BRAWL_PERF_HINT=0` turns it off, `=log` logs what it reports.

@@ -97,23 +97,31 @@ if (-not $SkipNative) {
         Run 'fetch-core.log' 'python' @((Join-Path $root 'tools\fetch_brawl_online.py'), $core)
         $patch = Join-Path $PSScriptRoot 'brawl-online-core-android.patch'
         $git = 'C:\Program Files\Git\cmd\git.exe'
-        $ErrorActionPreference = 'Continue'  # git's "patch does not apply" on stderr is the answer, not an error
-        & $git -C $core apply --reverse --check $patch 2>&1 | Out-Null
-        $applied = $LASTEXITCODE -eq 0
-        $ErrorActionPreference = 'Stop'
-        if (-not $applied) {
-            Run 'patch-core.log' $git @('-C', $core, 'apply', '--whitespace=nowarn', $patch)
-            'core: brawl-online-core-android.patch applied'
-        }
-        # -BenchProbe: the rollback benchmark's probe and replay hand-over in the core (tools/rollback_bench; inert
-        # unless PPR_UNIFIED_BENCH_OUTPUT is set). Without it, a probe left by an earlier build is taken out.
+        # A rollback benchmark probe from an earlier -BenchProbe build comes out first (the file back to the commit's),
+        # so the patch below is checked and applied on the file as fetched.
         $session = 'core/src/Rollback/GameplaySession.cpp'
+        if (Select-String -Quiet -SimpleMatch 'UNIFIED_BENCH_INSTRUMENTED' (Join-Path $core $session)) {
+            Run 'bench-probe.log' $git @('-C', $core, 'checkout', '--', $session)
+            'core: rollback benchmark probe taken out'
+        }
+        # File by file: a file whose part is already in is left alone, so a tree where only some are (a new hunk added
+        # to the patch, a file checked out again) gets the rest.
+        $ErrorActionPreference = 'Continue'  # git's "patch does not apply" on stderr is the answer, not an error
+        $files = Select-String -Path $patch -Pattern '^diff --git a/(\S+) ' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+        foreach ($file in $files) {
+            & $git -C $core apply --reverse --check "--include=$file" $patch 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) { continue }
+            $ErrorActionPreference = 'Stop'
+            Run 'patch-core.log' $git @('-C', $core, 'apply', '--whitespace=nowarn', "--include=$file", $patch)
+            $ErrorActionPreference = 'Continue'
+            "core: brawl-online-core-android.patch applied to $file"
+        }
+        $ErrorActionPreference = 'Stop'
+        # -BenchProbe: the rollback benchmark's probe and replay hand-over in the core (tools/rollback_bench; inert
+        # unless PPR_UNIFIED_BENCH_OUTPUT is set), on top of the patch.
         if ($BenchProbe) {
             Run 'bench-probe.log' 'python' @((Join-Path $root 'tools\rollback_bench\bench.py'), 'instrument', $core)
             'core: rollback benchmark probe in'
-        } elseif (Select-String -Quiet -SimpleMatch 'UNIFIED_BENCH_INSTRUMENTED' (Join-Path $core $session)) {
-            Run 'bench-probe.log' $git @('-C', $core, 'checkout', '--', $session)
-            'core: rollback benchmark probe taken out'
         }
     } else {
         $core = (Resolve-Path $BrawlOnline).Path

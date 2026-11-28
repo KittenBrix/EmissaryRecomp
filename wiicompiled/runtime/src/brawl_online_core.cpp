@@ -13,6 +13,7 @@
 #include "det_clock.h"
 #include "display_settings.h"
 #include "frame_input.h"
+#include "g3d_native.h"
 #include "guest_code_patch.h"
 #include "hle_stubs.h"
 #include "hle/storage/sd_card.h"
@@ -221,6 +222,7 @@ void DumpGuestCpu() {
 }
 
 uint64_t TimeBase() { return DetClock::Now(); }
+static bool s_lightActive = false;  // SetResimulating's light batch is running
 void SetResimulating(bool active) {
     static bool s_active = false;
     if (s_active && !active) VI_HLE_NoteRollback();
@@ -229,6 +231,23 @@ void SetResimulating(bool active) {
     // Keep rerun frame boundaries/readbacks, but do not display their stale images.
     // The harness rollback path uses the same VI suppression.
     VI_HLE_SetPresentSuppressed(active);
+    // Light re-runs (Android's default; BRAWL_RESIM_LIGHT=1/0 sets it anywhere): no re-run draws its models
+    // (g3dn::SetDrawSuppressed: the model draw's guest-visible work runs, so the state is a full draw's; about half a
+    // re-run frame's cost on a phone), and the frame after the batch shows the last real frame's picture instead of the
+    // batch's last re-run's (VI_HLE_BeginLightResim): a rollback's correction shows one frame later.
+    static const bool light = [] {
+        const char* env = std::getenv("BRAWL_RESIM_LIGHT");
+#if defined(__ANDROID__)
+        return !(env && std::strcmp(env, "0") == 0);
+#else
+        return env && std::strcmp(env, "1") == 0;
+#endif
+    }();
+    if (light) {
+        if (active && !s_lightActive) VI_HLE_BeginLightResim();
+        s_lightActive = active;
+        g3dn::SetDrawSuppressed(active);
+    }
 }
 void ResetPacing() { DetClock::ResetPacing(); }
 void SetSpeed(double factor) { DetClock::SetSpeed(factor); }

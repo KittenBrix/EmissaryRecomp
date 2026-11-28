@@ -219,7 +219,8 @@ extern "C" void GX__CopyDisp_HLE(uint32_t da, uint32_t c) {
     // resolving the EFB so high-level copies see the same contents. An ordering point, not GXDrawDone: with Aurora's
     // GX thread on the copy is queued behind those draws, so waiting for them here would only stall this thread.
     aurora_gx_order_point();
-    if (VI_HLE_KeepDisplayCopy()) aurora_gx_keep_display_copy_once();  // rollback: show the previous image again
+    // Rollback: show the previous image again (the recomp's own session, or a light batch of the online core's re-runs).
+    if (VI_HLE_LightResimKeepsCopy() | VI_HLE_KeepDisplayCopy()) aurora_gx_keep_display_copy_once();
     GXCopyDisp(GuestToHostPtr(da), (GXBool)c);
     // No second GXDrawDone here: the frame-worker wait below is for the DONE
     // phase, which strictly subsumes the drain this call would perform.
