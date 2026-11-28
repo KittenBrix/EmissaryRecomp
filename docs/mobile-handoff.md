@@ -109,7 +109,21 @@ Verified (2026-11-27), x86_64 emulator on the original PC, against **prod**:
   LanIP=127.0.0.1/32`, desktop `-C Dolphin.Online.ForceNetplayPort=True ... LanIP=10.0.2.2/32`. Real devices on
   the PC's Wi-Fi need none of it.
 
-Not yet: any real phone; the arm64 build running natively; on-device creation of the online card (the app
+**Real phone (2026-11-27): Pixel 7** (Tensor G2, Mali-G710, Android 17 / API 37), arm64 APK, set up with
+`device.ps1` (disc 3.5 min over USB), on the PC's Wi-Fi, against prod:
+- Menus: locked 60 fps (42 of 43 two-second windows at 59.8-60), no thermal change.
+- Direct vs the desktop Dolphin over the LAN (no network overrides: mm gave each the other's LAN address; connected
+  in 8 ms), 50 s to game set with inputs changing on both sides: 2956 frames at 58.9/s, **0 desyncs**, game reported.
+  Pixel side: 117 rollbacks (4.0%, avg depth 1.5), rollback cost avg 24 ms (max 195 ms), 2 s windows mostly 59.8-60
+  with dips to 49-56 around rollbacks. So a frame plus a rollback doesn't fit in 16.7 ms on this phone: playable, but
+  rollbacks show as hitches. Making a rollback cheaper (or fewer, with a frame more input delay) is the speed work.
+- Found and fixed: Mali GPUs lack Vulkan `shaderClipDistance`, which SDL_GPU requires by default, so the game quit
+  at start ("SDL_HINT_GPU_DRIVER vulkan unsupported!"). aurora `lib/gpu/gpu.cpp` now creates the device with
+  `SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN` false on Android (its shaders never use clip distances).
+  The iPad uses Metal, so this doesn't apply there.
+- The phone must be unlocked with the screen on (the game gets no surface otherwise): `adb shell svc power stayon usb`.
+
+Not yet: the Galaxy S24 Ultra; the arm64 build running natively; on-device creation of the online card (the app
 takes the launcher's card); touch controls (controller/keyboard only); an APK in upstream releases (CI).
 
 ## 5. Next steps

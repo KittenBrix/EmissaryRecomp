@@ -1460,7 +1460,23 @@ bool initialize(AuroraBackend auroraBackend) {
     // Vulkan bounds-checks buffer reads only with robustBufferAccess, which SDL leaves off (AuroraSDL3Patches.cmake
     // turns it on where the device has it). AURORA_GFX_FLAGS=norobust: off, to compare.
     SDL_SetHint("WiiCompiled.vulkan.robust_buffer_access", gfx_flag("norobust") ? "0" : "1");
+#if defined(__ANDROID__)
+    // SDL's Vulkan backend refuses a device without shaderClipDistance unless told it isn't needed, and no Mali GPU
+    // has it (Pixel 7's Mali-G710: "SDL_HINT_GPU_DRIVER vulkan unsupported!" at start). aurora's shaders never write
+    // a clip distance, so it is turned off here: Adreno phones are unaffected, Mali ones can start.
+    const SDL_PropertiesID createProps = SDL_CreateProperties();
+    SDL_SetBooleanProperty(createProps, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_MSL) != 0);
+    SDL_SetBooleanProperty(createProps, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, (formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0);
+    SDL_SetBooleanProperty(createProps, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, gfx_flag("debug"));
+    SDL_SetBooleanProperty(createProps, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+    if (driver != nullptr) {
+      SDL_SetStringProperty(createProps, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, driver);
+    }
+    g_device = SDL_CreateGPUDeviceWithProperties(createProps);
+    SDL_DestroyProperties(createProps);
+#else
     g_device = SDL_CreateGPUDevice(formats, gfx_flag("debug"), driver);
+#endif
     if (g_device == nullptr) {
       Log.error("Failed to create the SDL_GPU device ({}): {}", driver ? driver : "any", SDL_GetError());
       return false;

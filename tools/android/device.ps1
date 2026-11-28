@@ -8,8 +8,9 @@ copies the game, the online card, the netplay save and an account into the app's
 Why internal storage: on a device without root, files adb pushes into the app's external folder
 (Android/data/net.brawlonline.emissary/files) stay the shell's, and the game can't read them (on the emulator,
 online.ps1 hands them over with adb root). `run-as` (the debug APK is debuggable) runs as the app itself and can
-write its internal storage, so everything is streamed there with `adb exec-in run-as ... tar/cat`, one copy, no
-staging space on the device. Once files/data exists in internal storage the app (GameActivity.dataDir) and the
+write its internal storage: folders go by `adb push` to /data/local/tmp and `run-as cp` from there (a tar piped
+into `adb exec-in` stalled over USB on a Pixel 7), single files by `adb exec-in run-as ... cat`; every copy is
+checked by size before its stamp is written. Once files/data exists in internal storage the app (GameActivity.dataDir) and the
 runtime (host_platform.cpp AndroidAppDirectory) use it instead of the external folder.
 
   - the extracted disc (Disc\DATA: sys/, files/) as files/data/game (6.8 GB; skipped when the device has it);
@@ -64,6 +65,24 @@ function RunCmd([string]$Line) {
     cmd.exe /c $Line
     if ($LASTEXITCODE -ne 0) { throw "failed ($LASTEXITCODE): $Line" }
 }
+# Total bytes of the files under a folder of the app's (stat of each file: du would count folders too).
+function DeviceBytes([string]$Dir) {
+    $sizes = (Adb @('shell', "run-as $package sh -c 'find $Dir -type f -exec stat -c %s {} +'")) | Where-Object { $_ -match '^\d+$' }
+    return ($sizes | ForEach-Object { [int64]$_ } | Measure-Object -Sum).Sum
+}
+# Copies local folders into a folder of the app's: adb push to /data/local/tmp (reliable and fast over USB; a tar
+# piped into `adb exec-in` stalled on a Pixel 7 after 40 MB), then cp as the app, then checks the bytes arrived.
+function CopyTree([string[]]$Sources, [string]$Dest) {
+    $tmp = '/data/local/tmp/emissary-push'
+    Adb @('shell', "rm -rf $tmp && mkdir -p $tmp") | Out-Null
+    Adb (@('push', '--sync') + $Sources + @("$tmp/")) | Select-Object -Last 1
+    Adb @('shell', "chmod -R a+rX $tmp") | Out-Null
+    AsApp "rm -rf $Dest && mkdir -p $Dest && cp -r $tmp/. $Dest/" | Out-Null
+    Adb @('shell', "rm -rf $tmp") | Out-Null
+    $want = ($Sources | ForEach-Object { Get-ChildItem -Recurse -File -LiteralPath $_ } | Measure-Object -Sum Length).Sum
+    $have = DeviceBytes $Dest
+    if ($have -ne $want) { throw "copy into $Dest incomplete: $have of $want bytes" }
+}
 function PushText([string]$Text, [string]$Remote) {
     $tmp = [IO.Path]::GetTempFileName()
     try {
@@ -104,9 +123,8 @@ $stamp = "Disc\DATA: $((Get-ChildItem -Recurse -File $Disc | Measure-Object -Sum
 if ($Force -or $haveDisc -ne $stamp) {
     if (-not (Test-Path (Join-Path $Disc 'sys\main.dol'))) { throw "no extracted disc at $Disc (sys\main.dol)" }
     "copying the disc (6.8 GB: minutes over USB 3; 11 min into the emulator)..."
-    AsApp "rm -rf $data/game && mkdir -p $data/game" | Out-Null
     $t = [Diagnostics.Stopwatch]::StartNew()
-    RunCmd "tar -C `"$Disc`" -cf - sys files | $adbCmd exec-in run-as $package tar -xf - -C $data/game"
+    CopyTree @((Join-Path $Disc 'sys'), (Join-Path $Disc 'files')) "$data/game"
     PushText "$stamp`n" "$data/game/.disc-stamp"
     "disc: copied in $([math]::Round($t.Elapsed.TotalMinutes, 1)) min"
 } else { 'disc: already there' }
@@ -124,6 +142,8 @@ if (-not $Offline) {
         "copying the online card ($([math]::Round($item.Length / 1MB)) MB)..."
         AsApp "rm -f $data/sd.raw.online $data/sd.raw; rm -rf $data/Codes" | Out-Null
         RunCmd "$adbCmd exec-in run-as $package sh -c `"cat > $data/sd.raw`" < `"$card`""
+        $size = AsApp "stat -c %s $data/sd.raw"
+        if ($size -ne "$($item.Length)") { throw "online card incomplete on the device: $size of $($item.Length) bytes" }
         PushText "$cardStamp`n" "$data/sd.raw.online"
     } else { 'online card: already there' }
 
@@ -131,8 +151,7 @@ if (-not $Offline) {
     $save = Join-Path $Netplay 'User\NetplaySave'
     if (-not (Test-Path $save)) { throw "no NetplaySave at $save" }
     'copying NetplaySave...'
-    AsApp "rm -rf $data/NetplaySave && mkdir -p $data/NetplaySave" | Out-Null
-    RunCmd "tar -C `"$save`" -cf - . | $adbCmd exec-in run-as $package tar -xf - -C $data/NetplaySave"
+    CopyTree @(Get-ChildItem -LiteralPath $save | ForEach-Object FullName) "$data/NetplaySave"
 
     # 5. Dolphin.ini's [Online]: what of the launcher's means the same on a phone (online.ps1's list), never its
     #    network overrides (a forced port or LAN address is for one machine's network).
