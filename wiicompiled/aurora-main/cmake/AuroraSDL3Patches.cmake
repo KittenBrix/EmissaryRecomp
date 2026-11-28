@@ -625,6 +625,17 @@ static bool D3D12_Submit(
   # Android: a Vulkan loader handle opened by the application (libadrenotools loading a custom driver such
   # as Mesa Turnip) is used instead of dlopen("libvulkan.so"). Aurora sets it as the global property
   # "WiiCompiled.vulkan.loader_handle" before the GPU device is created.
+  # Android: 1 MiB uniform buffers instead of 32 KiB. Aurora pushes a GX draw's ~2 KiB uniform block to both stages
+  # for every draw; with 32 KiB a stage took a new uniform buffer and a new descriptor set every ~13 draws (~1,400
+  # descriptor writes a frame in Brawl, which Adreno's drivers make expensive). The range a shader sees stays
+  # MAX_UBO_SECTION_SIZE, so no Vulkan limit changes.
+  _aurora_sdl3_replace("${sdl_source_dir}/src/gpu/SDL_sysgpu.h" "Android: 1 MiB uniform buffers"
+[==[#define UNIFORM_BUFFER_SIZE            32768]==]
+[==[#if defined(__ANDROID__)  // WiiCompiled: see AuroraSDL3Patches.cmake
+#define UNIFORM_BUFFER_SIZE            1048576
+#else
+#define UNIFORM_BUFFER_SIZE            32768
+#endif]==])
   set(_androidvk "${sdl_source_dir}/src/video/android/SDL_androidvulkan.c")
   if (EXISTS "${_androidvk}")
     _aurora_sdl3_replace("${_androidvk}" "Android Vulkan loader handle from the application"

@@ -127,3 +127,23 @@ A new P+ card or plugin leaves the variants whose code changed to the interprete
 replay played through `BRAWL_ONLINE_REPLAY_COMM` with `BRAWL_UNTHROTTLED=1`, `PPR_GPRB_NO_FRAME_COST=1`,
 `PPR_UNIFIED_BENCH_REPLAY=<distance>`, `PPR_UNIFIED_BENCH_REGION_SET=gp-v29` and `PPR_UNIFIED_BENCH_OUTPUT=<csv>` runs
 as a sync test (every frame rolled back, desyncs reported). A build without `-BenchProbe` takes the probe out again.
+
+### Tests on a device
+
+`tools/android/test.ps1 [-Serial <adb serial>]` builds the runtime's CTest tests for arm64 and runs them over adb. On the
+Galaxy S24 Ultra 23 of 24 pass; the paired-single reserved-encoding test runs as a CMake script and is skipped.
+`mkw_save_states_tests` fails: after a save state loads, the locked cache is not restored and the stack protector
+fires. On Android, guest fiber stacks are carved out of the host thread's own stack (host_context.cpp), so restoring
+saved fiber stacks writes over live host frames. This is the manual quick save feature; rollback uses the snapshot
+store, whose tests pass.
+
+### Galaxy S24 Ultra: render encoding is the bottleneck
+
+With `AURORA_FRAME_WORKER_STATS=1`, aurora's frame worker logs its stages. On the Galaxy, recording a Brawl frame's
+Vulkan commands (about 9,500 draws) takes 35 ms on the stock driver and 45-50 ms on Turnip, so the game runs at
+20-27 FPS whatever the game code costs; the GPU is about a third busy. The Pixel 7 plays the same replay at 60 FPS. The
+Galaxy also caps its clocks (cpu7, a 3.4 GHz Cortex-X4, at 1.9-2.3 GHz, and seen at 902 MHz under this load).
+SDL's uniform buffers are 1 MiB on Android (AuroraSDL3Patches.cmake; a new descriptor set every ~13 draws before):
+-10% encode on Turnip, -3% on the stock driver. Declaring the app a game (`android:appCategory`) did not help.
+Next: a CPU profile of the frame worker (simpleperf needs `adb shell setprop security.perf_harden 0`).
+
