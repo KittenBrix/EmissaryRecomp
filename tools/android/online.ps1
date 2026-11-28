@@ -87,10 +87,12 @@ Shell "rm -rf $files/NetplaySave" | Out-Null
 Adb @('push', $save, "$files/") | Select-Object -Last 1
 
 # 3. The core's User folder: Dolphin.ini's [Online], what of it means the same on a phone.
-$keep = 'SaveReplays|InputDelay|Music|StreamGames|DisableChat|ChatInMatches|ChatTextSize|MatchmakingPingLimit|' +
+$keep = 'SaveReplays|Music|StreamGames|DisableChat|ChatInMatches|ChatTextSize|MatchmakingPingLimit|' +
         'PPlusRelease|PotatoMode|InputDisplay|InputDisplayEveryone|LoadFastForward|' +
         'MatchmakingHost|MatchmakingHost6|MatchmakingPort|AccountsUrl|DevAccountsUrl|UseDevServer|IPv6|UPnP'
 $ini = @('[Online]', "ReplayDir = $files/User/Replays".Replace('/sdcard/', '/storage/emulated/0/'))
+# Input delay: 3 frames on a phone, not the PC's setting (phones add frames of their own; rarer rollbacks vs a PC).
+$ini += 'InputDelay = 3'
 $section = ''
 foreach ($line in Get-Content -LiteralPath (Join-Path $userDir 'Config\Dolphin.ini')) {
     if ($line -match '^\s*\[(.+)\]\s*$') { $section = $Matches[1]; continue }

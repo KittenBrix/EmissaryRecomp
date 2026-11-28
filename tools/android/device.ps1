@@ -161,10 +161,12 @@ if (-not $Offline) {
 
     # 5. Dolphin.ini's [Online]: what of the launcher's means the same on a phone (online.ps1's list), never its
     #    network overrides (a forced port or LAN address is for one machine's network).
-    $keep = 'SaveReplays|InputDelay|Music|StreamGames|DisableChat|ChatInMatches|ChatTextSize|MatchmakingPingLimit|' +
+    $keep = 'SaveReplays|Music|StreamGames|DisableChat|ChatInMatches|ChatTextSize|MatchmakingPingLimit|' +
             'PPlusRelease|PotatoMode|InputDisplay|InputDisplayEveryone|LoadFastForward|' +
             'MatchmakingHost|MatchmakingHost6|MatchmakingPort|AccountsUrl|DevAccountsUrl|UseDevServer'
     $ini = @('[Online]', "ReplayDir = $dataAbs/User/Replays")
+# Input delay: 3 frames on a phone, not the PC's setting (phones add frames of their own; rarer rollbacks vs a PC).
+$ini += 'InputDelay = 3'
     $section = ''
     $launcherIni = Join-Path $Netplay 'User\Config\Dolphin.ini'
     if (Test-Path $launcherIni) {
