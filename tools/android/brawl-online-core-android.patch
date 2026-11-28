@@ -1,6 +1,6 @@
 diff --git a/core/compat/include/jni/AndroidCommon/AndroidCommon.h b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
 new file mode 100644
-index 00000000..a3e7f397
+index 0000000..a3e7f39
 --- /dev/null
 +++ b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
 @@ -0,0 +1,65 @@
@@ -70,7 +70,7 @@ index 00000000..a3e7f397
 +  return {};
 +}
 diff --git a/core/compat/src/Compat.cpp b/core/compat/src/Compat.cpp
-index d34111f2..1c27b3c9 100644
+index d34111f..1c27b3c 100644
 --- a/core/compat/src/Compat.cpp
 +++ b/core/compat/src/Compat.cpp
 @@ -111,6 +111,13 @@ private:
@@ -87,11 +87,30 @@ index d34111f2..1c27b3c9 100644
    File::SetUserPath(D_USER_IDX, user_dir);
    File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
    File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
+diff --git a/core/include/BrawlOnline/Online/RoomMessages.h b/core/include/BrawlOnline/Online/RoomMessages.h
+index 141280a..d66ab0c 100644
+--- a/core/include/BrawlOnline/Online/RoomMessages.h
++++ b/core/include/BrawlOnline/Online/RoomMessages.h
+@@ -272,7 +272,7 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
+ std::string HelloJson(const std::string& uid, const std::string& play_key,
+                       const std::string& app_version, const std::string& platform,
+                       const std::string& chat_key = {}, const std::string& engine = {},
+-                      const std::string& engine_version = {});
++                      const std::string& engine_version = {}, const std::string& device = {});
+ enum class Op : u8
+ {
+   Poll = 0,
 diff --git a/core/include/BrawlOnline/Online/User.h b/core/include/BrawlOnline/Online/User.h
-index 9cf89542..4a117d97 100644
+index 9cf8954..66e3dbc 100644
 --- a/core/include/BrawlOnline/Online/User.h
 +++ b/core/include/BrawlOnline/Online/User.h
-@@ -40,11 +40,15 @@ constexpr char APP_VERSION[] = "0.1.0";
+@@ -35,22 +35,40 @@ namespace Online
+ #ifdef BRAWL_ONLINE_APP_VERSION
+ constexpr char APP_VERSION[] = BRAWL_ONLINE_APP_VERSION;
+ #else
+-constexpr char APP_VERSION[] = "0.1.0";
++constexpr char APP_VERSION[] = "0.2.15";
+ #endif
  
  // The platform this build is published for, sent as `platform` with APP_VERSION: the mm server
  // holds each platform to its own update feed's newest build (the macOS one goes live later, and
@@ -99,8 +118,13 @@ index 9cf89542..4a117d97 100644
 +// so can the arm64 Linux one: its own build and feed, latest-linux-arm64.yml). Android is
 +// EmissaryRecomp's app only (no Dolphin of ours runs there): mm holds it to the recomp release that
 +// has an Android download (server/crates/mm/src/versions.rs).
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
  #if defined(_WIN32)
  constexpr char APP_PLATFORM[] = "win";
++#elif defined(__APPLE__) && TARGET_OS_IPHONE
++constexpr char APP_PLATFORM[] = "ios";
  #elif defined(__APPLE__)
  constexpr char APP_PLATFORM[] = "mac";
 +#elif defined(__ANDROID__)
@@ -108,29 +132,69 @@ index 9cf89542..4a117d97 100644
  #elif defined(__aarch64__)
  constexpr char APP_PLATFORM[] = "linux-arm64";
  #else
-diff --git a/core/standalone/CMakeLists.txt b/core/standalone/CMakeLists.txt
-index 8ab7e2fa..c5d5f576 100644
---- a/core/standalone/CMakeLists.txt
-+++ b/core/standalone/CMakeLists.txt
-@@ -131,6 +131,8 @@ if(APPLE)
- endif()
- if(WIN32)
-   list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerWin.cpp)
-+elseif(ANDROID)
-+  list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerDroid.cpp)  # logcat (ConsoleListener.h has no colour there)
- else()
-   list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerNix.cpp)
- endif()
-@@ -201,6 +203,9 @@ target_link_libraries(brawl_online_common PUBLIC fmt::fmt enet::enet
- if(WIN32)
-   # qwave: Online/MatchQoS.cpp marks a match's traffic as voice (qWAVE).
-   target_link_libraries(brawl_online_common PUBLIC ws2_32 iphlpapi winmm shlwapi bcrypt qwave)
-+elseif(ANDROID)
-+  # Bionic has pthreads in libc (no libpthread); log: Common's ConsoleListenerDroid.cpp.
-+  target_link_libraries(brawl_online_common PUBLIC log ${CMAKE_DL_LIBS})
- else()
-   target_link_libraries(brawl_online_common PUBLIC pthread ${CMAKE_DL_LIBS})
- endif()
+ constexpr char APP_PLATFORM[] = "linux";
+ #endif
+ 
++// The kind of device this build runs on, sent as `device` in mm's hello and tickets: the queues
++// (Unranked, Ranked, 2v2) match a phone or tablet only with phones and tablets, a computer only
++// with computers (server/crates/common/src/client_device.rs). Direct and rooms pair anyone.
++#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
++constexpr char APP_DEVICE[] = "mobile";
++#else
++constexpr char APP_DEVICE[] = "desktop";
++#endif
++
+ // Compares two "major.minor.patch[-pre]" versions like Slippi's semver check: -1, 0 or 1.
+ // Missing or non-numeric parts count as 0; a pre-release sorts before the release.
+ int CompareVersions(const std::string& a, const std::string& b);
+diff --git a/core/src/Online/Matchmaking.cpp b/core/src/Online/Matchmaking.cpp
+index 858fbe9..8ff2659 100644
+--- a/core/src/Online/Matchmaking.cpp
++++ b/core/src/Online/Matchmaking.cpp
+@@ -927,6 +927,8 @@ void Matchmaking::StartMatchmaking()
+   request["search"] = picojson::value(std::move(search));
+   request["appVersion"] = picojson::value(APP_VERSION);
+   request["platform"] = picojson::value(APP_PLATFORM);
++  // Phone or computer: the queues match each only with its own kind (User.h, APP_DEVICE).
++  request["device"] = picojson::value(APP_DEVICE);
+   // Which engine runs the game (Dolphin or EmissaryRecomp), for mm's logs and numbers.
+   const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
+   request["engine"] = picojson::value(engine.name);
+diff --git a/core/src/Online/RoomMessages.cpp b/core/src/Online/RoomMessages.cpp
+index 3797f4d..5fb444e 100644
+--- a/core/src/Online/RoomMessages.cpp
++++ b/core/src/Online/RoomMessages.cpp
+@@ -759,7 +759,7 @@ Message Parse(const std::string& packet)
+ std::string HelloJson(const std::string& uid, const std::string& play_key,
+                       const std::string& app_version, const std::string& platform,
+                       const std::string& chat_key, const std::string& engine,
+-                      const std::string& engine_version)
++                      const std::string& engine_version, const std::string& device)
+ {
+   picojson::object user;
+   user["uid"] = picojson::value(uid);
+@@ -775,6 +775,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
+     o["engine"] = picojson::value(engine);
+   if (!engine_version.empty())
+     o["engineVersion"] = picojson::value(engine_version);
++  if (!device.empty())
++    o["device"] = picojson::value(device);
+   // This build sends `game-alive` while its emulation runs (Online/GameAlive.h).
+   o["gameAlive"] = picojson::value(true);
+   // ... and plays a 2v2 party's pair room (docs/design/2v2.md, "The pair room").
+diff --git a/core/src/Online/Rooms.cpp b/core/src/Online/Rooms.cpp
+index 981e4ff..edc44c3 100644
+--- a/core/src/Online/Rooms.cpp
++++ b/core/src/Online/Rooms.cpp
+@@ -1594,7 +1594,7 @@ void Thread()
+         {
+           const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
+           Send(peer, HelloJson(info.uid, info.play_key, APP_VERSION, APP_PLATFORM, chat_key,
+-                               engine.name, engine.version));
++                               engine.name, engine.version, APP_DEVICE));
+           s.conn = Conn::Hello;
+           ++s.hellos;
+           conn_started = now;
 diff --git a/core/src/Rollback/GameplaySession.cpp b/core/src/Rollback/GameplaySession.cpp
 index eef296e..6d6884c 100644
 --- a/core/src/Rollback/GameplaySession.cpp
@@ -171,3 +235,26 @@ index eef296e..6d6884c 100644
      ResimHide::Hide(system);
    SetLoopDefault();
    SetWhere("guest");
+diff --git a/core/standalone/CMakeLists.txt b/core/standalone/CMakeLists.txt
+index 9347312..4c98f9c 100644
+--- a/core/standalone/CMakeLists.txt
++++ b/core/standalone/CMakeLists.txt
+@@ -131,6 +131,8 @@ if(APPLE)
+ endif()
+ if(WIN32)
+   list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerWin.cpp)
++elseif(ANDROID)
++  list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerDroid.cpp)  # logcat (ConsoleListener.h has no colour there)
+ else()
+   list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerNix.cpp)
+ endif()
+@@ -204,6 +206,9 @@ target_link_libraries(brawl_online_common PUBLIC fmt::fmt enet::enet
+ if(WIN32)
+   # qwave: Online/MatchQoS.cpp marks a match's traffic as voice (qWAVE).
+   target_link_libraries(brawl_online_common PUBLIC ws2_32 iphlpapi winmm shlwapi bcrypt qwave)
++elseif(ANDROID)
++  # Bionic has pthreads in libc (no libpthread); log: Common's ConsoleListenerDroid.cpp.
++  target_link_libraries(brawl_online_common PUBLIC log ${CMAKE_DL_LIBS})
+ else()
+   target_link_libraries(brawl_online_common PUBLIC pthread ${CMAKE_DL_LIBS})
+ endif()
