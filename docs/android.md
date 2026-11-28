@@ -139,6 +139,14 @@ store, whose tests pass.
 
 ### Galaxy S24 Ultra: render encoding is the bottleneck
 
+**Correction (later the same day): these Galaxy numbers were taken with the Khronos validation layer loaded.** The
+global GPU debug settings from the CSS-icon investigation (`enable_gpu_debug_layers`, `gpu_debug_app`,
+`gpu_debug_layers`) were still set, so every launch ran the layer: a simpleperf profile of the frame worker spent 57% in
+`libVkLayer_khronos_validation.so` and most of another 31% in libc on its behalf; the driver was 6.5%, the game 5%.
+Clear them (`adb shell settings delete global enable_gpu_debug_layers`, and the same for `gpu_debug_app` and
+`gpu_debug_layers`) before measuring; deleting the layer file alone makes the app abort at start (HWUI cannot create its
+Vulkan instance with a requested layer missing). The measurements below stand only as with-the-layer figures.
+
 With `AURORA_FRAME_WORKER_STATS=1`, aurora's frame worker logs its stages. On the Galaxy, recording a Brawl frame's
 Vulkan commands (about 9,500 draws) takes 35 ms on the stock driver and 45-50 ms on Turnip, so the game runs at
 20-27 FPS whatever the game code costs; the GPU is about a third busy. The Pixel 7 plays the same replay at 60 FPS. The
