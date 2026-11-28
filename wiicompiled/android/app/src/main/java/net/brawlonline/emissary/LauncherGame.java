@@ -35,6 +35,8 @@ final class LauncherGame {
     private LauncherGame() {}
 
     private static volatile boolean gameStarted;
+    /** What the last start was: "netplay" (Play) or "playback" (a spectated game, a replay). */
+    private static volatile String gameKind = "netplay";
 
     static void register(LauncherBridge bridge) {
         final Context c = bridge.context();
@@ -59,7 +61,6 @@ final class LauncherGame {
         bridge.handle("checkForUpdate", p -> new JSONObject().put("updateAvailable", false));
         bridge.handle("requiredLauncherUpdate", p -> new JSONObject().put("version", JSONObject.NULL));
         bridge.handle("checkValidIso", p -> new JSONObject().put("path", p.optString("path")).put("valid", "VALID"));
-        bridge.handle("setPlaybackOverlay", p -> success());
         bridge.handle("takeBrawlLinks", p -> new JSONObject().put("links", new JSONArray()));
         bridge.handle("listNetplayNetworks", p -> new JSONObject().put("networks", new JSONArray()));
         bridge.handle("getChatKey", p -> new JSONObject().put("chatKey", JSONObject.NULL));
@@ -99,8 +100,25 @@ final class LauncherGame {
         // --- Play ------------------------------------------------------------------------------------------------
         bridge.handle("launchNetplayDolphin", p -> {
             gameStarted = true;
+            gameKind = "netplay";
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(new Intent(c, GameActivity.class)));
             return new JSONObject().put("status", "started");
+        });
+        // A playback (launcher/src/android/game.ts): the game plays what the comm file says (BRAWL_ONLINE_REPLAY_COMM).
+        bridge.handle("android:playback", p -> {
+            final File comm = new File(p.getString("comm")).getCanonicalFile();
+            if (!comm.getPath().startsWith(c.getFilesDir().getCanonicalPath() + File.separator)) {
+                throw new SecurityException("the comm file is outside the app's files");
+            }
+            gameStarted = true;
+            gameKind = "playback";
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
+                    new Intent(c, GameActivity.class).putExtra(GameActivity.EXTRA_REPLAY_COMM, comm.getPath())));
+            return success();
+        });
+        bridge.handle("android:closeGame", p -> {
+            closeGame(c);
+            return success();
         });
         // The launcher is behind the game while it runs, so nothing reaches a running one.
         bridge.handle("joinRoomInGame", p -> new JSONObject().put("outcome", "not-running"));
@@ -125,6 +143,14 @@ final class LauncherGame {
         });
 
         // --- desktop-only features: answered as "not here" so their screens stay quiet ----------------------------
+        // Video renders (the desktop's render Dolphin) and Other Games (Dolphin's Brawl Mods rooms).
+        bridge.handle("getRenderJobs", p -> new JSONObject().put("jobs", new JSONArray()));
+        bridge.handle("mods_getState", p -> new JSONObject()
+                .put("builds", new JSONArray()).put("running", false).put("status", JSONObject.NULL)
+                .put("lastError", JSONObject.NULL).put("controller", "gc")
+                .put("controllers", new JSONObject().put("gc", new JSONArray()).put("wiimote", new JSONArray()))
+                .put("hashing", new JSONObject()));
+        bridge.handle("mods_refreshControllers", p -> success());
         bridge.handle("discord_setActivity", p -> success());
         bridge.handle("discord_gameState", p -> success());
         bridge.handle("projectPunch_getState", p -> new JSONObject()
@@ -133,12 +159,6 @@ final class LauncherGame {
                 .put("needsCard", true).put("upToDate", false).put("downloadBytes", 0)
                 .put("job", JSONObject.NULL).put("running", false).put("error", JSONObject.NULL));
 
-        // --- replays: not yet on Android ----------------------------------------------------------------------------
-        bridge.handle("initializeFolderTree", p -> folderTree(c));
-        bridge.handle("selectTreeFolder", p -> folderTree(c));
-        bridge.handle("searchGames", p -> new JSONObject().put("files", new JSONArray()).put("totalCount", 0));
-        bridge.handle("searchReplayPlayers", p -> new JSONArray());
-        bridge.handle("getAllHighlights", p -> new JSONArray());
     }
 
     /** The launcher came back: after Play, the game closed (the desktop's netplay Dolphin CLOSED event). */
@@ -148,10 +168,20 @@ final class LauncherGame {
         try {
             final JSONObject event = new JSONObject();
             event.put("type", "CLOSED");
-            event.put("dolphinType", "netplay");
+            event.put("dolphinType", gameKind);
+            if (gameKind.equals("playback")) event.put("instanceId", "playback");
             event.put("exitCode", 0);
             bridge.emit("dolphin_dolphinEvent", event);
         } catch (JSONException ignored) {
+        }
+    }
+
+    /** Ends the game's process (Close after spectating, a playback stopped from the launcher). */
+    static void closeGame(Context c) {
+        final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null || am.getRunningAppProcesses() == null) return;
+        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
+            if (info.processName.endsWith(":game")) android.os.Process.killProcess(info.pid);
         }
     }
 
@@ -190,14 +220,6 @@ final class LauncherGame {
                 .put("job", JSONObject.NULL)
                 .put("running", gameRunning(c))
                 .put("error", JSONObject.NULL);
-    }
-
-    private static JSONArray folderTree(Context c) throws JSONException {
-        final File replays = new File(GameActivity.dataDir(c), "User/Replays");
-        return new JSONArray().put(new JSONObject()
-                .put("name", "Replays")
-                .put("fullPath", replays.getAbsolutePath())
-                .put("subdirectories", new JSONArray()));
     }
 
     static String platform() {

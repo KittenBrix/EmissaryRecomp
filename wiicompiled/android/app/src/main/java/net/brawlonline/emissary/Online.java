@@ -136,8 +136,9 @@ final class Online {
      * Sets up files/ for this start, online or not, and the launch environment (Os.setenv, and launch.env for
      * a runtime under a native bridge, which Os.setenv does not reach: runtime/src/main.cpp).
      */
-    static void prepareLaunch(Context c) throws IOException {
+    static void prepareLaunch(Context c, String replayComm) throws IOException {
         final boolean online = active(c);
+        final boolean playback = online && replayComm != null && !replayComm.isEmpty();
         final File data = GameActivity.dataDir(c);
         installCodes(c, online);
         swapNand(c, online);
@@ -149,6 +150,8 @@ final class Online {
             env.append("BRAWL_SD_VOLATILE_WRITES=1\n");
             // Dolphin's Common needs Sys/ named on Android (core/compat/src/Compat.cpp): the APK's, unpacked.
             env.append("BRAWL_ONLINE_SYS_DIR=").append(sysDir(c).getAbsolutePath()).append('\n');
+            // The launcher's playback (a spectated game, a replay), as the desktop's starts EmissaryRecomp.
+            if (playback) env.append("BRAWL_ONLINE_REPLAY_COMM=").append(replayComm).append('\n');
         }
         // A developer's own variables (AURORA_GFX_FLAGS, NSMBW_LOG_FPS, ...): files/data/debug.env, NAME=value lines, kept
         // across starts (adb: run-as ... to write it). launch.env is rewritten each start; SDL_main reads it.
@@ -163,7 +166,10 @@ final class Online {
                 Os.setenv("BRAWL_ONLINE_CORE", userDir(c).getAbsolutePath(), true);
                 Os.setenv("BRAWL_SD_VOLATILE_WRITES", "1", true);
                 Os.setenv("BRAWL_ONLINE_SYS_DIR", sysDir(c).getAbsolutePath(), true);
+                if (playback) Os.setenv("BRAWL_ONLINE_REPLAY_COMM", replayComm, true);
+                else Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
             } else {
+                Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
                 Os.unsetenv("BRAWL_ONLINE_CORE");
                 Os.unsetenv("BRAWL_SD_VOLATILE_WRITES");
                 Os.unsetenv("BRAWL_ONLINE_SYS_DIR");
@@ -171,7 +177,8 @@ final class Online {
         } catch (ErrnoException e) {
             throw new IOException("cannot set the launch environment: " + e.getMessage());
         }
-        Log.i(TAG, online ? "starting online (Brawl Online core, " + userDir(c) + ")"
+        Log.i(TAG, playback ? "starting a playback of " + replayComm
+                 : online ? "starting online (Brawl Online core, " + userDir(c) + ")"
                           : "starting offline" + (enabled(c) ? " (online needs " + missing(c) + ")" : ""));
     }
 

@@ -10,6 +10,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
@@ -26,6 +27,7 @@ final class LauncherFiles {
     private LauncherFiles() {}
 
     private static final Map<Integer, FileOutputStream> handles = new ConcurrentHashMap<>();
+    private static final Map<Integer, RandomAccessFile> readers = new ConcurrentHashMap<>();
     private static final AtomicInteger nextHandle = new AtomicInteger(1);
 
     static JSONObject handle(Context context, JSONObject request) throws JSONException {
@@ -42,6 +44,26 @@ final class LauncherFiles {
                 case "hclose": {
                     final FileOutputStream out = handles.remove(request.getInt("handle"));
                     if (out != null) out.close();
+                    final RandomAccessFile in = readers.remove(request.getInt("handle"));
+                    if (in != null) in.close();
+                    return ok(answer);
+                }
+                case "hread": {
+                    final RandomAccessFile in = readers.get(request.getInt("handle"));
+                    if (in == null) return fail(answer, "EBADF", "no such file handle");
+                    final int length = Math.max(0, Math.min(request.getInt("length"), 16 << 20));
+                    final long position = request.optLong("position", -1);
+                    if (position >= 0) in.seek(position);
+                    final byte[] buf = new byte[length];
+                    int got = 0;
+                    for (int n; got < length && (n = in.read(buf, got, length - got)) > 0; ) got += n;
+                    answer.put("data", Base64.encodeToString(buf, 0, got, Base64.NO_WRAP));
+                    return ok(answer);
+                }
+                case "hstat": {
+                    final RandomAccessFile in = readers.get(request.getInt("handle"));
+                    if (in == null) return fail(answer, "EBADF", "no such file handle");
+                    answer.put("data", new JSONObject().put("size", in.length()).put("mtimeMs", 0).put("file", true).put("dir", false));
                     return ok(answer);
                 }
                 default:
@@ -126,9 +148,13 @@ final class LauncherFiles {
                 case "open": {
                     final String flags = request.optString("flags", "r");
                     if (flags.contains("x") && file.exists()) return fail(answer, "EEXIST", "exists: " + file);
-                    if (!flags.startsWith("w") && !flags.startsWith("a")) return fail(answer, "ENOSYS", "only writing handles");
                     final int id = nextHandle.getAndIncrement();
-                    handles.put(id, new FileOutputStream(file, flags.startsWith("a")));
+                    if (flags.startsWith("r")) {
+                        if (!file.isFile()) return fail(answer, "ENOENT", "no such file: " + file);
+                        readers.put(id, new RandomAccessFile(file, "r"));
+                    } else {
+                        handles.put(id, new FileOutputStream(file, flags.startsWith("a")));
+                    }
                     answer.put("data", id);
                     break;
                 }

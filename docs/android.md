@@ -35,6 +35,29 @@ fps log (`setprop debug.nsmbw.logfps 1`), runs, and writes `build\logs\perf-<lab
 game-thread ms per frame (16.7 is the budget), worst frames, the device's temperature and thermal status before
 and after, and from an online match the core log's session and `recomp display:` lines.
 
+## The launcher
+
+The app opens on Brawl Online's launcher, the desktop one's UI (brawlonline.net `launcher/`, `npm run build:android`
+on the KittenBrix fork's `android-launcher` branch, design in its `launcher/ANDROID.md`), in a WebView
+(`LauncherActivity`). `build.ps1` copies the bundle into `assets/launcher` from `-LauncherBundle`,
+`BRAWL_LAUNCHER_ANDROID`, or `..\bo-android-platform\launcher\release\android` when built; an APK without it
+starts the game as before. Sign-in, Play (queues, rooms), friends and chat, spectating, replays, match history,
+bug reports and settings work as on the desktop.
+
+- `LauncherBridge` answers what the page asks the desktop's main process for; the desktop's own main-process code that
+  needs only files and HTTP runs in the page. The app gives it HTTP to `*.brawlonline.net` (`LauncherHttp`, streamed:
+  the accounts server sends no CORS headers), files inside the app's folders (`LauncherFiles`), and the game
+  (`LauncherGame`: the play key, starting `GameActivity`, a playback with `BRAWL_ONLINE_REPLAY_COMM`, the logs zip).
+- `GameActivity` runs in its own process (`:game`): quitting the game from its menu ends it and the launcher is
+  shown again, which the launcher hears as the game closing.
+- The launcher's settings are `files/launcher-settings.json` (what was changed), its sessions
+  `files/launcher/sessions.json`; the game's `[Online]` settings follow them (input delay defaults to 3 frames).
+- "Emissary setup" (the setup screen) still imports the disc and the online card; without a disc the launcher opens
+  it, and its Done goes back to the launcher.
+- Endpoints the app does not answer yet are logged to `files/launcher-unhandled.txt` (and logcat, tag
+  `BrawlOnlineLauncher`, which also has the page's console). A debuggable build's page can be driven with
+  `tools/android/launcher_eval.mjs` over `adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>`.
+
 ## Brawl Online
 
 What the desktop launcher does before it starts a recomp for Play (brawlonline.net

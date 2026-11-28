@@ -117,6 +117,8 @@ final class LauncherBridge {
                     paths.put("disc", new File(disc, "sys/main.dol").isFile() ? disc.getAbsolutePath() : "");
                     return paths.toString();
                 }
+                case "android:gameRunning":
+                    return String.valueOf(LauncherGame.gameRunning(activity));
                 case "android:fs":
                     return LauncherFiles.handle(activity, parse(payloadJson)).toString();
                 case "android:pathExists": {

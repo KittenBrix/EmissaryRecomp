@@ -50,6 +50,10 @@ public final class LauncherActivity extends Activity {
             finish();
             return;
         }
+        // A debuggable build's page can be inspected (chrome://inspect; tools/android/launcher_eval.mjs).
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
         webView = new WebView(this);
         webView.setBackgroundColor(Color.BLACK);
         final WebSettings settings = webView.getSettings();
@@ -105,7 +109,12 @@ public final class LauncherActivity extends Activity {
     }
 
     private boolean hasLauncher() {
-        try (InputStream in = getAssets().open("launcher/index.html")) {
+        return hasLauncher(this);
+    }
+
+    /** Whether this APK has the launcher's files (build.ps1 copies them in when it finds a launcher build). */
+    static boolean hasLauncher(android.content.Context context) {
+        try (InputStream in = context.getAssets().open("launcher/index.html")) {
             return in != null;
         } catch (IOException e) {
             return false;

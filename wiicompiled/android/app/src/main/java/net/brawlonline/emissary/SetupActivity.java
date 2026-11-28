@@ -129,7 +129,7 @@ public final class SetupActivity extends Activity {
             }
         });
         saveButton = button(column, "Import netplay save (the launcher's NetplaySave folder)", v -> pick(PICK_NETPLAY_SAVE));
-        playButton = button(column, "Play", v -> play());
+        playButton = button(column, LauncherActivity.hasLauncher(this) ? "Done" : "Play", v -> play());
 
         final ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(0xFF15171C);
@@ -393,7 +393,12 @@ public final class SetupActivity extends Activity {
     }
 
     private void play() {
-        startActivity(new Intent(this, GameActivity.class));
+        // With Brawl Online's launcher in the app, it is the start (Play is there); without, the game.
+        if (hasDisc() && LauncherActivity.hasLauncher(this)) {
+            startActivity(new Intent(this, LauncherActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));
+        } else {
+            startActivity(new Intent(this, GameActivity.class));
+        }
         finish();
     }
 

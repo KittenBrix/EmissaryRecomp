@@ -853,12 +853,14 @@ void DrawOptionsMenu() {
         // Escape opens the menu as it goes down (HandleEvents): that press, and its repeats, are not also Back. ImGui
         // may take the press a frame or two later (its input queue), so it counts as done once ImGui saw it go down
         // and up again (or never saw it within half a second).
+        // Android's Back comes as both Escape and AppBack (SDL's AC_BACK), one after the other: the second is that same
+        // press, not Back in the menu (it closed the menu as it opened, in a watched game).
         if (g_menu.escapeHeld) {
-            const bool down = ImGui::IsKeyDown(ImGuiKey_Escape);
+            const bool down = ImGui::IsKeyDown(ImGuiKey_Escape) || ImGui::IsKeyDown(ImGuiKey_AppBack);
             if (down) g_menu.escapeSeenDown = true;
             if ((g_menu.escapeSeenDown && !down) || (!g_menu.escapeSeenDown && ImGui::GetTime() - g_menu.escapeAt > 0.5)) {
                 g_menu.escapeHeld = false;
-            } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            } else if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_AppBack)) {
                 nav.back = false;
             }
         }
