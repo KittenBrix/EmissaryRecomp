@@ -9,7 +9,6 @@
 #include <dolphin/gx/GXEnum.h>
 
 #include <array>
-#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -948,29 +947,9 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
 
 // AURORA_GFX_FLAGS diagnostics (gpu/gpu.cpp): every SAMPLE_BIAS(texture, uv, bias) becomes grey or shows its
 // coordinate.
-// Rewrites ubuf.<array>[<index variable>] as a chain of constant-index selects. AURORA_UNROLL_MTX_INDEX=1 (diagnosis:
-// the Galaxy S24 Ultra's character select icons, drawn with a matrix index per vertex, never show).
-static void unroll_matrix_index(std::string& body, std::string_view array, u32 count) {
-  const std::string prefix = fmt::format("ubuf.{}[", array);
-  for (size_t pos = body.find(prefix); pos != std::string::npos; pos = body.find(prefix, pos + 1)) {
-    const size_t start = pos + prefix.size();
-    const size_t end = body.find(']', start);
-    if (end == std::string::npos) break;
-    const std::string index = body.substr(start, end - start);
-    if (index.empty() || std::isdigit(static_cast<unsigned char>(index[0]))) continue;
-    std::string chain = fmt::format("ubuf.{}[{}]", array, count - 1);
-    for (u32 i = count - 1; i-- > 0;) {
-      chain = fmt::format("({} == {}u ? ubuf.{}[{}] : {})", index, i, array, i, chain);
-    }
-    body.replace(pos, end + 1 - pos, chain);
-    pos += chain.size() - 1;
-  }
-}
-
 static void apply_shader_debug(std::string& source) {
   const u32 debug = gpu::g_shaderDebug;
-  if ((debug & (gpu::ShaderDebugNoTextures | gpu::ShaderDebugTexCoords | gpu::ShaderDebugTexSize | gpu::ShaderDebugFetchUv |
-                gpu::ShaderDebugLod0)) == 0) {
+  if ((debug & (gpu::ShaderDebugNoTextures | gpu::ShaderDebugTexCoords)) == 0) {
     return;
   }
   constexpr std::string_view call = "SAMPLE_BIAS(";
@@ -991,20 +970,9 @@ static void apply_shader_debug(std::string& source) {
       }
     }
     if (args.size() == 3) {
-      std::string replacement;
-      if ((debug & gpu::ShaderDebugFetchUv) != 0) {
-        replacement = fmt::format("texelFetch({0}, ivec2(fract({1}) * vec2(textureSize({0}, 0))), 0)", args[0], args[1]);
-      } else if ((debug & gpu::ShaderDebugLod0) != 0) {
-        replacement = fmt::format("textureLod({0}, {1}, 0.0)", args[0], args[1]);
-      } else if ((debug & gpu::ShaderDebugTexSize) != 0) {
-        replacement = fmt::format("vec4(vec2(textureSize({0}, 0)) / 128.0, texelFetch({0}, textureSize({0}, 0) / 2, 0).a, 1.0)",
-                                  args[0]);
-      } else if ((debug & gpu::ShaderDebugNoTextures) != 0) {
-        replacement = "vec4(0.6, 0.6, 0.6, 1.0)";
-      } else {
-        replacement = fmt::format("vec4(fract({}), 0.0, 1.0)", args[1]);
-      }
-      source.replace(pos, end - pos, replacement);
+      source.replace(pos, end - pos,
+                     (debug & gpu::ShaderDebugNoTextures) != 0 ? std::string{"vec4(0.6, 0.6, 0.6, 1.0)"}
+                                                               : fmt::format("vec4(fract({}), 0.0, 1.0)", args[1]));
     }
   }
 }
@@ -2206,11 +2174,6 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
   source.fragment.colorType = "vec4";
   source.fragment.writesDepth = usesZTextureDepth;
   source.vertexBody = vtxXfrAttrsPre + vtxXfrAttrs;
-  static const bool unrollMtx = std::getenv("AURORA_UNROLL_MTX_INDEX") != nullptr;
-  if (unrollMtx) UNLIKELY {
-    unroll_matrix_index(source.vertexBody, "postex_mtx", info.matrixLayout.postexCount);
-    unroll_matrix_index(source.vertexBody, "nrm_mtx", info.matrixLayout.nrmCount);
-  }
   source.fragmentBody = fragmentFnPre + fragmentFn;
   if (gpu::g_shaderDebug != 0) {
     apply_shader_debug(source.fragmentBody);
@@ -2221,24 +2184,7 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
 GXShaders build_shader(const ShaderConfig& config) noexcept {
   ZoneScoped;
   const auto hash = xxh3_hash(config);
-  auto source = build_shader_source(config);
-  // AURORA_SHADER_OVERRIDE=<dir>: a <config hash>.vs.body / .fs.body file there replaces that shader's body (what
-  // AURORA_SHADER_DUMP writes as .vs.body / .fs.body), to try driver workarounds on a device without a rebuild.
-  static const char* overrideDir = std::getenv("AURORA_SHADER_OVERRIDE");
-  if (overrideDir != nullptr && overrideDir[0] != '\0') UNLIKELY {
-    for (const auto& [suffix, body] : {std::pair{"vs", &source.vertexBody}, std::pair{"fs", &source.fragmentBody}}) {
-      const std::string path = fmt::format("{}/{:016x}.{}.body", overrideDir, hash, suffix);
-      if (FILE* file = std::fopen(path.c_str(), "rb")) {
-        std::string text;
-        char chunk[4096];
-        size_t n;
-        while ((n = std::fread(chunk, 1, sizeof(chunk), file)) > 0) text.append(chunk, n);
-        std::fclose(file);
-        *body = std::move(text);
-        Log.warn("AURORA_SHADER_OVERRIDE: {} replaced", path);
-      }
-    }
-  }
+  const auto source = build_shader_source(config);
   const auto vertexLabel = fmt::format("GX Shader {:x} vs", hash);
   const auto fragmentLabel = fmt::format("GX Shader {:x} fs", hash);
   // AURORA_SHADER_DUMP=<dir>: each GX shader's assembled source as <config hash>.vs / .fs. The hash is of the
@@ -2256,10 +2202,6 @@ GXShaders build_shader(const ShaderConfig& config) noexcept {
       if (FILE* file = std::fopen(path.c_str(), "w")) {
         const std::string text = gpu::shader::assemble(*iface, helpers, *body);
         std::fwrite(text.data(), 1, text.size(), file);
-        std::fclose(file);
-      }
-      if (FILE* file = std::fopen((path + ".body").c_str(), "w")) {
-        std::fwrite(body->data(), 1, body->size(), file);
         std::fclose(file);
       }
     }

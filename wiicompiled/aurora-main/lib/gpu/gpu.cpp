@@ -584,8 +584,7 @@ void upload_to_texture(Encoder& enc, const TransferBufferObject& src, uint32_t s
       .h = height,
       .d = 1,
   };
-  static const bool cycleUploads = std::getenv("AURORA_UPLOAD_CYCLE") != nullptr;  // diagnosis, as AURORA_UPLOAD_WAIT
-  SDL_UploadToGPUTexture(enc.copy_pass(), &from, &to, cycleUploads);
+  SDL_UploadToGPUTexture(enc.copy_pass(), &from, &to, false);
 }
 
 void download_from_texture(Encoder& enc, const TextureObject& src, uint32_t x, uint32_t y, uint32_t width,
@@ -668,10 +667,6 @@ void write_texture(const TextureObject& dst, uint32_t x, uint32_t y, uint32_t wi
   Encoder enc;
   upload_to_texture(enc, *staging, 0, pixelsPerRow, rowsPerLayer * block, dst, x, y, width, height, mip, layer);
   enc.submit();
-  // AURORA_UPLOAD_WAIT=1: wait for the GPU after each such upload (diagnosis: the Galaxy S24 Ultra's character select
-  // icons sample as empty though their data is right).
-  static const bool waitAfterUpload = std::getenv("AURORA_UPLOAD_WAIT") != nullptr;
-  if (waitAfterUpload) SDL_WaitForGPUIdle(g_device);
 }
 
 // ---- configuration ----
@@ -754,8 +749,7 @@ static void choose_gpu_compat() {
     reason = qualcomm ? "on (auto: Qualcomm Adreno)" : mobile ? "on (auto: mobile GPU)" : "off (auto)";
   }
   g_shaderDebug = (gfx_flag("notex") ? ShaderDebugNoTextures : 0u) |
-                  (gfx_flag("uvvis") ? ShaderDebugTexCoords : 0u) | (gfx_flag("texsize") ? ShaderDebugTexSize : 0u) | (gfx_flag("fetchuv") ? ShaderDebugFetchUv : 0u) |
-                  (gfx_flag("lod0") ? ShaderDebugLod0 : 0u) |
+                  (gfx_flag("uvvis") ? ShaderDebugTexCoords : 0u) |
                   (gfx_flag("dumpshaders") ? ShaderDebugDumpSource : 0u);
   Log.info("GPU compatibility vertex fetch {} on {}", reason, g_adapterName);
 }

@@ -905,19 +905,6 @@ static u32 read_pads(PADStatus* status, const bool peek) {
       status[i].triggerRight = static_cast<u8>(std::min(static_cast<int>(status[i].triggerRight) + tr, 255));
     }
 
-    if (i == 0 && !peek) {  // DIAG (android input)
-      static uint64_t s_reads = 0;
-      if (++s_reads % 600 == 0) aurora::input::Log.warn("DIAG PADRead #{}", s_reads);
-      static uint64_t s_last = ~0ull;
-      const uint64_t now = (uint64_t)status[0].button | ((uint64_t)(SDL_GetKeyboardFocus() != nullptr) << 16) |
-                           ((uint64_t)inputBlocked << 18) | ((uint64_t)(uint16_t)(status[0].stickY) << 24);
-      if (now != s_last) {
-        s_last = now;
-        aurora::input::Log.warn("DIAG pad0 buttons={:#06x} stickY={} focus={} blockPad={}", status[0].button,
-                                (int)status[0].stickY, SDL_GetKeyboardFocus() != nullptr, inputBlocked);
-      }
-    }
-
     if (controller && !g_keyboardBindings[i].m_mappingsSet) {
       EnsureMappingLoaded(controller);
 

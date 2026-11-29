@@ -1,4 +1,3 @@
-#include <cstdlib>
 #include "pipeline.hpp"
 
 #include "../gpu/gpu.hpp"
@@ -79,9 +78,8 @@ void render(const DrawData& data, const gfx::PassContext& ctx, DrawEncodeState& 
   const gfx::Range& uniformRange = uniformRangeOverride != nullptr ? *uniformRangeOverride : data.uniformRange;
   ctx.push_uniform(0, uniformRange);
   // Resolved when the draw was recorded; see GXBindGroups.
-  static const bool alwaysRebind = std::getenv("AURORA_ALWAYS_REBIND") != nullptr;  // diagnosis
   if (data.bindGroups.resolvedTextureBindGroup != nullptr &&
-      (alwaysRebind || data.bindGroups.resolvedTextureBindGroup != state.boundTextureBindGroup)) {
+      data.bindGroups.resolvedTextureBindGroup != state.boundTextureBindGroup) {
     const auto& textures = *data.bindGroups.resolvedTextureBindGroup;
     SDL_BindGPUFragmentSamplers(ctx.pass, 0, textures.raw.data(), textures.count);
     state.boundTextureBindGroup = data.bindGroups.resolvedTextureBindGroup;

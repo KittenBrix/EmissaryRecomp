@@ -162,7 +162,9 @@ unplugged before that build was tried. On Android the footer shows TAP/BACK, and
   opens it with libadrenotools before the window, handing the loader to SDL (AuroraSDL3Patches.cmake). If loading fails it
   falls back to the system driver. Still open: a workaround on the stock driver (bisect the icon shader; suspect the TEV's
   float-to-0..255 conversion of texture results), Turnip performance over a full match.
-  The AURORA_* diagnostics used (READBACK_TEX, ICON_STATE, ICON_SWAP, LOG_TEX_SLOTS, PALETTE_MAGENTA, WRAP, ...) are still in.
+  The AURORA_* switches this investigation added (READBACK_TEX, ICON_STATE, ICON_SWAP, LOG_TEX_SLOTS, PALETTE_MAGENTA,
+  WRAP, SHADER_OVERRIDE, GLSL_EXTRA, UPLOAD_WAIT, the texsize/fetchuv/lod0 flags, ...) were taken out once the fix landed;
+  they are in the branch's history (before the PR's cleanup commit) if a driver needs them again.
 - Earlier: **Open bug: the character select's icons don't draw on Adreno**. Narrowed on 2026-11-27 with the validation layer
   (clean, synchronization validation too), aurora's debug switches and new diagnostics: the icons are 43 static
   palette textures (64x64 GX C8, CPU-converted to RGBA8 in gx.cpp, 80-99% opaque on the CPU: `AURORA_LOG_PALETTE_TEX=1`);

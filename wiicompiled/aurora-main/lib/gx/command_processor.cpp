@@ -2423,8 +2423,7 @@ static const CachedPipelineState& resolve_pipeline_state(GXPrimitive prim, GXVtx
 
   const u32 sampleCount = gfx::get_sample_count();
   const u32 generation = g_gxState.pipelineStateGeneration;
-  static const bool noMemo = std::getenv("AURORA_ICON_STATE") != nullptr;  // its per-texture override needs each draw
-  if (!noMemo && memo.state != nullptr && memo.generation == generation && memo.sampleCount == sampleCount &&
+  if (memo.state != nullptr && memo.generation == generation && memo.sampleCount == sampleCount &&
       memo.prim == prim && memo.fmt == fmt) LIKELY {
     return *memo.state;
   }
@@ -3533,24 +3532,6 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
 
   const auto bindGroups = build_bind_groups(info);
   AURORA_HZ_SPAN(kAuroraHzBindTicks, hzBind);
-  // AURORA_LOG_TEX_SLOTS=1 also names the shader (its AURORA_SHADER_DUMP file) of each draw sampling a 64x64 palette
-  // texture (diagnosis: the Galaxy S24 Ultra's character select icons).
-  static const bool logIconShaders = std::getenv("AURORA_LOG_TEX_SLOTS") != nullptr;
-  if (logIconShaders) UNLIKELY {
-    for (u32 i = 0; i < MaxTextures; ++i) {
-      const auto& tex = g_gxState.textures[i];
-      if (info.sampledTextures[i] && tex && tex.ref->size.width == 64 && tex.ref->gxFormat == GX_TF_RGBA8_PC) {
-        PipelineConfig config{};
-        populate_pipeline_config(config, prim, fmt);
-        static absl::flat_hash_set<u64> seenShaders;
-        const u64 shaderHash = xxh3_hash(config.shaderConfig);
-        if (seenShaders.size() < 50 && seenShaders.insert(shaderHash).second) {
-          Log.info("icon draw: slot {} shader {:x}", i, shaderHash);
-        }
-        break;
-      }
-    }
-  }
 
   const auto pipeline = pipelineState.ref;
 

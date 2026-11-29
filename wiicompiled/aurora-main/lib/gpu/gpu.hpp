@@ -207,10 +207,7 @@ extern bool g_safeVertexFetch;
 enum ShaderDebug : uint32_t {
   ShaderDebugNoTextures = 1u << 0,
   ShaderDebugTexCoords = 1u << 1,
-  ShaderDebugTexSize = 1u << 5,  // texsize: red/green = bound texture's width/height over 128, blue = its centre texel's alpha
   ShaderDebugDumpSource = 1u << 2,
-  ShaderDebugFetchUv = 1u << 6,  // fetchuv: texelFetch at the coordinate instead of a filtered sample
-  ShaderDebugLod0 = 1u << 7,     // lod0: textureLod(.., 0) instead of a biased sample
 };
 extern uint32_t g_shaderDebug;
 // The device's name, for AuroraInfo.gpuName.
