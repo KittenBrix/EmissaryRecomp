@@ -848,8 +848,11 @@ void DrawOptionsMenu() {
         // The game stays visible behind a dark veil, as in its own pause menu.
         c.list->AddRectFilledMultiColor(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(10, 12, 26, 228),
                                         IM_COL32(10, 12, 26, 228), IM_COL32(34, 12, 8, 238), IM_COL32(34, 12, 8, 238));
-        const bool capturing = g_rebind.active;
-        MK::Nav nav = capturing ? MK::Nav{} : MK::ReadNav();
+        // While a binding waits for its input, and until that input is let go, the menu takes none: the controller is
+        // still read, so a button held through the capture is not a fresh press when it ends.
+        const bool capturing = RebindSettling();
+        MK::Nav nav = MK::ReadNav();
+        if (capturing) nav = {};
         // Escape opens the menu as it goes down (HandleEvents): that press, and its repeats, are not also Back. ImGui
         // may take the press a frame or two later (its input queue), so it counts as done once ImGui saw it go down
         // and up again (or never saw it within half a second).
@@ -902,7 +905,8 @@ void DrawOptionsMenu() {
             const uint32_t color = i == kTabQuit ? MK::kPlayer[0] : i == g_menu.tab ? 0x3A4670FFu : 0x232A42FFu;
             const std::string label = i == kTabQuit && g_menu.quitArmed ? "QUIT? PRESS AGAIN" : kTabNames[i];
             int focus = tabFocus;
-            if (MK::Button(c, i, focus, false, kTabX0, y - half, kTabX1, y + half, label, color, true, 21.0f)) {
+            // A mouse button being bound is not also a click on a tab.
+            if (MK::Button(c, i, focus, false, kTabX0, y - half, kTabX1, y + half, label, color, true, 21.0f) && !capturing) {
                 g_menu.tab = i;
                 g_menu.inRows = i != kTabResume && i != kTabOnline && i != kTabQuit;
                 g_menu.row = 0;

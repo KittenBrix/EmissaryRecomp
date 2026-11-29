@@ -679,6 +679,46 @@ void PollRebind(bool overControl, bool clear = false) {
     }
 }
 
+// Any key, mouse button, controller button, trigger or stick (past half) held down, on any controller.
+bool AnyInputHeld() {
+    int count = 0;
+    const bool* keys = SDL_GetKeyboardState(&count);
+    for (int i = 1; i < count; ++i)
+        if (keys[i]) return true;
+    if (SDL_GetMouseState(nullptr, nullptr) != 0) return true;
+    for (u32 i = 0; i < 8; ++i) {
+        SDL_Gamepad* pad = PADGetSDLGamepadForIndex(i);
+        if (pad == nullptr) continue;
+        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b)
+            if (SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(b))) return true;
+        for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a)
+            if (std::abs(static_cast<int>(SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(a)))) >= 16384) return true;
+    }
+    return false;
+}
+
+// A capture just ended (bound, cleared, cancelled or timed out): the menus take no input until everything is let go
+// and stays let go for a moment, so the key or button just bound is not also a press in the menu (a D-pad bound was a
+// step down the list, an A bound started the next capture). A tap shorter than a frame still reaches ImGui a frame or
+// two later, hence the moment. An input that never reads as let go (a stuck key, a drifting stick) holds the menu for
+// a few seconds at most.
+bool RebindSettling() {
+    static bool settling = false;
+    static double releasedAt = -1.0, endedAt = 0.0;
+    const double now = ImGui::GetTime();
+    if (g_rebind.active) {
+        settling = true;
+        releasedAt = -1.0;
+        endedAt = now;
+        return true;
+    }
+    if (!settling) return false;
+    if (AnyInputHeld()) releasedAt = -1.0;
+    else if (releasedAt < 0.0) releasedAt = now;
+    if ((releasedAt >= 0.0 && now - releasedAt >= 0.12) || now - endedAt >= 2.5) settling = false;
+    return settling;
+}
+
 void DrawRebindPrompt() {
     if (g_rebind.openPopup) {
         ImGui::OpenPopup("Rebind input");
