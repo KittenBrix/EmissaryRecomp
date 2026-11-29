@@ -104,14 +104,7 @@ diff --git a/core/include/BrawlOnline/Online/User.h b/core/include/BrawlOnline/O
 index 9cf8954..66e3dbc 100644
 --- a/core/include/BrawlOnline/Online/User.h
 +++ b/core/include/BrawlOnline/Online/User.h
-@@ -35,22 +35,40 @@ namespace Online
- #ifdef BRAWL_ONLINE_APP_VERSION
- constexpr char APP_VERSION[] = BRAWL_ONLINE_APP_VERSION;
- #else
--constexpr char APP_VERSION[] = "0.1.0";
-+constexpr char APP_VERSION[] = "0.2.15";
- #endif
- 
+@@ -41,16 +41,34 @@ namespace Online
  // The platform this build is published for, sent as `platform` with APP_VERSION: the mm server
  // holds each platform to its own update feed's newest build (the macOS one goes live later, and
 -// so can the arm64 Linux one: its own build and feed, latest-linux-arm64.yml).
