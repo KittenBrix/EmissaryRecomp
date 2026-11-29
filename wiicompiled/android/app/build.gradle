@@ -11,8 +11,10 @@ android {
         // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
         minSdk 30
         targetSdk 35
-        versionCode 1
-        versionName '0.1.0'
+        // tools/android/build.ps1 passes the recomp's VERSION, and in CI a versionCode that grows with each
+        // release (an update installs only over a lower one).
+        versionCode((project.findProperty('versionCode') ?: '1').toString().toInteger())
+        versionName((project.findProperty('versionName') ?: '0.0.0').toString())
         ndk {
             // -Pabis=arm64-v8a (tools/android/build.ps1 -ApkAbis) packs one ABI: a phone-only APK is
             // about half the size. Default: both (phones and the x86_64 emulator).
@@ -20,11 +22,26 @@ android {
         }
     }
 
+    // Releases (docs/android.md, "Releases"): the key in EMISSARY_KEYSTORE (a .jks/.keystore file) with
+    // EMISSARY_KEYSTORE_PASSWORD, EMISSARY_KEY_ALIAS and EMISSARY_KEY_PASSWORD. Every release must be signed with
+    // the same key, or Android refuses to install it over the one before.
+    def releaseKeystore = System.getenv('EMISSARY_KEYSTORE')
+    signingConfigs {
+        if (releaseKeystore) {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv('EMISSARY_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('EMISSARY_KEY_ALIAS')
+                keyPassword System.getenv('EMISSARY_KEY_PASSWORD') ?: System.getenv('EMISSARY_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
-            // Personal builds: sign with the local debug key so the APK installs directly.
-            signingConfig signingConfigs.debug
+            // Without a release key (personal builds): the local debug key, so the APK still installs directly.
+            signingConfig releaseKeystore ? signingConfigs.release : signingConfigs.debug
         }
     }
 

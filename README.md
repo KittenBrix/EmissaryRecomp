@@ -203,6 +203,12 @@ builds that way by default (`-BrawlOnline off` for the standalone game). The rel
 `VERSION`) are made by `tools/release.py`, locally or by the Release workflow on a maintainer's tag; their layout,
 the manifest, the Linux build machine and the CI runner are in [`docs/releases.md`](docs/releases.md).
 
+### Android
+
+The Android app (arm64 phones, Android 11+) is built on Windows with `tools\android\build.ps1` (the Android SDK, NDK
+29 and a JDK 17 besides the above), and released as `android-v<VERSION>` by the Android workflow. Setup, building,
+releases and installing are in [`docs/android.md`](docs/android.md).
+
 | Folder | What it is |
 |---|---|
 | `wiicompiled/translator` | PowerPC to C++ static recompiler (C#) |

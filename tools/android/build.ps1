@@ -1,7 +1,7 @@
 <#
 Builds Emissary for Android (arm64-v8a) and, with -Install, installs it on the connected device.
 
-    powershell -ExecutionPolicy Bypass -File tools\android\build.ps1 [-Jobs 16] [-Install] [-SkipNative]
+    powershell -ExecutionPolicy Bypass -File tools\android\build.ps1 [-Jobs 16] [-Install] [-SkipNative] [-Release]
 
 Steps:
   1. tools/build.py --translate-only: the host side (the .NET translator) translates main.dol and the
@@ -10,10 +10,12 @@ Steps:
      arm64-v8a (API 30: memfd_create), static libc++, SDL built from source: libmain.so.
   3. Staging: stripped libmain.so into wiicompiled/android/native/jniLibs/arm64-v8a, and the runtime's
      data files (dsp_coef.bin, cacert.pem, wii_bootstrap/) into native/assets/runtime.
-  4. Gradle (downloaded once into toolchain/) assembles the debug APK.
+  4. Gradle (downloaded once into toolchain/) assembles the debug APK, or with -Release the release APK,
+     signed with the key EMISSARY_KEYSTORE names (docs/android.md, "Releases").
 
-Needs: the Windows host toolchain (toolchain/env.ps1: llvm-mingw, CMake, Ninja, Python 3.12), an
-extracted disc in Disc/DATA (extract.cmake), and the Android SDK with NDK 29 and a JDK 17.
+Needs: the Windows host toolchain (toolchain/: llvm-mingw, CMake, Ninja; fetched by
+wiicompiled/Launcher/Prepare-PortableTools.ps1 when missing), Python 3.12 (toolchain/py312 or on PATH), an
+extracted disc (Disc/DATA, or -Game), and the Android SDK with NDK 29 and a JDK 17.
 #>
 [CmdletBinding()]
 param(
@@ -43,11 +45,21 @@ param(
     [string]$BrawlOnline = 'lock',
     # The ABIs the APK packs (staged ones only): 'arm64-v8a' alone makes a phone-only APK about half the size.
     [string]$ApkAbis = 'arm64-v8a,x86_64',
-    [string]$Sdk = 'D:\WinPrograms\Android\sdk',
-    [string]$Jdk = 'D:\WinPrograms\Android\jdk17',
+    # Default: D:\WinPrograms\Android\{sdk,jdk17} when there, else ANDROID_HOME / ANDROID_SDK_ROOT and
+    # JAVA_HOME_17_X64 / JAVA_HOME.
+    [string]$Sdk = '',
+    [string]$Jdk = '',
     [string]$NdkVersion = '29.0.14206865',
     [string]$GradleVersion = '8.7',
-    [string[]]$NativeArgs = @()
+    [string[]]$NativeArgs = @(),
+    # The extracted disc's DATA folder. Default: EMISSARY_GAME, else Disc\DATA.
+    [string]$Game = $env:EMISSARY_GAME,
+    # The release APK (not debuggable: tools\android\device.ps1's run-as needs a debug build), signed with
+    # EMISSARY_KEYSTORE when set, else with the debug key.
+    [switch]$Release,
+    # The app's version: versionName (default: VERSION) and versionCode (default 1; must grow for an update to install).
+    [string]$VersionName = '',
+    [int]$VersionCode = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,7 +68,6 @@ $toolchain = Join-Path $root 'toolchain'
 $build = Join-Path $root 'build'
 $androidBuild = Join-Path $build $(if ($Abi -eq 'x86_64') { 'android-x86_64' } else { 'android-arm64' })
 $app = Join-Path $root 'wiicompiled\android'
-$ndk = Join-Path $Sdk "ndk\$NdkVersion"
 $logs = Join-Path $build 'logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
 
@@ -77,14 +88,32 @@ function Run([string]$Log, [string]$Exe, [string[]]$Arguments) {
     }
 }
 
-if (-not (Test-Path (Join-Path $ndk 'build\cmake\android.toolchain.cmake'))) { throw "NDK missing: $ndk" }
-. (Join-Path $toolchain 'env.ps1')
+function FirstOf([string[]]$Paths) { foreach ($p in $Paths) { if ($p -and (Test-Path $p)) { return (Resolve-Path $p).Path } }; return $null }
+if (-not $Sdk) { $Sdk = FirstOf @('D:\WinPrograms\Android\sdk', $env:ANDROID_HOME, $env:ANDROID_SDK_ROOT) }
+if (-not $Jdk) { $Jdk = FirstOf @('D:\WinPrograms\Android\jdk17', $env:JAVA_HOME_17_X64, $env:JAVA_HOME) }
+if (-not $Sdk) { throw 'no Android SDK: pass -Sdk or set ANDROID_HOME' }
+if (-not $Jdk) { throw 'no JDK 17: pass -Jdk or set JAVA_HOME' }
+$ndk = Join-Path $Sdk "ndk\$NdkVersion"
+if (-not (Test-Path (Join-Path $ndk 'build\cmake\android.toolchain.cmake'))) {
+    throw "NDK missing: $ndk (sdkmanager `"ndk;$NdkVersion`")"
+}
+# The host toolchain (as tools\build-brawl.ps1 fetches it), and Python 3.12: the portable one in toolchain\py312 when
+# there, else the one on PATH.
+if (-not (Test-Path (Join-Path $toolchain 'llvm-mingw\bin\clang++.exe'))) {
+    & (Join-Path $root 'wiicompiled\Launcher\Prepare-PortableTools.ps1') -Destination $toolchain
+}
+$pythonDir = FirstOf @((Join-Path $toolchain 'py312\tools'))
+if (-not $pythonDir) { $pythonDir = Split-Path (Get-Command python -ErrorAction Stop).Source }
+$gitDir = Split-Path (FirstOf @('C:\Program Files\Git\cmd\git.exe', (Get-Command git -ErrorAction SilentlyContinue).Source))
+$env:PATH = "$pythonDir;$toolchain\llvm-mingw\bin;$toolchain\CMake\bin;$toolchain\Ninja;$gitDir;$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+if (-not $Game) { $Game = Join-Path $root 'Disc\DATA' }
 $cmake = Join-Path $toolchain 'CMake\bin\cmake.exe'
 $ninja = Join-Path $toolchain 'Ninja\ninja.exe'
 
 if (-not $SkipNative) {
     # 1. Translation (host).
-    $translate = @((Join-Path $root 'tools\build.py'), '--cmake', $cmake, "--jobs=$Jobs", '--translate-only')
+    $translate = @((Join-Path $root 'tools\build.py'), '--cmake', $cmake, "--jobs=$Jobs", '--translate-only',
+        '--game', $Game)
     if ($CodeVariants) {
         $translate += @('--code-variants', (Resolve-Path $CodeVariants).Path)
         "code variants: $CodeVariants"
@@ -105,7 +134,7 @@ if (-not $SkipNative) {
         $core = Join-Path $build 'brawl-online-android'
         Run 'fetch-core.log' 'python' @((Join-Path $root 'tools\fetch_brawl_online.py'), $core)
         $patch = Join-Path $PSScriptRoot 'brawl-online-core-android.patch'
-        $git = 'C:\Program Files\Git\cmd\git.exe'
+        $git = Join-Path $gitDir 'git.exe'
         # A rollback benchmark probe from an earlier -BenchProbe build comes out first (the file back to the commit's),
         # so the patch below is checked and applied on the file as fetched.
         $session = 'core/src/Rollback/GameplaySession.cpp'
@@ -138,7 +167,7 @@ if (-not $SkipNative) {
 
     # 2. The NDK build. Only the NDK's clang may be found: the host llvm-mingw leaves PATH.
     $savedPath = $env:PATH
-    $env:PATH = "$toolchain\CMake\bin;$toolchain\Ninja;$toolchain\py312\tools;C:\Program Files\Git\cmd;$env:SystemRoot\System32;$env:SystemRoot"
+    $env:PATH = "$toolchain\CMake\bin;$toolchain\Ninja;$pythonDir;$gitDir;$env:SystemRoot\System32;$env:SystemRoot"
     try {
         $configure = @(
             '-S', (CMakePath (Join-Path $build 'source\wiicompiled\runtime')),
@@ -152,7 +181,7 @@ if (-not $SkipNative) {
             '-DCMAKE_BUILD_TYPE=Release',
             '-DAURORA_SDL3_PROVIDER=vendor',
             '-DCMAKE_POLICY_DEFAULT_CMP0168=NEW',
-            "-DPython3_EXECUTABLE=$(CMakePath (Join-Path $toolchain 'py312\tools\python.exe'))",
+            "-DPython3_EXECUTABLE=$(CMakePath (Join-Path $pythonDir 'python.exe'))",
             "-DMKW_TRANSLATED_COMPILE_JOBS=$Jobs",
             "-DBRAWL_ONLINE_ROOT=$(CMakePath $core)", "-DBRAWL_ONLINE_APP_VERSION=$($lock.appVersion)",
             '-DMKW_RELEASE_VERSION=',
@@ -271,12 +300,18 @@ $env:GRADLE_USER_HOME = Join-Path $toolchain 'gradle-home'
 Set-Content -Path (Join-Path $app 'local.properties') -Value ("sdk.dir=" + $Sdk.Replace('\', '/')) -Encoding ASCII
 # Through cmd with stdin from NUL: Gradle stops when it can't tell whether a piped stdin is a console.
 $gradleBat = Join-Path $gradleHome 'bin\gradle.bat'
-Run 'gradle.log' "$env:SystemRoot\System32\cmd.exe" @('/c', "`"`"$gradleBat`" -p `"$app`" assembleDebug -Pabis=$ApkAbis --no-daemon --console=plain < NUL`"")
-$apk = Join-Path $app 'app\build\outputs\apk\debug\app-debug.apk'
+$variant = if ($Release) { 'release' } else { 'debug' }
+$task = if ($Release) { 'assembleRelease' } else { 'assembleDebug' }
+if (-not $VersionName) { $VersionName = (Get-Content (Join-Path $root 'VERSION') -Raw).Trim() }
+$gradleArgs = "-Pabis=$ApkAbis -PversionName=$VersionName" + $(if ($VersionCode -gt 0) { " -PversionCode=$VersionCode" } else { '' })
+if ($Release -and -not $env:EMISSARY_KEYSTORE) { Write-Warning 'no EMISSARY_KEYSTORE: the release APK is signed with the debug key' }
+Run 'gradle.log' "$env:SystemRoot\System32\cmd.exe" @('/c', "`"`"$gradleBat`" -p `"$app`" $task $gradleArgs --no-daemon --console=plain < NUL`"")
+$apk = Join-Path $app "app\build\outputs\apk\$variant\app-$variant.apk"
+"version $VersionName ($(if ($VersionCode -gt 0) { $VersionCode } else { 1 })), $variant"
 '{0:N1} MB {1}' -f ((Get-Item $apk).Length / 1MB), $apk
 # A copy named for what it packs (build\apk\emissary-arm64-v8a.apk, emissary-arm64-v8a+x86_64.apk): the
 # next build's app-debug.apk may pack other ABIs.
-$named = Join-Path $build "apk\emissary-$($ApkAbis.Replace(',', '+')).apk"
+$named = Join-Path $build "apk\emissary-$($ApkAbis.Replace(',', '+'))$(if ($Release) { '-release' }).apk"
 New-Item -ItemType Directory -Force (Split-Path $named) | Out-Null
 Copy-Item -Force $apk $named
 "copy: $named"

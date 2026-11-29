@@ -6,14 +6,103 @@ arm64-v8a for phones and x86_64 for the emulator.
 
 ## Building
 
-    powershell -ExecutionPolicy Bypass -File tools\android\build.ps1 [-Abi arm64-v8a|x86_64] [-Install] [-SkipNative]
+On Windows (the build script is PowerShell; the NDK build itself would run anywhere, but nothing else is set up for
+it). You need, once:
 
-Needs the Windows host toolchain (`toolchain\env.ps1`), an extracted disc in `Disc\DATA`, and the Android
-SDK with NDK 29 and JDK 17. Brawl Online's core is fetched at `brawl_online.lock`'s commit into
-`build\brawl-online-android` and `tools\android\brawl-online-core-android.patch` is applied to it (the
-`android` platform, logcat, a stand-in for Dolphin's AndroidCommon.h; the same changes are in brawlonline.net's
-`core/`, so once the lock names a core that has them the patch is dropped). `tools\android\run.ps1` starts
-the app and collects its logs and a screenshot.
+1. **Your own disc**, USA (RSBE01) revision 1 or 2, extracted to `Disc\DATA` as for a desktop build:
+   `cmake -DDISC=C:\path\to\brawl.iso -P extract.cmake` (or pass the folder later with `-Game`).
+2. **Python 3.12** on `PATH` ([python.org](https://www.python.org/downloads/windows/), "Add python.exe to PATH") and
+   **Git for Windows**. The host toolchain (llvm-mingw, CMake, Ninja) is fetched into `toolchain\` on the first build
+   (`wiicompiled\Launcher\Prepare-PortableTools.ps1`), and Gradle 8.7 into `toolchain\gradle-8.7`.
+3. **The Android SDK, NDK 29.0.14206865 and a JDK 17.** With Android Studio: SDK Manager > SDK Tools > NDK (Side by
+   side), "Show Package Details", 29.0.14206865; its bundled JDK (`<Android Studio>\jbr`) is a 17 or newer. Without it:
+   the [command-line tools](https://developer.android.com/studio#command-line-tools-only) and
+   [Temurin 17](https://adoptium.net/temurin/releases/?version=17), then
+   `sdkmanager "ndk;29.0.14206865" "platforms;android-35" "build-tools;35.0.0" "platform-tools"`.
+   `build.ps1` finds them through `ANDROID_HOME` and `JAVA_HOME` (or `-Sdk` / `-Jdk`).
+4. **Brawl Online's launcher and game plugin** (optional; without them the app starts the game directly and the setup
+   screen has no "Download Project+"). In a checkout of the launcher (brawlonline.net, branch `android-launcher` of
+   github.com/KittenBrix/brawlonline.net) next to this one as `..\bo-android-platform`, where `build.ps1` looks:
+
+       cd ..\bo-android-platform\launcher
+       npm ci --ignore-scripts
+       npm run build:android                      # launcher\release\android
+       $env:PPO_PLUGIN_PATH = '<PPOnline.rel>'; npm run stage:plugin   # launcher\release\plugins
+
+   `PPOnline.rel` is built from that repository's `game-code` (`python tools/gamecode/setup_toolchain.py`, then
+   `sh game-code/build.sh`, on Linux or WSL), or taken from an installed Brawl Online's `resources\plugins`. Elsewhere:
+   `-LauncherBundle` / `-Plugins` (or `BRAWL_LAUNCHER_ANDROID` / `BRAWL_ONLINE_PLUGINS`).
+
+Then:
+
+    powershell -ExecutionPolicy Bypass -File tools\android\build.ps1 [-Abi arm64-v8a|x86_64] [-ApkAbis arm64-v8a] [-Install] [-SkipNative] [-Release]
+
+1. The disc's code is translated to C++ (`tools\build.py --translate-only`, as a desktop build) into `build\source`.
+2. Brawl Online's core is fetched at `brawl_online.lock`'s commit into `build\brawl-online-android` and
+   `tools\android\brawl-online-core-android.patch` is applied to it (the `android` platform, logcat, a stand-in for
+   Dolphin's AndroidCommon.h; the same changes are in brawlonline.net's `core/`, so once the lock names a core that has
+   them the patch is dropped).
+3. The NDK builds `libmain.so` (the game, the runtime, SDL and the core) into `build\android-arm64` (or
+   `android-x86_64`), and it is staged with the runtime's files, the launcher, the plugin and the Turnip driver into
+   `wiicompiled\android\native`.
+4. Gradle makes the APK: `build\apk\emissary-<abis>.apk` (debug), or with `-Release` `emissary-<abis>-release.apk`.
+
+The first build takes hours (the translated game is a lot of C++; `-Jobs` defaults to 16, each about 2.5 GB of RAM:
+use fewer on a smaller machine); after that only what changed is built again. `-SkipNative` only re-stages and
+re-packs. Other switches:
+
+- `-Abi x86_64` builds for the emulator; the APK packs every ABI built so far unless `-ApkAbis` says which (a
+  phone-only APK is about half the size).
+- `-CodeVariants <spec.txt>` (or `EMISSARY_CODE_VARIANTS`): Project+'s code variants (see "Performance and
+  rollback"). Without it a build has none, and P+ runs slower.
+- `-VersionName` / `-VersionCode`: the app's version (default `VERSION` and 1).
+- `-Release`: the release build (not debuggable), signed with the key `EMISSARY_KEYSTORE` names (with
+  `EMISSARY_KEYSTORE_PASSWORD`, `EMISSARY_KEY_ALIAS`, `EMISSARY_KEY_PASSWORD`), else with the debug key.
+  `tools\android\device.ps1` and `launcher_eval.mjs` need a debug build.
+
+`tools\android\run.ps1` starts the app and collects its logs and a screenshot.
+
+## Releases
+
+The Android workflow (`.github/workflows/android.yml`) builds the arm64 APK on GitHub's Windows runner and publishes
+it as the GitHub release `android-v<VERSION>` (or `android-v<VERSION>-<n>` for a rebuild of the same recomp version),
+with `EmissaryRecomp-<tag>-Android-arm64.apk` and `SHA256SUMS`. It is never marked latest: `/releases/latest` stays
+the desktop release Brawl Online's launcher installs.
+
+**Starting one:** Actions > Android > Run workflow, on the `android` branch, with a build number (0 the first time
+for a `VERSION`, then 1, 2, ...) and "Publish" ticked. Unticked, the APK is kept as the run's `apk` artifact for 7
+days. Pushing a tag `android-v<VERSION>[-<n>]` does the same, but a tag run cannot use the `android` branch's build
+cache, so it builds from scratch. The app's `versionCode` is `major*1000000 + minor*10000 + patch*100 + n`, so every
+release installs over the one before.
+
+**What it builds from:** the game's code is decrypted from the private repository as for the desktop releases
+(`docs/releases.md`, "CI"). Project+'s code variants come from the same repository:
+`pplus-variants-android.tar.gz.gpg` if there (the phone's spec, below), else the desktop's `pplus-variants.tar.gz.gpg`.
+A first job builds `PPOnline.rel` and the launcher's Android bundle from `BRAWL_LAUNCHER_REPO` at `BRAWL_LAUNCHER_REF`
+(default KittenBrix/brawlonline.net, `android-launcher`; the run's "launcher_ref" overrides it).
+
+**Setting up a repository for it** (Settings > Secrets and variables > Actions; on a fork, also turn Actions on):
+
+| Name | Kind | What |
+|---|---|---|
+| `EMISSARY_GAME_REPO` | variable | as for `release.yml`; without it every job is skipped |
+| `EMISSARY_GAME_KEY`, `EMISSARY_GAME_DEPLOY_KEY` | secrets | as for `release.yml` |
+| `EMISSARY_KEYSTORE_BASE64` | secret | the release keystore, base64 |
+| `EMISSARY_KEYSTORE_PASSWORD`, `EMISSARY_KEY_ALIAS`, `EMISSARY_KEY_PASSWORD` | secrets | its password, the key's alias and password |
+| `BRAWL_LAUNCHER_REPO`, `BRAWL_LAUNCHER_REF` | variables | optional, the launcher's repository and branch |
+
+The release key is made once and kept: every release must be signed with it, or Android refuses to install an update
+over the one before (players would have to uninstall, losing the app's files). A publish without it fails.
+
+    keytool -genkeypair -keystore emissary-release.jks -alias emissary -keyalg RSA -keysize 4096 -validity 10000
+    [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\emissary-release.jks")) | Set-Clipboard
+
+Keep the `.jks` and its passwords somewhere safe outside the repository (a password manager): a lost key means a
+new app identity.
+
+**Installing a release:** on the phone, download the APK from the release page and open it (allow your browser or
+file manager to install apps). The first start opens "Emissary setup": import your disc, then download Project+ or
+import an SD card. A phone needs arm64 and Android 11 or newer; the Galaxy S24 Ultra and Pixel 7 are tested.
 
 ## Playing
 
