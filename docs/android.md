@@ -41,8 +41,9 @@ The app opens on Brawl Online's launcher, the desktop one's UI (brawlonline.net 
 on the KittenBrix fork's `android-launcher` branch, design in its `launcher/ANDROID.md`), in a WebView
 (`LauncherActivity`). `build.ps1` copies the bundle into `assets/launcher` from `-LauncherBundle`,
 `BRAWL_LAUNCHER_ANDROID`, or `..\bo-android-platform\launcher\release\android` when built; an APK without it
-starts the game as before. Sign-in, Play (queues, rooms), friends and chat, spectating, replays, match history,
-bug reports and settings work as on the desktop.
+starts the game as before. Sign-in, Play (queues, rooms), friends and chat, spectating, replays and their
+highlights, match history, bug reports and settings work as on the desktop. Play without Project+ set up opens the
+setup screen.
 
 - `LauncherBridge` answers what the page asks the desktop's main process for; the desktop's own main-process code that
   needs only files and HTTP runs in the page. The app gives it HTTP to `*.brawlonline.net` (`LauncherHttp`, streamed:
@@ -52,8 +53,8 @@ bug reports and settings work as on the desktop.
   shown again, which the launcher hears as the game closing.
 - The launcher's settings are `files/launcher-settings.json` (what was changed), its sessions
   `files/launcher/sessions.json`; the game's `[Online]` settings follow them (input delay defaults to 3 frames).
-- "Emissary setup" (the setup screen) still imports the disc and the online card; without a disc the launcher opens
-  it, and its Done goes back to the launcher.
+- "Emissary setup" (the setup screen) imports the disc and downloads Project+ (or imports a card); without a disc the
+  launcher opens it, and its Done goes back to the launcher.
 - Endpoints the app does not answer yet are logged to `files/launcher-unhandled.txt` (and logcat, tag
   `BrawlOnlineLauncher`, which also has the page's console). A debuggable build's page can be driven with
   `tools/android/launcher_eval.mjs` over `adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>`.
@@ -74,9 +75,19 @@ and it has:
 The launch environment goes to the runtime by `Os.setenv` and by `files/launch.env` (read in `SDL_main`):
 under ARM translation (an arm64 build on an x86_64 device) `Os.setenv` never reaches the translated library.
 
+**Without a PC**, the setup screen's "Download Project+ with Brawl Online" (`ProjectPlusDownload`) does what the
+desktop launcher's first Play does: from P+'s own release (the launcher's pinned v3.2.1 zip, 1.85 GB) it takes only
+`user/Wii/sd.raw` and `Sys/NetplaySave/`, with HTTP ranges, inflating the card as it arrives (no copy of the zip;
+a dropped connection goes on from where it stopped). The zip's directory is checked against its pinned sha256 and
+each file against its CRC-32 there. Then Brawl Online's plugin is written onto the card (`Fat32Image.writeFile`,
+a long name and a short one, both FATs, FSInfo's free count). The plugin is in the APK (`assets/plugins`:
+`build.ps1 -Plugins <folder with PPOnline.rel and PPOnline.json>`, `BRAWL_ONLINE_PLUGINS`, or
+`..\bo-android-platform\launcher\release\plugins` after its `npm run stage:plugin`; an installed launcher's
+`resources\plugins` works too), checked against its manifest; without it the button is not shown. It needs about
+2 GB free.
+
 From a PC with the launcher (signed in, having played online once), `tools\android\online.ps1 [-Account]`
-pushes all of it over adb. On a phone without adb, import the online card and the NetplaySave folder from the
-setup screen and sign in there.
+pushes all of it over adb. The setup screen can also import the online card and the NetplaySave folder.
 
 **Versions.** The core reports `appVersion` = the lock's (the Brawl Online release of the core it was built
 from) and `platform` = `android`, `engine` = `emissary`. mm holds an `android` build to the newest recomp
@@ -85,9 +96,7 @@ release that has an `-Android.apk` download (that release's `manifest.json` `bra
 oldest launcher feed at or above its version: a build of the current release's core plays, an older one is
 told to update). Game reports, speed checks and logs show the platform and engine as for the desktop builds.
 
-Not done: making the online card on the device (installing the plugin onto a plain P+ card needs a FAT32
-writer; the app takes the launcher's card), touch controls (a controller or keyboard plays), and an APK in
-the releases (CI).
+Not done: touch controls (a controller or keyboard plays), and an APK in the releases (CI).
 
 ## Performance and rollback (2026-11-28)
 

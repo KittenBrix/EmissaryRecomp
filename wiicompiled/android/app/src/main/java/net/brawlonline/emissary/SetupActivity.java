@@ -39,9 +39,9 @@ import java.nio.channels.FileChannel;
  * Android/data/net.brawlonline.emissary/files/game (sys/, files/).</li>
  * <li>Optionally a Project+ SD card image (Dolphin's sd.raw, as Brawl Online keeps it): copied to files/sd.raw,
  * and its Project+/RSBE01.GCT and GC.TXT to files/Codes, where the runtime looks for an sd.raw's codes.</li>
- * <li>Brawl Online (online play, {@link Online}): the online card (the PC launcher's pponline-sd/sd.raw, P+ with
- * Brawl Online's plugin) imported as the SD card, the netplay save template (the launcher's
- * netplay/User/NetplaySave folder), and the account, signed in here.</li>
+ * <li>Brawl Online (online play, {@link Online}): the online card and the netplay save template, downloaded from
+ * Project+'s release with Brawl Online's plugin put on the card ({@link ProjectPlusDownload}), or imported (the PC
+ * launcher's pponline-sd/sd.raw and netplay/User/NetplaySave folder); and the account, signed in here.</li>
  * </ul>
  * With a disc already imported the game starts straight away; the "Emissary setup" launcher icon (or the
  * extra "setup") shows this screen again.
@@ -52,9 +52,10 @@ public final class SetupActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView status;
     private ProgressBar progress;
-    private Button discButton, sdButton, playButton, vanillaButton, saveButton, signInButton;
+    private Button discButton, sdButton, downloadButton, playButton, vanillaButton, saveButton, signInButton;
     private Switch onlineSwitch;
     private volatile boolean busy;
+    private final java.util.concurrent.atomic.AtomicBoolean cancelDownload = new java.util.concurrent.atomic.AtomicBoolean();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -102,6 +103,8 @@ public final class SetupActivity extends Activity {
         column.addView(progress, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24)));
 
         discButton = button(column, "Import Brawl disc (.iso / .ciso / .wbfs)", v -> pick(PICK_DISC));
+        downloadButton = button(column, "Download Project+ with Brawl Online (" + (ProjectPlusDownload.DOWNLOAD_BYTES >> 20)
+                + " MB; needs " + (ProjectPlusDownload.CARD_BYTES >> 20) + " MB free)", v -> downloadCard());
         sdButton = button(column, "Import Project+ SD card (sd.raw; Brawl Online's pponline-sd/sd.raw for online)", v -> pick(PICK_SD));
         vanillaButton = button(column, "Remove SD card (play vanilla Brawl)", v -> removeSd());
 
@@ -173,6 +176,11 @@ public final class SetupActivity extends Activity {
         saveButton.setEnabled(!busy);
         discButton.setEnabled(!busy);
         sdButton.setEnabled(!busy);
+        downloadButton.setVisibility(ProjectPlusDownload.available(this) ? android.view.View.VISIBLE : android.view.View.GONE);
+        downloadButton.setEnabled(!busy || downloading);
+        downloadButton.setText(downloading ? "Cancel the download"
+                : (Online.hasOnlineCard(this) ? "Download Project+ with Brawl Online again (" : "Download Project+ with Brawl Online (")
+                        + (ProjectPlusDownload.DOWNLOAD_BYTES >> 20) + " MB; needs " + (ProjectPlusDownload.CARD_BYTES >> 20) + " MB free)");
         vanillaButton.setEnabled(!busy && hasSd());
         playButton.setEnabled(!busy && hasDisc());
     }
@@ -215,7 +223,7 @@ public final class SetupActivity extends Activity {
         }, "import").start();
     }
 
-    private void show(String text, int done, int total) {
+    private void show(String text, long done, long total) {
         main.post(() -> {
             status.setText(text);
             if (total > 0) progress.setProgress((int) (1000L * done / total));
@@ -243,7 +251,6 @@ public final class SetupActivity extends Activity {
     }
 
     private String importSd(Uri uri) throws IOException {
-        final File image = new File(dataDir(), "sd.raw");
         final File partial = new File(dataDir(), "sd.raw.partial");
         try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(partial)) {
             if (in == null) throw new IOException("cannot open the file");
@@ -263,6 +270,12 @@ public final class SetupActivity extends Activity {
                 }
             }
         }
+        return adoptCard(partial);
+    }
+
+    /** A card copied or made at partial becomes files/sd.raw, with its codes in files/Codes. */
+    private String adoptCard(File partial) throws IOException {
+        final File image = new File(dataDir(), "sd.raw");
         final byte[] codes, gcTxt;
         try (Fat32Image card = new Fat32Image(partial)) {
             codes = card.readFile("/Project+/RSBE01.GCT");
@@ -285,6 +298,41 @@ public final class SetupActivity extends Activity {
         if (gcTxt != null) write(new File(codesDir, "gc.txt"), gcTxt);
         return online ? "Brawl Online's SD card imported (Project+ with the online plugin)."
                       : "SD card imported with Project+'s codes. It has no Brawl Online plugin, so it plays offline only.";
+    }
+
+    private volatile boolean downloading;
+
+    /** Project+'s card and save template from P+'s release, with Brawl Online's plugin on the card (ProjectPlusDownload). */
+    private void downloadCard() {
+        if (downloading) {
+            cancelDownload.set(true);
+            return;
+        }
+        cancelDownload.set(false);
+        downloading = true;
+        busy = true;
+        refresh();
+        progress.setVisibility(ProgressBar.VISIBLE);
+        progress.setProgress(0);
+        new Thread(() -> {
+            String message;
+            try {
+                final File partial = ProjectPlusDownload.run(this, (text, done, total) -> show(text, done, total), cancelDownload);
+                message = adoptCard(partial);
+            } catch (Exception e) {
+                message = cancelDownload.get() ? "Download cancelled." : "Download failed: " + e.getMessage();
+                //noinspection ResultOfMethodCallIgnored
+                new File(dataDir(), "sd.raw.partial").delete();
+            }
+            final String done = message;
+            main.post(() -> {
+                downloading = false;
+                busy = false;
+                progress.setVisibility(ProgressBar.GONE);
+                refresh();
+                status.append("\n\n" + done);
+            });
+        }, "pplus-download").start();
     }
 
     private void removeSd() {

@@ -31,6 +31,11 @@ param(
     # (launcher/release/android). Default: BRAWL_LAUNCHER_ANDROID, else ..\bo-android-platform's when built. Without
     # it the app starts the game directly.
     [string]$LauncherBundle = $env:BRAWL_LAUNCHER_ANDROID,
+    # Brawl Online's game plugin, for the setup screen's "Download Project+" (ProjectPlusDownload.java puts it on P+'s
+    # card): a folder with PPOnline.rel and PPOnline.json, as a brawlonline.net launcher's `npm run stage:plugin`
+    # makes (launcher/release/plugins) or an installed launcher has (resources/plugins). Default: BRAWL_ONLINE_PLUGINS,
+    # else ..\bo-android-platform's staged one. Without it that button is not shown.
+    [string]$Plugins = $env:BRAWL_ONLINE_PLUGINS,
     # arm64-v8a (phones), or x86_64 (the emulator, natively: no ARM translation; SSE4.2 baseline, as
     # emulators hide AVX). Each ABI has its own build directory and jniLibs folder; the APK carries
     # every ABI built so far, and a device runs its preferred one.
@@ -202,6 +207,23 @@ if ($LauncherBundle) {
     "launcher: $LauncherBundle"
 } else {
     Write-Warning 'no launcher bundle: the app starts the game directly'
+}
+# Brawl Online's game plugin, into assets/plugins.
+$pluginAssets = Join-Path $native 'assets\plugins'
+if (Test-Path $pluginAssets) { Remove-Item -Recurse -Force $pluginAssets }
+if (-not $Plugins) {
+    $sibling = Join-Path (Split-Path $root) 'bo-android-platform\launcher\release\plugins'
+    if (Test-Path (Join-Path $sibling 'PPOnline.rel')) { $Plugins = $sibling }
+}
+if ($Plugins) {
+    foreach ($file in 'PPOnline.rel', 'PPOnline.json') {
+        if (-not (Test-Path (Join-Path $Plugins $file))) { throw "no $file in $Plugins (npm run stage:plugin)" }
+    }
+    New-Item -ItemType Directory -Force $pluginAssets | Out-Null
+    Copy-Item (Join-Path $Plugins 'PPOnline.rel'), (Join-Path $Plugins 'PPOnline.json') $pluginAssets
+    "plugin: $Plugins"
+} else {
+    Write-Warning 'no game plugin: the setup screen cannot download Project+'
 }
 # Brawl Online's Sys/ (Rollback's data, the UI's fonts and art), as desktop builds keep beside the program.
 foreach ($dir in 'wii_bootstrap', 'Sys') {

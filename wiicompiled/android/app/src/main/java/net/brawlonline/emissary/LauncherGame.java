@@ -99,6 +99,12 @@ final class LauncherGame {
 
         // --- Play ------------------------------------------------------------------------------------------------
         bridge.handle("launchNetplayDolphin", p -> {
+            // Without Brawl Online's card (a new phone) the game would only play offline: the setup screen gets it.
+            if (!Online.hasOnlineCard(c) || !Online.hasNetplaySave(c)) {
+                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
+                        new Intent(c, SetupActivity.class).putExtra("setup", true)));
+                throw new IOException("Project+ is not set up on this phone yet: the setup screen can download it.");
+            }
             gameStarted = true;
             gameKind = "netplay";
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(new Intent(c, GameActivity.class)));
