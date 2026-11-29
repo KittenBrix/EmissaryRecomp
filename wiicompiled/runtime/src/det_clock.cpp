@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <thread>
+#include <utility>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -376,6 +377,8 @@ void SetPresentPacing(bool on, LeadFn lead) noexcept {
 }
 
 bool MatchPacing() noexcept { return g_presentPacing && !g_resimulating && !g_loadWait; }
+
+bool LiveFrame() noexcept { return !g_resimulating && !g_loadWait; }
 
 PacingStats Stats() noexcept { return g_stats; }
 

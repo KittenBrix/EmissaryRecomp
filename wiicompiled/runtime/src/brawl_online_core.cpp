@@ -164,6 +164,8 @@ void SnapshotRestore(int key) {
     static const bool timing = std::getenv("BRAWL_SNAPSHOT_TIMING") != nullptr;
     using TimingClock = std::chrono::steady_clock;
     const auto t0 = timing ? TimingClock::now() : TimingClock::time_point{};
+    // The store's own part of the restore goes first, while the GX thread may still be busy.
+    s.store->PrepareRestore(key, s.anchor);
     aurora_gx_sync();
     const auto t1 = timing ? TimingClock::now() : TimingClock::time_point{};
     BrawlDirtyMemory::MarksRestored(s.markSequences.at(key));
@@ -179,7 +181,7 @@ void SnapshotRestore(int key) {
         const auto ms = [](TimingClock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
         sync += ms(t1 - t0), capture += ms(t2 - t1), restore += ms(t3 - t2);
         if (++loads == 600) {
-            std::fprintf(stderr, "[snapshot] 600 loads avg: gx sync %.3f ms, dirty capture %.3f ms, restore %.3f ms\n",
+            std::fprintf(stderr, "[snapshot] 600 loads avg: prepare + gx sync %.3f ms, dirty capture %.3f ms, restore %.3f ms\n",
                          sync / loads, capture / loads, restore / loads);
             sync = capture = restore = 0;
             loads = 0;
@@ -328,8 +330,9 @@ void AudioReport(char* out, size_t size) {
     // Since the match's pacing went on: the AI DMA blocks played against the shown timeline (the timeline less the
     // re-runs and the load waits: what the audio has to follow), the blocks held for re-runs against the re-runs' own
     // time, those played while a re-run ran, and what the output queue did (its latency, blocks it dropped as full,
-    // the times the device ran dry and how much silence that was, the silence that filled the queue again after, and
-    // the playback rate's range keeping its level: audio_backend.cpp).
+    // the times the device ran dry and how much silence that was, the silence that filled the queue again after, the
+    // times it was cut back to its target and the sound that skipped, the playback rate's range, and the gaps whose
+    // edges were faded: audio_backend.cpp).
     const auto& m = s_pacingMark;
     const AudioHleStats a = Audio_HLE_Stats();
     const AudioBackend::Stats o = AudioBackend::Instance().GetStats();
@@ -345,7 +348,7 @@ void AudioReport(char* out, size_t size) {
                   "recomp audio: played %llu blocks (%.3f s) for %.3f s shown (%.2f%%), held %llu for re-runs (%.3f s; "
                   "re-runs %.3f s), %llu in load waits, %llu played during re-runs, %llu muted; output queue avg %.1f ms, "
                   "max %.1f ms, %llu of %llu blocks dropped (full), ran dry %llu times (%.1f ms short), refilled %.1f ms, "
-                  "rate [%.3f, %.3f]",
+                  "trimmed %llu times (%.1f ms), rate [%.4f, %.4f], faded %llu gap edges",
                   (unsigned long long)played, double(played) * block, shown,
                   shown > 0 ? 100.0 * double(played) * block / shown : 0.0, (unsigned long long)rerunsHeld,
                   double(rerunsHeld) * block, rerun, (unsigned long long)loadsHeld,
@@ -355,7 +358,8 @@ void AudioReport(char* out, size_t size) {
                   double(o.queuedBytesMax) * perMs, (unsigned long long)(o.dropped - m.output.dropped),
                   (unsigned long long)offered, (unsigned long long)(o.ranDry - m.output.ranDry),
                   double(o.shortBytes - m.output.shortBytes) * perMs, double(o.refillBytes - m.output.refillBytes) * perMs,
-                  double(o.rateMin), double(o.rateMax));
+                  (unsigned long long)(o.trims - m.output.trims), double(o.trimmedBytes - m.output.trimmedBytes) * perMs,
+                  double(o.rateMin), double(o.rateMax), (unsigned long long)(o.fadedEdges - m.output.fadedEdges));
 }
 
 Pad LocalPad(int chan) {
@@ -512,14 +516,18 @@ void Shutdown() {
 
 void RunLoop(CpuContext* ctx, Pass pass) {
     CtxScope scope(ctx);
-    // In a match, the controllers again for the frame that starts here: the retrace latched them about 3 ms ago (the
-    // game's other threads run between it and the loop top), and Dolphin's loop top takes its newest SI poll, about
-    // 1 ms old. BRAWL_LOOPTOP_READ=0: the retrace's read, as before (docs/design/brawl-online-core.md §10.6).
+    // The controllers again for the frame that starts here: the retrace latched them about 3 ms ago (the game's other
+    // threads run between it and the loop top), and Dolphin's loop top takes its newest SI poll, about 1 ms old. Every
+    // live frame, offline too: outside a match nothing else refreshes SDL's controllers between the present (where
+    // aurora pumps its events) and the retrace, so an offline frame played the GameCube adapter as it was ~12 ms
+    // before (Sarah's board: offline Versus on the TV "there was so much delay", Dolphin after it fine). Not in a
+    // rollback's re-run (it replays the inputs it had) or a load wait. BRAWL_LOOPTOP_READ=0: the retrace's read, as
+    // before (docs/design/brawl-online-core.md §10.6).
     static const bool loopTopRead = [] {
         const char* env = std::getenv("BRAWL_LOOPTOP_READ");
         return env == nullptr || env[0] != '0';
     }();
-    if (loopTopRead && DetClock::MatchPacing()) FrameInput::Relatch();
+    if (loopTopRead && DetClock::LiveFrame()) FrameInput::Relatch();
     for (;;) {
         uint32_t call = 0;
         switch (B::CoreLoopTop(&call)) {
