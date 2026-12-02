@@ -1,9 +1,11 @@
 #include "abi_bridge.h"
+#include "indirect_call_site_hit.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cstddef>
 #include <iomanip>
 #include <iostream>
@@ -505,11 +507,11 @@ const bool g_indirectSiteFillEnabled = [] {
 #if MKW_INDIRECT_IC_STATS
 // Debug counters (-DMKW_INDIRECT_IC_STATS=1). Plain load/store increments: a lost count under a race is fine here.
 struct IndirectSiteStats {
-    std::atomic<uint64_t> guarded{0};         // lookup found a guarded record (kept in the other slot)
-    std::atomic<uint64_t> otherHit{0};        // the site's other slot held the target (no lookup)
+    std::atomic<uint64_t> guarded{0};         // lookup found a guarded record (kept in the guarded slot)
+    std::atomic<uint64_t> unpacked{0};        // lookup found an unguarded record whose entry could not be packed
     std::atomic<uint64_t> matchedContext{0};  // site matched, call switches CpuContext
-    std::atomic<uint64_t> empty{0};           // site never filled (first call, or only guarded/unregistered targets)
-    std::atomic<uint64_t> mismatch{0};        // site held another target
+    std::atomic<uint64_t> empty{0};           // site never filled (first call, or only unregistered targets)
+    std::atomic<uint64_t> mismatch{0};        // site held other targets
     std::atomic<uint64_t> unregistered{0};    // lookup found no record (interpreter, natives without raw record)
     std::atomic<uint64_t> memoHit{0};         // lookups the thread-local memo answered
     std::atomic<uint64_t> memoMiss{0};        // lookups that searched the generated table
@@ -539,7 +541,7 @@ void DumpIndirectSiteStatsLocked() {
     auto& s = g_indirectSiteStats;
     const uint64_t totals[9] = {s.guarded.load(), s.matchedContext.load(), s.empty.load(), s.mismatch.load(),
                                 s.unregistered.load(), s.memoHit.load(), s.memoMiss.load(), s.slowCalls.load(),
-                                s.otherHit.load()};
+                                s.unpacked.load()};
     uint64_t d[9];
     for (int i = 0; i < 9; ++i) {
         d[i] = totals[i] - g_indirectSiteLastTotals[i];
@@ -556,8 +558,8 @@ void DumpIndirectSiteStatsLocked() {
         info.lastHits += h;
         info.lastSlow += sl;
         info.lastFills += f;
-        if (const auto* record = info.site->record.load()) {
-            info.lastTarget = record->address;
+        if (const uint64_t way = info.site->ways[0].load()) {
+            info.lastTarget = static_cast<uint32_t>(way);
         }
         hits += h;
         slow += sl;
@@ -572,7 +574,7 @@ void DumpIndirectSiteStatsLocked() {
     const uint64_t calls = hits + slow;
     std::fprintf(stderr,
                  "[indirect-ic] interval: %llu calls (%llu jumps), fast hits %.2f%%, slow %llu: matched in another "
-                 "context %llu, empty %llu, mismatch %llu; other slot held it %llu; lookups: memo hit %llu, memo miss "
+                 "context %llu, empty %llu, mismatch %llu; unpackable entry %llu; lookups: memo hit %llu, memo miss "
                  "%llu, guarded record %llu, no record %llu; sites %zu known, %llu active, %llu refilled 2+ times\n",
                  (unsigned long long)calls, (unsigned long long)(hitsJump + slowJump),
                  calls ? 100.0 * hits / calls : 0.0, (unsigned long long)slow, (unsigned long long)d[1],
@@ -622,10 +624,16 @@ void RecordIndirectSiteLookup(uint32_t target) {
     Bump(cached.valid && cached.address == target ? g_indirectSiteStats.memoHit : g_indirectSiteStats.memoMiss);
 }
 
-SlowKind ClassifyIndirectSiteSlow(const RawDispatchRecord* record, uint32_t target) {
-    if (record == nullptr) return SlowKind::Empty;
-    if (record->address != target) return SlowKind::Mismatch;
-    return SlowKind::MatchedContext;
+SlowKind ClassifyIndirectSiteSlow(const MkwIndirectSite& site, uint32_t target) {
+    bool empty = true;
+    for (const auto& w : site.ways) {
+        const uint64_t way = w.load(std::memory_order_relaxed);
+        if (MkwIndirectWayMatches(way, target)) return SlowKind::MatchedContext;
+        empty = empty && way == 0;
+    }
+    const RawDispatchRecord* guarded = site.guarded.load(std::memory_order_relaxed);
+    if (guarded != nullptr && guarded->address == target) return SlowKind::MatchedContext;
+    return empty && guarded == nullptr ? SlowKind::Empty : SlowKind::Mismatch;
 }
 #endif
 
@@ -633,56 +641,138 @@ bool IsUnguardedRecord(const RawDispatchRecord* record) {
     return record->nonvolatileFprWriteMask == 0 && !record->preserveNonvolatileGprs;
 }
 
-// The target's record from the site's slots, else from the lookup, which then refills the site. Only records with an
-// entry and a nonzero address are kept (so a filled slot never matches target 0, and the hit's execution-address store
-// needs no test). An unguarded record goes to the hit path's slot and the record it displaces to the other slot; a
-// guarded one only to the other slot (see indirect_call_site.h). An unguarded record found in the other slot swaps
-// back into the hit path's slot, so a site that mostly calls one target keeps it there.
+// The target's record from the lookup (the thread-local memo, then the generated table), which then refills the
+// site. The slow path runs for a miss, a call from another CpuContext (the site may hold the target then, and is left
+// alone) and an untranslated target (no record, nothing kept). Only records with an entry and a nonzero address are
+// kept. An unguarded record whose entry packs goes into way 0, the other ways shifting down (the last one's target
+// drops out); any other record goes to the guarded slot (see indirect_call_site.h).
 MKW_PPC_FORCE_INLINE const RawDispatchRecord* ResolveIndirectSite(uint32_t target, MkwIndirectSite& site) {
-    const RawDispatchRecord* primary = site.record.load(std::memory_order_relaxed);
-    if (primary != nullptr && primary->address == target) {
-        return primary;
-    }
-    const RawDispatchRecord* other = site.other.load(std::memory_order_relaxed);
-    if (other != nullptr && other->address == target) {
-#if MKW_INDIRECT_IC_STATS
-        Bump(g_indirectSiteStats.otherHit);
-#endif
-        if (IsUnguardedRecord(other) && g_indirectSiteFillEnabled) {
-            site.record.store(other, std::memory_order_release);
-            site.other.store(primary, std::memory_order_release);
-        }
-        return other;
-    }
 #if MKW_INDIRECT_IC_STATS
     RecordIndirectSiteLookup(target);
 #endif
     const RawDispatchRecord* record = TranslatedFunctionRegistry::FindRawByAddressPtr(target);
-    if (record != nullptr && record->entry != nullptr && record->address != 0 && g_indirectSiteFillEnabled) {
-        if (IsUnguardedRecord(record)) {
-            if (primary != nullptr) {
-                site.other.store(primary, std::memory_order_release);
-            }
-            site.record.store(record, std::memory_order_release);
-        } else {
-            site.other.store(record, std::memory_order_release);
-        }
+    if (record == nullptr || record->entry == nullptr || record->address == 0 || !g_indirectSiteFillEnabled) {
 #if MKW_INDIRECT_IC_STATS
-        site.fills.store(site.fills.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        if (record == nullptr) Bump(g_indirectSiteStats.unregistered);
 #endif
+        return record;
+    }
+    const uint64_t packed = IsUnguardedRecord(record) ? MkwIndirectPackWay(record) : 0;
+    if (packed != 0) {
+        std::atomic<uint64_t>& shared = MkwIndirectSharedWay(target);
+        if (shared.load(std::memory_order_relaxed) != packed) shared.store(packed, std::memory_order_release);
+        uint64_t held[kMkwIndirectSiteWays];
+        for (unsigned i = 0; i < kMkwIndirectSiteWays; ++i) {
+            held[i] = site.ways[i].load(std::memory_order_relaxed);
+            if (held[i] == packed) return record;  // already cached: a call from another context
+        }
+        for (unsigned i = kMkwIndirectSiteWays - 1; i > 0; --i) {
+            site.ways[i].store(held[i - 1], std::memory_order_release);
+        }
+        site.ways[0].store(packed, std::memory_order_release);
+    } else if (site.guarded.load(std::memory_order_relaxed) != record) {
+        site.guarded.store(record, std::memory_order_release);
+#if MKW_INDIRECT_IC_STATS
+        Bump(IsUnguardedRecord(record) ? g_indirectSiteStats.unpacked : g_indirectSiteStats.guarded);
+#endif
+    } else {
+        return record;
     }
 #if MKW_INDIRECT_IC_STATS
-    if (record == nullptr) {
-        Bump(g_indirectSiteStats.unregistered);
-    } else if (!IsUnguardedRecord(record)) {
-        Bump(g_indirectSiteStats.guarded);
-    }
+    site.fills.store(site.fills.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 #endif
     return record;
 }
 
+// PpcNonvolatileFprGuard's work for the FPR mask of a record, the registers saved on construction and put back on destruction
+// (also when the callee throws), without its run analysis and generic copy loop. The translator measures most masks to a run
+// ending at f31 (f31 alone the most common, every non-volatile FPR for a callee it knows nothing better of): a jump into a
+// straight run of 8-byte moves, as translated code stores these registers (each load is forwarded from a store still in flight,
+// which a wider load spanning two of them is not). Any other mask: a loop over its registers.
+struct FprMaskGuard {
+    CpuContext* const cpu;
+    const uint32_t mask;
+    unsigned first;  // the run's first register, or 32: not a run ending at f31
+    PPC_FPR saved[18];
+    FprMaskGuard(CpuContext* c, uint32_t m) noexcept : cpu(c), mask(m), first(32) {
+        if (mask != 0 && mask == ~0u << __builtin_ctz(mask)) first = static_cast<unsigned>(__builtin_ctz(mask));
+        switch (first) {
+        case 14: saved[0] = cpu->fpr[14]; [[fallthrough]];
+        case 15: saved[1] = cpu->fpr[15]; [[fallthrough]];
+        case 16: saved[2] = cpu->fpr[16]; [[fallthrough]];
+        case 17: saved[3] = cpu->fpr[17]; [[fallthrough]];
+        case 18: saved[4] = cpu->fpr[18]; [[fallthrough]];
+        case 19: saved[5] = cpu->fpr[19]; [[fallthrough]];
+        case 20: saved[6] = cpu->fpr[20]; [[fallthrough]];
+        case 21: saved[7] = cpu->fpr[21]; [[fallthrough]];
+        case 22: saved[8] = cpu->fpr[22]; [[fallthrough]];
+        case 23: saved[9] = cpu->fpr[23]; [[fallthrough]];
+        case 24: saved[10] = cpu->fpr[24]; [[fallthrough]];
+        case 25: saved[11] = cpu->fpr[25]; [[fallthrough]];
+        case 26: saved[12] = cpu->fpr[26]; [[fallthrough]];
+        case 27: saved[13] = cpu->fpr[27]; [[fallthrough]];
+        case 28: saved[14] = cpu->fpr[28]; [[fallthrough]];
+        case 29: saved[15] = cpu->fpr[29]; [[fallthrough]];
+        case 30: saved[16] = cpu->fpr[30]; [[fallthrough]];
+        case 31: saved[17] = cpu->fpr[31]; break;
+        case 32:
+            for (uint32_t b = mask; b != 0; b &= b - 1u) {
+                const unsigned r = static_cast<unsigned>(__builtin_ctz(b));
+                saved[r - 14u] = cpu->fpr[r];
+            }
+            break;
+        default: break;
+        }
+    }
+    ~FprMaskGuard() {
+        switch (first) {
+        case 14: cpu->fpr[14] = saved[0]; [[fallthrough]];
+        case 15: cpu->fpr[15] = saved[1]; [[fallthrough]];
+        case 16: cpu->fpr[16] = saved[2]; [[fallthrough]];
+        case 17: cpu->fpr[17] = saved[3]; [[fallthrough]];
+        case 18: cpu->fpr[18] = saved[4]; [[fallthrough]];
+        case 19: cpu->fpr[19] = saved[5]; [[fallthrough]];
+        case 20: cpu->fpr[20] = saved[6]; [[fallthrough]];
+        case 21: cpu->fpr[21] = saved[7]; [[fallthrough]];
+        case 22: cpu->fpr[22] = saved[8]; [[fallthrough]];
+        case 23: cpu->fpr[23] = saved[9]; [[fallthrough]];
+        case 24: cpu->fpr[24] = saved[10]; [[fallthrough]];
+        case 25: cpu->fpr[25] = saved[11]; [[fallthrough]];
+        case 26: cpu->fpr[26] = saved[12]; [[fallthrough]];
+        case 27: cpu->fpr[27] = saved[13]; [[fallthrough]];
+        case 28: cpu->fpr[28] = saved[14]; [[fallthrough]];
+        case 29: cpu->fpr[29] = saved[15]; [[fallthrough]];
+        case 30: cpu->fpr[30] = saved[16]; [[fallthrough]];
+        case 31: cpu->fpr[31] = saved[17]; break;
+        case 32:
+            for (uint32_t b = mask; b != 0; b &= b - 1u) {
+                const unsigned r = static_cast<unsigned>(__builtin_ctz(b));
+                cpu->fpr[r] = saved[r - 14u];
+            }
+            break;
+        default: break;
+        }
+    }
+    FprMaskGuard(const FprMaskGuard&) = delete;
+    FprMaskGuard& operator=(const FprMaskGuard&) = delete;
+};
+static_assert(sizeof(PPC_FPR) == 8 && kPpcAllNonvolatileFprMask == 0xffffc000u);
+
+// TryDispatchRawCpuTarget for a record with an FPR guard and no GPR guard (every guarded record of the generated table): the
+// same scopes and guard, in the same order.
+MKW_PPC_NO_INLINE void DispatchFprsRecord(const RawDispatchRecord* record, CpuContext* cpu) {
+    RecompMod::ScopedTranslatedExecutionAddress translatedExecution(record->address);
+    FprMaskGuard fprGuard(cpu, record->nonvolatileFprWriteMask & kPpcAllNonvolatileFprMask);
+    if (TryGetCpuContext() != cpu) {
+        CpuContextScope scope(cpu);
+        record->entry(cpu);
+    } else {
+        record->entry(cpu);
+    }
+}
+
 // TryDispatchRawCpuTarget, with its unguarded case spelled out: for such a record the FPR and GPR guards do nothing,
-// and constructing them is two out-of-line calls in the old path.
+// and constructing them is two out-of-line calls in the old path. A guarded record without a GPR guard is DispatchFprsRecord.
 MKW_PPC_FORCE_INLINE bool DispatchIndirectSiteRecord(const RawDispatchRecord* record, CpuContext* cpu) {
     if (record != nullptr && record->entry != nullptr && IsUnguardedRecord(record)) {
         RecompMod::ScopedTranslatedExecutionAddress translatedExecution(record->address);
@@ -694,9 +784,42 @@ MKW_PPC_FORCE_INLINE bool DispatchIndirectSiteRecord(const RawDispatchRecord* re
         }
         return true;
     }
+    if (record != nullptr && record->entry != nullptr && !record->preserveNonvolatileGprs) {
+        DispatchFprsRecord(record, cpu);  // a nonzero FPR mask (else the record is unguarded)
+        return true;
+    }
     return TryDispatchRawCpuTarget(record, cpu);
 }
 }  // namespace
+
+std::atomic<uint64_t> g_mkwIndirectSharedWays[size_t{1} << kMkwIndirectSharedBits];
+
+void MkwIndirectEntryAnchor() {
+    // Never called: only its address is used, as the base of the ways' entry displacements. The body keeps identical
+    // code folding from merging it with another function (its address must not be any record's entry).
+    static volatile int anchorTouched = 0;
+    anchorTouched = 1;
+}
+
+#if !MKW_INDIRECT_IC_INLINE
+void MkwInvokeIndirectCpuSite(uint32_t target, CpuContext* ctx, MkwIndirectSite& site) {
+    MkwIndirectSiteDispatch<false>(target, ctx, site);
+}
+
+void MkwInvokeIndirectJumpSite(uint32_t target, CpuContext* ctx, MkwIndirectSite& site) {
+    MkwIndirectSiteDispatch<true>(target, ctx, site);
+}
+#endif
+
+// TryDispatchRawCpuTarget for a guarded record in the current CpuContext, minus the execution address's restore (as
+// the hit: diagnostics only).
+void MkwIndirectSiteGuardedCall(const RawDispatchRecord* record, CpuContext* ctx) {
+    HZ_EXCLUSIVE_PAUSE_IF_ACTIVE();
+    RecompMod::g_currentTranslatedExecutionAddress = record->address;
+    PpcNonvolatileGprGuard gprGuard(ctx, record->preserveNonvolatileGprs);
+    PpcNonvolatileFprGuard fprGuard(ctx, record->nonvolatileFprWriteMask);
+    record->entry(ctx);
+}
 
 // InvokeIndirectCpu with the site standing in for the lookup.
 void MkwInvokeIndirectCpuSiteSlow(uint32_t target, CpuContext* ctx, MkwIndirectSite& site) {
@@ -707,7 +830,7 @@ void MkwInvokeIndirectCpuSiteSlow(uint32_t target, CpuContext* ctx, MkwIndirectS
     }
 #if MKW_INDIRECT_IC_STATS
     RecordIndirectSiteSlow(site, false, __builtin_return_address(0),
-                           ClassifyIndirectSiteSlow(site.record.load(std::memory_order_relaxed), target));
+                           ClassifyIndirectSiteSlow(site, target));
 #endif
     if (DispatchIndirectSiteRecord(ResolveIndirectSite(target, site), cpu)) {
         return;
@@ -724,7 +847,7 @@ void MkwInvokeIndirectJumpSiteSlow(uint32_t target, CpuContext* ctx, MkwIndirect
     CpuContext* cpu = ctx ? ctx : &GetPersistentCpuContext();
 #if MKW_INDIRECT_IC_STATS
     RecordIndirectSiteSlow(site, true, __builtin_return_address(0),
-                           ClassifyIndirectSiteSlow(site.record.load(std::memory_order_relaxed), target));
+                           ClassifyIndirectSiteSlow(site, target));
 #endif
     if (DispatchIndirectSiteRecord(ResolveIndirectSite(target, site), cpu)) {
         return;

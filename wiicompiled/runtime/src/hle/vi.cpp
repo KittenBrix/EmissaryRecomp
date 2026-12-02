@@ -10,6 +10,7 @@
 #include "det_clock.h"
 #include "hle_stubs.h"
 #include "runtime_config.h"
+#include "dvd_root.h"
 #include "memory.h"
 #include "abi_bridge.h"
 #include "guest_interrupt_context.h"
@@ -912,6 +913,21 @@ void RequestScheduledCaptures() {
         return false;
     }();
     (void)frameCaptureRequested;
+    // BRAWL_CAPTURE_GAME_FRAME=<n>: save the first presented frame whose game frame counter (gfApplication's, at
+    // 0x901812A4) has reached n as frame_g<n>.bmp: the same picture whatever else differs between two runs (a rollback's
+    // re-runs, frames presented or not), for comparing builds or settings pixel for pixel.
+    static const uint32_t gameFrameToCapture = [] {
+        const char* frame = std::getenv("BRAWL_CAPTURE_GAME_FRAME");
+        return frame != nullptr ? static_cast<uint32_t>(std::strtoul(frame, nullptr, 10)) : 0u;
+    }();
+    if (static bool gameFrameCaptured = false; gameFrameToCapture != 0 && !gameFrameCaptured) {
+        uint32_t gameFrame = 0;
+        if (Memory::TryRead32(0x901812A4u, gameFrame) && gameFrame >= gameFrameToCapture && gameFrame < 0x10000000u) {
+            static const std::string path = "frame_g" + std::to_string(gameFrameToCapture) + ".bmp";
+            aurora_request_frame_capture(0, path.c_str());
+            gameFrameCaptured = true;
+        }
+    }
     struct Shot { std::string scene; double seconds; long frames = -1; };
     static const std::vector<Shot> shots = [] {
         std::vector<Shot> out;
@@ -1000,9 +1016,24 @@ static void FinishEndedFrame(bool presentedXfb) {
 
 static void TickPacingWindow();
 
-void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
+// A display copy's frame-boundary work, at the copy whenever its picture is presented (an early present comes before
+// it): the watched words, and code patches made outside the code handler (mod plugins), which the game's thread notices
+// here.
+static void DisplayCopyBoundary() {
     LogWatchedWords();
-    GuestCodePatch::SyncFrame();  // code patches made outside the code handler (mod plugins)
+    GuestCodePatch::SyncFrame();
+}
+
+void VI_HLE_DisplayCopyNotPresented() {
+    DisplayCopyBoundary();
+    // The copy's XFB is consumed now (its picture was presented): the retrace must not present it again.
+    std::lock_guard<GuestThreadGuard> lock(g_viGuard);
+    g_vi.hasValidXfb = false;
+    g_vi.readyXfb = 0;
+}
+
+void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace, bool atDisplayCopy) {
+    if (atDisplayCopy) DisplayCopyBoundary();
     if (s_presentSequenceActive.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
@@ -1031,8 +1062,13 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
         // SPM bring-up: with drawdump.txt present, report any guest write into the DOL's
         // read-only sections (.rodata/.sdata2) once the game has been running a while.
         if (s_presentedXfbFrames.load(std::memory_order_relaxed) == 3000u && std::ifstream("drawdump.txt").good()) {
-            std::ifstream dol(RuntimeConfigFile::ResolvedDvdRoot() / "sys" / "main.dol", std::ios::binary);
-            std::vector<uint8_t> d((std::istreambuf_iterator<char>(dol)), {});
+            std::vector<uint8_t> d;
+            if (const auto root = RuntimeConfigFile::ResolvedDvdRoot(); DvdRoot::IsImage(root)) {
+                DvdRoot::ReadImageFile(root, "sys/main.dol", d);
+            } else {
+                std::ifstream dol(root / "sys" / "main.dol", std::ios::binary);
+                d.assign(std::istreambuf_iterator<char>(dol), {});
+            }
             auto be = [&](size_t o) { return (uint32_t(d[o]) << 24) | (uint32_t(d[o + 1]) << 16) | (uint32_t(d[o + 2]) << 8) | d[o + 3]; };
             for (int sec = 7; d.size() > 0xE4 && sec < 18; ++sec) {
                 const uint32_t off = be(sec * 4), addr = be(0x48 + sec * 4), size = be(0x90 + sec * 4);
@@ -1142,7 +1178,7 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace) {
     const uint64_t endFrameStartCycles = LogFpsEnabled() && presentedXfb ? GameThreadCycles() : 0;
     aurora_end_frame();
     // The input trace's P line: the picture the core tagged for this pass (PPR_GPRB_INPUT_TRACE).
-    if (DetClock::Enabled() && presentedXfb) BrawlOnlineCore::TracePresent(presentStart, Clock::now());
+    if (DetClock::Enabled() && presentedXfb) BrawlOnlineCore::TracePresent(presentStart, Clock::now(), !atDisplayCopy);
     if (presentedXfb) {  // Aurora's draw commands this frame (unmerged) and the primitives merged into them
         if (const AuroraStats* stats = aurora_get_stats()) {
             s_frameUnmergedDraws += stats->drawCallCount;

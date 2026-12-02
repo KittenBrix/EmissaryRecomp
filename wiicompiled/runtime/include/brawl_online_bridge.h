@@ -39,11 +39,14 @@ void AdvancePacing(int64_t ns);
 void BeginBurst();
 void SetLoadWait(bool waiting);
 bool ScheduledHostTime(int64_t* steady_ns);
+void SleepUntilNs(int64_t steady_ns);  // the pacing's precise sleep (DetClock::SleepUntilPrecise)
 int64_t TakeMaxBehindNs();
 // The match's frame pacing on or off; `lead`: a pacing wait may end early by CorePacedSleepLeadNs().
 void SetPresentPacing(bool on, bool lead);
 // The pacing's counters since SetPresentPacing(true), one line (logged at the match's end).
 void PacingReport(char* out, size_t size);
+// The boot's fast-forward (DetClock::SetBootFastForward).
+void SetBootFastForward(bool on, uint64_t until_ticks);
 // The audio clock's waits for rollback re-runs and the fast playbacks' mute (the core's Engine::SetRollbackAudioWaits,
 // AddRollbackAudioPause, SetPlaybackMuted; hle_stubs.h Audio_HLE_SetRollbackWaits). SetLoadWait holds the audio too.
 void SetAudioWaits(bool wait);
@@ -74,6 +77,8 @@ void ScreenMessage(const char* text, uint32_t ms, uint32_t argb);
 void StopGame();
 // The width over height the game's picture is shown at (DisplaySettings::PictureAspect; 0 = not known yet).
 float DrawAspect();
+// The current scene's name (SaveStates::SceneName; "" for none) into `out`.
+bool SceneName(char* out, size_t size);
 // The SD card image the game plays from (SdCard::PlainImagePath; "" for none), into `out` (NUL-terminated): the
 // core reads P+'s Special Versus box from it (Online/SpecialAssets.h). False when there is none or it is too long.
 bool SdCardImage(char* out, size_t size);
@@ -87,6 +92,12 @@ bool LeaveButtonsHeld();
 // For the core's loop watch (Engine::StallReport), from its network thread while the game's thread
 // has not run a session frame for a second or more: the guest clock and which guest context runs.
 void StallReport(char* out, size_t size);
+// Engine::ProfileDelayFrames: the frames added to the delay an automatic profile picks. One while the early present
+// (gx_copy.cpp) and loop-top pacing (det_clock.h) are on: together they show a frame's picture a frame sooner than
+// Dolphin does, so a frame more of delay feels as Dolphin's delay does, with fewer rollbacks.
+int ProfileDelayFrames();
+// Engine::SetFrameEndPresent (the core, when a game starts and ends): DetClock::SetFrameEndPresent.
+void SetFrameEndPresent(bool on);
 
 // ---- The core, for the runtime (core side) -----------------------------------------------------
 // What the loop does after the core's loop-top hook.
@@ -102,6 +113,7 @@ Action CoreLoopTop(uint32_t* call_target);   // 0x800171B4; Call: run call_targe
 bool CoreFrameEnd();                         // 0x80017504; true: done, on at 0x80017508
 void CoreLoopEnd();                          // 0x80017508
 bool CoreDrivesLoop();                       // the pacing pcs 0x800172D0 and 0x8001730C
+bool CorePlayback();                         // a replay or a spectated game is armed or plays
 void CoreStageCreate();                      // __ct__7stMelee 0x809435F0
 void CoreStageFile();                        // the stage file's load (0x80949BC0 / 0x80949C20)
 void CorePadRead();                          // after the pad thread's read of the controllers
@@ -114,10 +126,20 @@ void CoreHostPadsRead(Pad* pads);
 int CoreSuggestChannel();
 int64_t CoreSuggestPeriodNs();
 void CoreSuggestSample(int chan, const Pad& pad, int64_t start_ns, int64_t end_ns);
+// The input sampler thread's (brawl_online_core.cpp): the port to look at now, or -1 (no match runs with a GameCube
+// port of this player's; needs no other player to take suggestions), and its look. The core keeps these as the
+// controller's past as well: a read of the game's that comes behind schedule takes the state of its due instant
+// from them (Gprb::Suggest::ThreadSample). False from CoreSuggestThread: a core without it (the game thread's looks
+// go on as before).
+bool CoreSuggestThread();
+int CoreSuggestThreadChannel();
+void CoreSuggestThreadSample(int chan, const Pad& pad, int64_t start_ns, int64_t end_ns);
 void CorePadThreadUpdated();                 // the pad thread's loop, after P+'s code (0x8002BA84)
 // A presented frame (its copy from `copy_ns` to `done_ns`, steady clock): the input trace's P line for the picture the
-// core tagged at the pass's loop top (PPR_GPRB_INPUT_TRACE; Dolphin's PresentStats writes it there).
-void CoreTracePresent(int64_t copy_ns, int64_t done_ns);
+// core tagged at the pass's loop top (PPR_GPRB_INPUT_TRACE; Dolphin's PresentStats writes it there). own_picture: the
+// picture is the pass's own frame (the runtime's early present at the frame end), not the one the core tagged (the
+// frame before, which the pass's display copy copies).
+void CoreTracePresent(int64_t copy_ns, int64_t done_ns, bool own_picture);
 
 // Brawl Online's test harness (BRAWL_ONLINE_HARNESS_PORT, brawl_online_harness.cpp): every poll of the
 // local controllers, its pads (pad_set, pad_script) replace them.

@@ -492,6 +492,38 @@ if(MKW_TARGET_ARM64)
     set(MKW_CONTEXT_ASM "${CMAKE_CURRENT_LIST_DIR}/src/platform/aarch64/co_switch.S")
     list(APPEND SOURCES "${MKW_CONTEXT_ASM}")
 endif()
+# Disc images (src/disc): the game's data read straight from an .iso/.wbfs/.ciso/.gcz/.wia/.rvz. Its own
+# library so the tests link it without the runtime. RVZ's zstd comes from the decoder-only amalgamation of
+# zstd 1.5.8 vendored in third_party/zstd (BSD; generated with upstream's build/single_file_libs), so
+# disconnected builds have it too; Horizon links the system libzstd its Vulkan driver already needs.
+file(GLOB MKW_DISC_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/disc/*.cpp")
+list(REMOVE_ITEM SOURCES ${MKW_DISC_SOURCES})
+add_library(mkw_disc STATIC ${MKW_DISC_SOURCES})
+add_library(mkw::disc ALIAS mkw_disc)
+target_include_directories(mkw_disc PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
+target_compile_features(mkw_disc PUBLIC cxx_std_17)
+target_link_libraries(mkw_disc PRIVATE mkw::cryptopp)
+target_compile_definitions(mkw_disc PRIVATE DISC_HAVE_ZSTD)
+set_target_properties(mkw_disc PROPERTIES UNITY_BUILD OFF)
+if(TARGET libzstd_static)
+    target_link_libraries(mkw_disc PRIVATE libzstd_static)
+elseif(MKW_PLATFORM_SWITCH)
+    target_link_libraries(mkw_disc PRIVATE zstd)
+else()
+    add_library(mkw_zstd_decompress STATIC third_party/zstd/zstddeclib.c)
+    target_include_directories(mkw_zstd_decompress PUBLIC third_party/zstd)
+    set_target_properties(mkw_zstd_decompress PROPERTIES UNITY_BUILD OFF)
+    if(NOT MSVC)
+        target_compile_options(mkw_zstd_decompress PRIVATE -w)
+    endif()
+    target_link_libraries(mkw_disc PRIVATE mkw_zstd_decompress)
+endif()
+# GCZ is zlib; aurora brings zlib in.
+if(TARGET ZLIB::ZLIB)
+    target_link_libraries(mkw_disc PRIVATE ZLIB::ZLIB)
+    target_compile_definitions(mkw_disc PRIVATE DISC_HAVE_ZLIB)
+endif()
+
 set(MKW_PLATFORM_SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/platform/host_platform.cpp")
 # The region-module loader is its own executable (cmake/PublicProducts.cmake, MKW_ENGINE_MODULE), not runtime code.
 list(REMOVE_ITEM SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/product/engine_loader.cpp")
@@ -557,6 +589,13 @@ target_include_directories(mkw_cr_field_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}
 target_compile_features(mkw_cr_field_tests PRIVATE cxx_std_20)
 add_test(NAME mkw_cr_field_tests COMMAND mkw_cr_field_tests)
 
+# DetClock's frame pacing (src/det_clock.cpp): where a match's frames wait for real time. Sleeps for ~0.2 s.
+add_executable(mkw_det_clock_tests EXCLUDE_FROM_ALL "${CMAKE_CURRENT_LIST_DIR}/tests/det_clock_tests.cpp")
+target_include_directories(mkw_det_clock_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+target_compile_features(mkw_det_clock_tests PRIVATE cxx_std_20)
+add_test(NAME mkw_det_clock_tests COMMAND mkw_det_clock_tests)
+set_tests_properties(mkw_det_clock_tests PROPERTIES TIMEOUT 30)
+
 option(MKW_BUILD_SNAPSHOT_TESTS "Build snapshot reference-image tests" OFF)
 if(MKW_BUILD_SNAPSHOT_TESTS)
     add_executable(mkw_snapshot_store_tests tests/snapshot_store_tests.cpp)
@@ -576,7 +615,7 @@ if(MKW_BUILD_INTERPRETER_TESTS)
         target_sources(${target} PRIVATE
             tests/interpreter_test_support.cpp
             src/abi_bridge.cpp src/fpu_helpers.cpp src/memory.cpp src/lean_base.cpp src/lean_window.cpp
-            src/ppc_helpers.cpp src/ppc_quantized.cpp src/ppc_interpreter.cpp src/det_clock.cpp)
+            src/ppc_helpers.cpp src/ppc_quantized.cpp src/ppc_interpreter.cpp src/ppc_interpreter_diag.cpp src/det_clock.cpp)
         if(MKW_FLAT_MEMORY)
             target_sources(${target} PRIVATE src/guest_flat_memory.cpp)
         endif()
@@ -631,6 +670,19 @@ if(MKW_BUILD_INTERPRETER_TESTS)
         add_test(NAME mkw_jit_differential_interp_tests COMMAND mkw_jit_differential_tests)
         set_tests_properties(mkw_jit_differential_interp_tests PROPERTIES ENVIRONMENT "BRAWL_JIT=0")
         add_test(NAME mkw_jit_differential_jit_tests COMMAND mkw_jit_differential_tests)
+        # guarded code (and everything else) with the stores' policy test in line, not the store view's faults
+        add_test(NAME mkw_jit_differential_policy_tests COMMAND mkw_jit_differential_tests)
+        set_tests_properties(mkw_jit_differential_policy_tests PROPERTIES ENVIRONMENT "BRAWL_LEAN_STORE_VIEW=0")
+        # every line tested (BRAWL_JIT_GUARD=0: no guarded code; the guarded stages expect none)
+        add_test(NAME mkw_jit_differential_noguard_tests COMMAND mkw_jit_differential_tests)
+        set_tests_properties(mkw_jit_differential_noguard_tests PROPERTIES ENVIRONMENT "BRAWL_JIT_GUARD=0")
+        # the window alone: loads mask their address, stores test the policy in line
+        add_test(NAME mkw_jit_differential_noalias_tests COMMAND mkw_jit_differential_tests)
+        set_tests_properties(mkw_jit_differential_noalias_tests PROPERTIES ENVIRONMENT "BRAWL_LEAN_ALIAS=0")
+        if(WIN32)  # Windows without the function tables: no direct calls, host calls between blocks or inline ways
+            add_test(NAME mkw_jit_differential_nodirect_tests COMMAND mkw_jit_differential_tests)
+            set_tests_properties(mkw_jit_differential_nodirect_tests PROPERTIES ENVIRONMENT "BRAWL_JIT_DIRECT_CALLS=0")
+        endif()
     endif()
 
     # The floating point group of the run-time compiler against the classic interpreter, over edge values, forms, aliases and
@@ -653,11 +705,32 @@ if(MKW_BUILD_INTERPRETER_TESTS)
         add_executable(mkw_jit_mem_tests tests/jit_mem_tests.cpp)
         mkw_configure_interpreter_test(mkw_jit_mem_tests)
         add_test(NAME mkw_jit_mem_tests COMMAND mkw_jit_mem_tests)
+        # the stores without the store view (as on hosts without it): the policy tested in line, groups' range tests
+        add_test(NAME mkw_jit_mem_policy_tests COMMAND mkw_jit_mem_tests)
+        set_tests_properties(mkw_jit_mem_policy_tests PROPERTIES ENVIRONMENT "BRAWL_LEAN_STORE_VIEW=0")
     endif()
     if(MKW_JIT AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/tests/jit_branch_tests.cpp")
         add_executable(mkw_jit_branch_tests tests/jit_branch_tests.cpp)
         mkw_configure_interpreter_test(mkw_jit_branch_tests)
         add_test(NAME mkw_jit_branch_tests COMMAND mkw_jit_branch_tests)
+        # the same programs entered through jit_enter_direct (as the game enters patched code), so calls between patched
+        # functions take subcall frames; again with code space far from the executable and the other bookkeeping switches
+        add_test(NAME mkw_jit_branch_direct_tests COMMAND mkw_jit_branch_tests)
+        set_tests_properties(mkw_jit_branch_direct_tests PROPERTIES ENVIRONMENT "JIT_BRANCH_DIRECT=1")
+        add_test(NAME mkw_jit_branch_direct_far_tests COMMAND mkw_jit_branch_tests)
+        set_tests_properties(mkw_jit_branch_direct_far_tests PROPERTIES
+            ENVIRONMENT "JIT_BRANCH_DIRECT=1;BRAWL_JIT_FAR_JUMPS=1;BRAWL_JIT_FAR_MEMORY=1;BRAWL_JIT_EXEC_MEM=1;BRAWL_JIT_BLOCK_PC=1")
+        # without guarded code (BRAWL_JIT_GUARD=0): the guarded host-call stages expect none, plain and entered directly
+        add_test(NAME mkw_jit_branch_noguard_tests COMMAND mkw_jit_branch_tests)
+        set_tests_properties(mkw_jit_branch_noguard_tests PROPERTIES ENVIRONMENT "BRAWL_JIT_GUARD=0")
+        add_test(NAME mkw_jit_branch_direct_noguard_tests COMMAND mkw_jit_branch_tests)
+        set_tests_properties(mkw_jit_branch_direct_noguard_tests PROPERTIES ENVIRONMENT "JIT_BRANCH_DIRECT=1;BRAWL_JIT_GUARD=0")
+        if(WIN32)  # Windows without the function tables (BRAWL_JIT_DIRECT_CALLS=0)
+            add_test(NAME mkw_jit_branch_nodirect_tests COMMAND mkw_jit_branch_tests)
+            set_tests_properties(mkw_jit_branch_nodirect_tests PROPERTIES ENVIRONMENT "BRAWL_JIT_DIRECT_CALLS=0")
+            add_test(NAME mkw_jit_branch_direct_nodirect_tests COMMAND mkw_jit_branch_tests)
+            set_tests_properties(mkw_jit_branch_direct_nodirect_tests PROPERTIES ENVIRONMENT "JIT_BRANCH_DIRECT=1;BRAWL_JIT_DIRECT_CALLS=0")
+        endif()
     endif()
     if(MKW_JIT AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/tests/jit_quality_tests.cpp")
         add_executable(mkw_jit_quality_tests tests/jit_quality_tests.cpp)
@@ -736,12 +809,33 @@ if(MKW_JIT)
     target_link_libraries(mkw_jit_exec_memory_tests PRIVATE Threads::Threads)
     set_target_properties(mkw_jit_exec_memory_tests PROPERTIES UNITY_BUILD OFF)
     add_test(NAME mkw_jit_exec_memory_tests COMMAND mkw_jit_exec_memory_tests)
+    # the code chunks advised for huge pages (off by default)
+    add_test(NAME mkw_jit_exec_memory_huge_tests COMMAND mkw_jit_exec_memory_tests)
+    set_tests_properties(mkw_jit_exec_memory_huge_tests PROPERTIES ENVIRONMENT "BRAWL_JIT_HUGEPAGES=1")
 endif()
 
 add_executable(mkw_platform_paths_tests "${CMAKE_CURRENT_LIST_DIR}/tests/platform_paths_tests.cpp")
 target_link_libraries(mkw_platform_paths_tests PRIVATE mkw_platform)
 target_compile_features(mkw_platform_paths_tests PRIVATE cxx_std_17)
 add_test(NAME mkw_platform_paths_tests COMMAND mkw_platform_paths_tests)
+
+add_executable(mkw_disc_image_tests "${CMAKE_CURRENT_LIST_DIR}/tests/disc_image_tests.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/dvd_root.cpp")
+target_link_libraries(mkw_disc_image_tests PRIVATE mkw::disc mkw::cryptopp)
+target_compile_features(mkw_disc_image_tests PRIVATE cxx_std_20)
+if(TARGET ZLIB::ZLIB)
+    target_link_libraries(mkw_disc_image_tests PRIVATE ZLIB::ZLIB)
+    target_compile_definitions(mkw_disc_image_tests PRIVATE DISC_HAVE_ZLIB)
+endif()
+add_test(NAME mkw_disc_image_tests COMMAND mkw_disc_image_tests)
+# Checks a real image against its extraction (needs a game, so not a test): mkw_disc_image_compare <DATA> <image>...
+add_executable(mkw_disc_image_compare EXCLUDE_FROM_ALL "${CMAKE_CURRENT_LIST_DIR}/tests/disc_image_compare.cpp")
+target_link_libraries(mkw_disc_image_compare PRIVATE mkw::disc)
+if(MINGW)
+    # Its entry point is wmain (Unicode paths), which MinGW links only with -municode.
+    target_link_options(mkw_disc_image_compare PRIVATE -municode)
+endif()
+target_compile_features(mkw_disc_image_compare PRIVATE cxx_std_20)
 
 add_executable(mkw_runtime_config_tests "${CMAKE_CURRENT_LIST_DIR}/tests/runtime_config_tests.cpp")
 target_include_directories(mkw_runtime_config_tests PRIVATE
@@ -754,6 +848,11 @@ add_executable(mkw_nand_save_tests "${CMAKE_CURRENT_LIST_DIR}/tests/nand_save_te
 target_include_directories(mkw_nand_save_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
 target_compile_features(mkw_nand_save_tests PRIVATE cxx_std_17)
 add_test(NAME mkw_nand_save_tests COMMAND mkw_nand_save_tests)
+
+add_executable(mkw_save_key_tests "${CMAKE_CURRENT_LIST_DIR}/tests/save_key_tests.cpp")
+target_include_directories(mkw_save_key_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+target_compile_features(mkw_save_key_tests PRIVATE cxx_std_17)
+add_test(NAME mkw_save_key_tests COMMAND mkw_save_key_tests)
 
 add_executable(mkw_nand_settings_tests "${CMAKE_CURRENT_LIST_DIR}/tests/nand_settings_tests.cpp")
 find_package(Threads REQUIRED)
@@ -775,6 +874,16 @@ add_executable(mkw_input_expr_tests
 target_include_directories(mkw_input_expr_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
 target_compile_features(mkw_input_expr_tests PRIVATE cxx_std_17)
 add_test(NAME mkw_input_expr_tests COMMAND mkw_input_expr_tests)
+
+# The B0XX keyboard layout's evaluator (aurora's pad/b0xx.cpp) is plain C++ without SDL: compiled here alone against
+# HayBox's Project M values.
+add_executable(mkw_b0xx_keyboard_tests
+    "${CMAKE_CURRENT_LIST_DIR}/tests/b0xx_keyboard_tests.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/lib/dolphin/pad/b0xx.cpp")
+target_include_directories(mkw_b0xx_keyboard_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/include")
+target_compile_definitions(mkw_b0xx_keyboard_tests PRIVATE TARGET_PC)
+target_compile_features(mkw_b0xx_keyboard_tests PRIVATE cxx_std_17)
+add_test(NAME mkw_b0xx_keyboard_tests COMMAND mkw_b0xx_keyboard_tests)
 
 # Test the same context backend linked into the runtime on each target.
 add_executable(mkw_host_context_tests
@@ -862,6 +971,16 @@ if(UNIX)
     endforeach()
     target_compile_definitions(mkw_lean_window_file_tests PRIVATE MKW_LEAN_WINDOW_NO_MEMFD=1)
 
+endif()
+if(WIN32)
+    # The same on Windows (placeholders and section views, the aliased view's layout included).
+    add_executable(mkw_lean_window_tests "${CMAKE_CURRENT_LIST_DIR}/tests/lean_window_tests.cpp")
+    target_include_directories(mkw_lean_window_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+    target_compile_features(mkw_lean_window_tests PRIVATE cxx_std_20)
+    add_test(NAME mkw_lean_window_tests COMMAND mkw_lean_window_tests)
+    set_tests_properties(mkw_lean_window_tests PROPERTIES TIMEOUT 30)
+endif()
+if(UNIX)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT MKW_PLATFORM_ANDROID)
         # The executable's text on 2 MiB pages (src/platform/huge_text.cpp); the test carries a text filler to remap.
         add_executable(mkw_huge_text_tests "${CMAKE_CURRENT_LIST_DIR}/tests/huge_text_tests.cpp")
@@ -931,7 +1050,7 @@ else()
         target_compile_definitions(mkw_macos_native_compile PRIVATE SDL_MAIN_HANDLED TARGET_PC)
         target_link_libraries(mkw_macos_native_compile PRIVATE
             aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx
-            mkw::pugixml mkw::toml11 mkw::cryptopp mkw::mbedtls)
+            mkw::pugixml mkw::toml11 mkw::cryptopp mkw::mbedtls mkw::disc)
         if(MKW_PLATFORM_MACOS_X86_64)
             target_link_libraries(mkw_macos_native_compile PRIVATE mkw::libco)
             # Exercise the same ISA and FMA implementation as the product.
