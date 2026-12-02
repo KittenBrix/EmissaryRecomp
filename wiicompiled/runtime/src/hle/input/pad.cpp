@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
@@ -26,9 +27,11 @@
 
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_init.h>
 #include <SDL3/SDL_keyboard.h>
 #include <aurora/aurora.h>
 #include <dolphin/pad.h>
+#include <dolphin/pad_b0xx.h>
 
 extern "C" int g_gxFrameCount;  // gx_utils.cpp: display copies made
 
@@ -138,6 +141,20 @@ void ApplyKeyboardConfig() {
     } catch (const std::exception&) {
         return;  // the game's own config reader reports a broken Config.toml
     }
+    // The layout ("stock" or "b0xx") and the B0XX keys ([gc_keyboard_b0xx], an absent key keeps its default, ""
+    // unbinds it) whether or not `enabled` is set: the in-game menu's switch can turn the keyboard on.
+    if (const auto layout = RuntimeConfigFile::FindConfigValue<std::string>(table, "gc_keyboard", "layout")) {
+        std::string lower = *layout;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        PADSetKeyboardLayout(lower == "b0xx" ? PAD_KEYBOARD_LAYOUT_B0XX : PAD_KEYBOARD_LAYOUT_STOCK);
+    }
+    for (int input = 0; input < PAD_B0XX_INPUT_COUNT; ++input) {
+        const auto b0xxInput = static_cast<PADB0xxInput>(input);
+        if (const auto name = RuntimeConfigFile::FindConfigValue<std::string>(table, "gc_keyboard_b0xx",
+                                                                              PADB0xxInputConfigKey(b0xxInput)))
+            PADSetB0xxKeyBinding(b0xxInput, name->empty() ? PAD_KEY_INVALID : KeyFromName(*name));
+    }
     const auto enabled = RuntimeConfigFile::FindConfigValue<bool>(table, "gc_keyboard", "enabled");
     if (!enabled) return;  // no launcher setting: the in-game menu's own choice stands
     u32 loaded = 0;
@@ -216,7 +233,8 @@ void ApplyPadScript(PADStatus& port1);
 // Brawl Online's looks at the local controllers outside the game's reads (input suggestions between them, the core's
 // read after a rollback): the ports as ReadLocalPads would make them now, changing nothing (aurora's PADPeek, no Wii
 // Remote scan, no script step), after SDL has read its controllers (the event pump does that once a frame). False
-// while a test script drives the pads (its steps count the game's reads). The game's thread.
+// while a test script drives the pads (its steps count the game's reads). The game's thread, or the input sampler
+// thread (brawl_online_core.cpp, under PADLockInput).
 // SDL's keyboard, mouse and controller state as of now: SDL updates it only when events are pumped (once a frame,
 // after the present, in aurora's frame loop), so a read just before the next frame would see the keys as they were
 // at the last present, about 12 ms earlier. The events stay queued for aurora's next poll. The game's thread.
@@ -228,6 +246,19 @@ void PAD_HLE_PumpHostEvents()
 bool PAD_HLE_PeekLocalPads(FrameInput::GcPad* pads)
 {
     if (WiiRemoteInput::ScriptActive() || std::getenv("BRAWL_PAD_SCRIPT") != nullptr) return false;
+    // SDL_UpdateJoysticks refreshes the controllers, but the keyboard and mouse change only when events are pumped.
+    // Without a pump, a look between frames (input suggestions, the core's read after a rollback) would see the
+    // keys as of the last present. Only when a port plays the keyboard: controller players skip the pump.
+    // On the game's thread only, which is SDL's main thread: SDL pumps there alone (SDL_PumpEvents asserts it in a
+    // debug build and runs the main thread's callbacks, trays and cursor updates). A pump on the input sampler thread
+    // brings it no key either: the window's key messages go to the main thread's queue, so that thread saw a key
+    // 9.1 ms after it was pressed on average with or without its own pump (SDL 3.4.4, 60 presses, PR #31's review).
+    bool keyboardPort = false;
+    for (uint32_t port = 0; port < PAD_CHANMAX && !keyboardPort; ++port) {
+        u32 count = 0;
+        keyboardPort = PADGetKeyButtonBindings(port, &count) != nullptr;
+    }
+    if (keyboardPort && SDL_IsMainThread()) PAD_HLE_PumpHostEvents();
     SDL_UpdateJoysticks();
     PADStatus statuses[PAD_CHANMAX]{};
     PADPeek(statuses);

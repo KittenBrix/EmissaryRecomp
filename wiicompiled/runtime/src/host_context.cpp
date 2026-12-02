@@ -30,6 +30,8 @@ extern "C" void* mkw_co_init(void* stackTop, void (*entry)(void*), void* argumen
 
 #include <cstdlib>
 #include <limits>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <unordered_map>
 #if defined(__ANDROID__)
 #include <pthread.h>
@@ -325,10 +327,9 @@ struct Context {
     Entry entry = nullptr;
     void* argument = nullptr;
     bool ownsNative = false;
-#if defined(__ANDROID__)
-    void* stack = nullptr;  // from g_arena
-    std::size_t stackSize = 0;
-#endif
+    // An owned context's stack (and libco's handle, at its start); on Android, the arena's (given back in Destroy).
+    void* stack = nullptr;
+    std::size_t stackBytes = 0;
 #if MKW_TSAN_FIBERS
     void* tsanFiber = nullptr;
 #endif
@@ -450,17 +451,35 @@ Handle Create(std::size_t stackSize, Entry entry, void* argument)
     context->entry = entry;
     context->argument = argument;
 #if defined(__ANDROID__)
-    stackSize = (stackSize + 0xFFFF) & ~std::size_t{0xFFFF};
-    void* stack = AllocateArenaStack(stackSize);
-    context->native = stack ? co_derive(stack, static_cast<unsigned int>(stackSize), ContextEntry) : nullptr;
+    // From the arena (lean memory), in 64 KiB steps: given back to it in Destroy, never unmapped.
+    const std::size_t stackBytes = (stackSize + 0xFFFF) & ~std::size_t{0xFFFF};
+    void* stack = AllocateArenaStack(stackBytes);
+    context->native = stack ? co_derive(stack, static_cast<unsigned int>(stackBytes), ContextEntry) : nullptr;
     context->stack = stack;
-    context->stackSize = stackSize;
-    context->ownsNative = false;  // the arena's: given back in Destroy
+    context->stackBytes = stackBytes;
+    context->ownsNative = false;
+    if (!context->native) {
+        if (stack) {
+            g_arena.freed.emplace_back(stack, stackBytes);
+        }
+        delete context;
+        return nullptr;
+    }
 #else
-    context->native = co_create(static_cast<unsigned int>(stackSize), ContextEntry);
+    // The stack is pages from the OS, not a heap block: the part a fiber never reaches costs nothing, where a heap
+    // block of this size can lie on memory that freed allocations touched (8 MiB a guest thread).
+    const std::size_t pageSize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    context->stackBytes = (stackSize + pageSize - 1) / pageSize * pageSize;
+    context->stack = mmap(nullptr, context->stackBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (context->stack == MAP_FAILED) {
+        delete context;
+        return nullptr;
+    }
+    context->native = co_derive(context->stack, static_cast<unsigned int>(stackSize), ContextEntry);
     context->ownsNative = context->native != nullptr;
 #endif
     if (!context->native) {
+        munmap(context->stack, context->stackBytes);
         delete context;
         return nullptr;
     }
@@ -482,11 +501,11 @@ void Destroy(Handle context)
     g_contexts.erase(nativeContext->native);
 #if defined(__ANDROID__)
     if (nativeContext->stack) {
-        g_arena.freed.emplace_back(nativeContext->stack, nativeContext->stackSize);
+        g_arena.freed.emplace_back(nativeContext->stack, nativeContext->stackBytes);
     }
 #endif
     if (nativeContext->ownsNative) {
-        co_delete(nativeContext->native);
+        munmap(nativeContext->stack, nativeContext->stackBytes);
 #if MKW_TSAN_FIBERS
         __tsan_destroy_fiber(nativeContext->tsanFiber);
 #endif

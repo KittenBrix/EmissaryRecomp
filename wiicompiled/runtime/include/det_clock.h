@@ -39,6 +39,21 @@ void AdvanceTo(uint64_t ticks) noexcept;
 // TakeMaxBehind: the timeline stands still while guest code runs, so an event due in the middle of a frame (audio DMA,
 // an alarm) is always found "late" by the frame's own work, which is not a frame shown late.
 void PaceTo(uint64_t ticks, bool frameBoundary = false);
+// Loop-top pacing (a match: SetPresentPacing on; BRAWL_LOOPTOP_PACING=0 turns it off): Brawl's frame waits for a free
+// XFB at the start of its drawing (VIWaitForRetrace), after the frame's game logic, so the frame's pacing wait came
+// between the logic and its picture, and the controllers the frame read at the loop top were a wait old. Instead, the
+// waits in a match's frame take no real time (PaceTo returns at once) and the frame waits once, at the next loop top,
+// before the controllers are read: Brawl Online's RunLoop calls this there, outside a re-run. The timeline the game sees
+// is the same (only when real time is waited for moves), so nothing the game or the other players see changes.
+void PaceLoopTop();
+// Loop-top pacing is on for this run (BRAWL_LOOPTOP_PACING).
+bool LoopTopPacingOn() noexcept;
+// Brawl Online's Engine::SetFrameEndPresent: false while an older replay plays as it was recorded (no early present, no
+// loop-top pacing: the scheduler paces at the retrace and the frame presents at its display copy, as before); true
+// otherwise (the menus, offline play, live games, newer replays). Outside a match the loop top paces every live frame
+// too (PaceLoopTop from Brawl Online's RunLoop), so offline play reads, runs, draws and shows a frame in one go.
+void SetFrameEndPresent(bool on) noexcept;
+bool FrameEndPresent() noexcept;
 // Forgets the real-time anchor, so the next PaceTo starts a fresh one (after a long host wait).
 void ResetPacing() noexcept;
 // Replayed frames advance guest time without consuming another wall-clock frame.
@@ -59,8 +74,15 @@ void AdvanceSchedule(std::chrono::nanoseconds amount) noexcept;
 void BeginRollbackBurst() noexcept;
 // While waiting at the loop top for the game's loads: no pacing; paced from the present again after.
 void SetLoadWait(bool waiting) noexcept;
-// The real time the timeline's current instant is due at; false while it is not paced (no anchor yet, a re-run, a
-// load wait).
+// Boot fast-forward (brawl_online_core_side.cpp): unpaced, and the audio output dropped, until turned off or until the
+// timeline reaches `untilTicks`. The game sees no difference: the same frames run, only sooner.
+void SetBootFastForward(bool on, uint64_t untilTicks) noexcept;
+bool BootFastForward() noexcept;  // on and not past its cap
+// The real time the current instant of the frame that runs is due at: now, less how late the frame's boundary came
+// (a frame that started late stays that late while its code runs; one woken early for a rollback is ahead by the
+// lead). What Brawl Online's controller reads stand for (Gprb::ReadHostPad: a read behind schedule takes the
+// controller as it was at its due instant, the read after a rollback waits for it). False while the timeline is not
+// paced (no anchor yet, a re-run, a load wait).
 bool ScheduledRealTime(std::chrono::steady_clock::time_point* out) noexcept;
 // How far behind its schedule the pacing was at worst since the last call.
 std::chrono::nanoseconds TakeMaxBehind() noexcept;
@@ -81,6 +103,14 @@ bool LiveFrame() noexcept;
 // nullptr: none. Guest thread.
 using WaitHook = bool (*)();
 void SetWaitHook(WaitHook hook) noexcept;
+// Sleeps until `until` as the waits' slices do: to about a tenth of a millisecond where the system has
+// high-resolution timers, without a spin. Any thread (Brawl Online's input sampler).
+void NapUntil(std::chrono::steady_clock::time_point until) noexcept;
+// Sleeps until `until` as the pacing's own waits end: to within microseconds on Windows and macOS (a timer, then a
+// short spin). Brawl Online's read of the controller after a rollback waits for its due time with it: with the
+// standard library's sleep (whole milliseconds on Windows) that read came up to a millisecond or two late, at a
+// different point of the field than the frames without a rollback read theirs.
+void SleepUntilPrecise(std::chrono::steady_clock::time_point until) noexcept;
 // Pacing counters since the start, for the session's logs: re-anchors after falling too far behind, schedule advances.
 struct PacingStats {
     uint64_t reanchors = 0;

@@ -36,7 +36,7 @@ sealed class MainWindow : Window
     readonly Panel content = new() { Margin = new Thickness(16, 12, 20, 16) };
     readonly List<(PaperButton button, Control page)> pages = new();
     readonly StackPanel navButtons = new() { Margin = new Thickness(16, 18, 0, 0), VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
-    TextBlock playStatus = null!, dumpHelp = null!, gameNote = null!, sdStatus = null!;
+    TextBlock playStatus = null!, dumpHelp = null!, gameNote = null!, sdStatus = null!, imageNote = null!;
     StackPanel modList = null!;
     PaperButton chooseDisc = null!, playButton = null!;
     Func<bool>? cancelPadCapture;  // the Controls page's gamepad capture: Escape ends it
@@ -175,8 +175,8 @@ sealed class MainWindow : Window
         return (start.FullName, Path.Combine(start.FullName, "engine"), Path.Combine(start.FullName, "engine", "brawl-engine"));
     }
 
-    // This disc's save folder (per extracted disc, as the game keeps them).
-    string SaveDataDir() => WiiSave.DataDir(userData, DiscStatus().path, WiiDisc.Game);
+    // This disc's save folder, as the game keeps them (it is asked: save_key.h).
+    string SaveDataDir() => DiscSetup.SaveDataDir(gameExe, userData, DiscStatus().path);
 
     // The packaged defaults: borderless 1080p, the game's own 16:9, 120 fps frame interpolation (shown on screens faster
     // than 60 Hz). Keys the user already has are left alone.
@@ -619,7 +619,7 @@ sealed class MainWindow : Window
     public bool TryStartGame()
     {
         if (!DiscStatus().ok || !File.Exists(gameExe)) return false;
-        if (config.Get("paths", "dvd_root") == null) { config.SetString("paths", "dvd_root", "../../Disc/DATA"); config.Save(); }
+        if (config.Get("paths", "dvd_root") == null) { config.SetString("paths", "dvd_root", DiscSetup.ExtractedRoot); config.Save(); }
         try
         {
             File.SetUnixFileMode(gameExe, File.GetUnixFileMode(gameExe) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
@@ -642,7 +642,7 @@ sealed class MainWindow : Window
         }
         // A disc put in Disc/DATA by hand (a Dolphin-extracted folder) has no [paths] dvd_root yet, and the game has no
         // folder picker on Linux to ask for it: point the game at the folder the launcher found.
-        if (config.Get("paths", "dvd_root") == null) { config.SetString("paths", "dvd_root", "../../Disc/DATA"); config.Save(); }
+        if (config.Get("paths", "dvd_root") == null) { config.SetString("paths", "dvd_root", DiscSetup.ExtractedRoot); config.Save(); }
         if (!File.Exists(gameExe))
         {
             await Message("Brawl Recompiled", "The game files (the engine folder) are missing. Unpack the whole download again, keeping the engine folder next to this launcher.");
@@ -873,7 +873,8 @@ sealed class MainWindow : Window
             FillPadTable();
         }, Card)));
 
-        // Keyboard: player 1's GameCube controller (Config.toml [gc_keyboard], applied by the runtime's pad start).
+        // Keyboard: player 1's GameCube controller (Config.toml [gc_keyboard], applied by the runtime's pad start). Two
+        // layouts ([gc_keyboard] layout): stock, a key per button and stick direction, and B0XX ([gc_keyboard_b0xx]).
         var useKeyboard = new CheckBox
         {
             Content = "Use the keyboard and mouse as player 1's controller", FontWeight = FontWeight.Bold, Margin = new Thickness(0, 4, 0, 4),
@@ -882,48 +883,83 @@ sealed class MainWindow : Window
         keyboard.Children.Add(useKeyboard);
         keyboard.Children.Add(Note("Click a control, then press the key for it, or click the control again with the mouse button you want " +
                                    "(Escape cancels, Delete clears). It replaces the gamepad on port 1; the game's F10 menu has the same settings."));
-        var keyTable = new Grid
+        Grid KeyTable(string section, (string key, string label, string defaults)[] controls, int rows, List<PaperButton> keyButtons)
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto"), RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", 10))),
-            Margin = new Thickness(0, 4, 0, 4), HorizontalAlignment = HorizontalAlignment.Left,
-        };
-        var keyButtons = new List<PaperButton>();
-        for (int i = 0; i < KeyboardControls.Length; i++)
-        {
-            var (key, label, defaults) = KeyboardControls[i];
-            Place(keyTable, new TextBlock { Text = label, FontWeight = FontWeight.Bold, Margin = new Thickness(0, 12, 12, 0) }, (i / 10) * 2, i % 10);
-            var b = Btn(config.Get("gc_keyboard", key) is { } bound ? KeyText(bound) : defaults, null, Card);
-            b.Width = 200;
-            b.Height = 38;
-            b.Margin = new Thickness(0, 3, 24, 3);
-            b.Tag = key;
-            b.Click += () => { if (capturingKey == null) BeginKeyCapture(b); };
-            // A mouse button pressed on the control being set binds that mouse button (the click that started it does not).
-            b.AddHandler(PointerPressedEvent, (_, e) =>
+            var keyTable = new Grid
             {
-                if (capturingKey != b || keyCaptureStarted.ElapsedMilliseconds < 300) return;
-                var props = e.GetCurrentPoint(b).Properties;
-                EndKeyCapture(props.IsLeftButtonPressed ? "Mouse Left" : props.IsRightButtonPressed ? "Mouse Right" : props.IsMiddleButtonPressed ? "Mouse Middle" : null);
-                e.Handled = true;
-            }, RoutingStrategies.Tunnel);
-            keyButtons.Add(b);
-            Place(keyTable, b, (i / 10) * 2 + 1, i % 10);
+                ColumnDefinitions = new ColumnDefinitions("Auto,Auto,Auto,Auto"), RowDefinitions = new RowDefinitions(string.Join(",", Enumerable.Repeat("Auto", rows))),
+                Margin = new Thickness(0, 4, 0, 4), HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            for (int i = 0; i < controls.Length; i++)
+            {
+                var (key, label, defaults) = controls[i];
+                Place(keyTable, new TextBlock { Text = label, FontWeight = FontWeight.Bold, Margin = new Thickness(0, 12, 12, 0) }, (i / rows) * 2, i % rows);
+                var b = Btn(KeyText(config.Get(section, key) ?? defaults), null, Card);
+                b.Width = 200;
+                b.Height = 38;
+                b.Margin = new Thickness(0, 3, 24, 3);
+                b.Tag = (section, key);
+                b.Click += () => { if (capturingKey == null) BeginKeyCapture(b); };
+                // A mouse button pressed on the control being set binds that mouse button (the click that started it does not).
+                b.AddHandler(PointerPressedEvent, (_, e) =>
+                {
+                    if (capturingKey != b || keyCaptureStarted.ElapsedMilliseconds < 300) return;
+                    var props = e.GetCurrentPoint(b).Properties;
+                    EndKeyCapture(props.IsLeftButtonPressed ? "Mouse Left" : props.IsRightButtonPressed ? "Mouse Right" : props.IsMiddleButtonPressed ? "Mouse Middle" : null);
+                    e.Handled = true;
+                }, RoutingStrategies.Tunnel);
+                keyButtons.Add(b);
+                Place(keyTable, b, (i / rows) * 2 + 1, i % rows);
+            }
+            return keyTable;
         }
-        keyboard.Children.Add(keyTable);
+        var stockButtons = new List<PaperButton>();
+        var b0xxButtons = new List<PaperButton>();
+        var stockTable = KeyTable("gc_keyboard", KeyboardControls, 10, stockButtons);
+        var b0xxTable = KeyTable("gc_keyboard_b0xx", B0xxControls, 12, b0xxButtons);
+        bool IsB0xx() => config.Get("gc_keyboard", "layout") == "b0xx";
+        void SaveAllKeys()
+        {
+            // The whole layout goes to Config.toml once the keyboard is turned on, so the game applies exactly what is shown.
+            var (section, controls) = IsB0xx() ? ("gc_keyboard_b0xx", B0xxControls) : ("gc_keyboard", KeyboardControls);
+            foreach (var (key, _, defaults) in controls)
+                if (config.Get(section, key) == null) config.SetString(section, key, defaults);
+        }
+        void ResetKeys(string section, (string key, string label, string defaults)[] controls, List<PaperButton> keyButtons)
+        {
+            EndKeyCapture(null);
+            foreach (var (key, _, defaults) in controls) config.SetString(section, key, defaults);
+            config.Save();
+            for (int i = 0; i < controls.Length; i++) keyButtons[i].Text = KeyText(controls[i].defaults);
+        }
         useKeyboard.IsCheckedChanged += (_, _) =>
         {
             bool on = useKeyboard.IsChecked == true;
             config.Set("gc_keyboard", "enabled", on ? "true" : "false");
-            // The whole layout goes to Config.toml once the keyboard is turned on, so the game applies exactly what is shown.
-            if (on) foreach (var (key, _, defaults) in KeyboardControls) if (config.Get("gc_keyboard", key) == null) config.SetString("gc_keyboard", key, defaults);
+            if (on) SaveAllKeys();
             config.Save();
         };
-        keyboard.Children.Add(Row(Btn("Reset to the WASD + mouse layout", () =>
+        var b0xxNote = Note("B0XX: Mod X + Mod Y turns the C-buttons into the D-pad. Values follow HayBox's Project M mode.");
+        var stockReset = Row(Btn("Reset to the WASD + mouse layout", () => ResetKeys("gc_keyboard", KeyboardControls, stockButtons), Card));
+        var b0xxReset = Row(Btn("Reset to the B0XX layout", () => ResetKeys("gc_keyboard_b0xx", B0xxControls, b0xxButtons), Card));
+        void ShowLayout()
         {
-            foreach (var (key, _, defaults) in KeyboardControls) config.SetString("gc_keyboard", key, defaults);
-            config.Save();
-            foreach (var b in keyButtons) b.Text = KeyboardControls.First(c => c.key == (string)b.Tag!).defaults;
-        }, Card)));
+            bool b0xx = IsB0xx();
+            stockTable.IsVisible = stockReset.IsVisible = !b0xx;
+            b0xxNote.IsVisible = b0xxTable.IsVisible = b0xxReset.IsVisible = b0xx;
+        }
+        keyboard.Children.Add(Choice("Layout", "layout", new[] { ("Stock", "\"stock\""), ("B0XX", "\"b0xx\"") }, "gc_keyboard", also: _ =>
+        {
+            EndKeyCapture(null);
+            if (useKeyboard.IsChecked == true) SaveAllKeys();
+            ShowLayout();
+        }));
+        keyboard.Children.Add(b0xxNote);
+        keyboard.Children.Add(stockTable);
+        keyboard.Children.Add(b0xxTable);
+        keyboard.Children.Add(stockReset);
+        keyboard.Children.Add(b0xxReset);
+        ShowLayout();
 
         // The input list: connected pads first (in port order), then the keyboard.
         var shown = new List<(uint id, string name, int style)>();
@@ -975,6 +1011,17 @@ sealed class MainWindow : Window
         ("cstick_up", "C-stick up", "I"), ("cstick_down", "C-stick down", "K"), ("cstick_left", "C-stick left", "J"), ("cstick_right", "C-stick right", "L"),
     };
 
+    // The B0XX layout's inputs (the runtime reads [gc_keyboard_b0xx]; values follow HayBox's Project M mode), with
+    // b0xx-ahk's keys as defaults. Mod X + Mod Y turns the C-buttons into the D-pad. Same table as the Windows launcher.
+    static readonly (string key, string label, string defaults)[] B0xxControls =
+    {
+        ("up", "Up", "]"), ("down", "Down", "3"), ("left", "Left", "2"), ("right", "Right", "4"), ("mod_x", "Mod X", "V"), ("mod_y", "Mod Y", "B"),
+        ("a", "A", "M"), ("b", "B", "O"), ("l", "L", "Q"), ("r", "R", "9"), ("x", "X", "P"), ("y", "Y", "0"), ("z", "Z", "["),
+        ("c_up", "C-Up", "K"), ("c_down", "C-Down", "Space"), ("c_left", "C-Left", "N"), ("c_right", "C-Right", ","),
+        ("light_shield", "Light Shield", "-"), ("mid_shield", "Mid Shield", "="), ("start", "Start", "7"),
+        ("dpad_up", "D-Pad Up", "Up"), ("dpad_down", "D-Pad Down", "Down"), ("dpad_left", "D-Pad Left", "Left"), ("dpad_right", "D-Pad Right", "Right"),
+    };
+
     PaperButton? capturingKey;
     string? captureText;
     readonly Stopwatch keyCaptureStarted = new();
@@ -997,7 +1044,8 @@ sealed class MainWindow : Window
         if (capturingKey == null) return;
         if (name != null)
         {
-            config.SetString("gc_keyboard", (string)capturingKey.Tag!, name);
+            var (section, key) = ((string, string))capturingKey.Tag!;
+            config.SetString(section, key, name);
             config.Save();
             captureText = KeyText(name);
         }
@@ -1038,62 +1086,35 @@ sealed class MainWindow : Window
     };
 
     // ----- Game disc (part of the Play page) -----
-    // One button sets the disc up (or changes it later); extraction progress shows under it, and the dump
-    // instructions only while no disc is set up.
+    // One button sets the disc up (or changes it later): the game plays the image where it is, or (when only the
+    // launcher can read it) the launcher extracts it with progress under the button. The dump instructions show only
+    // while no disc is set up.
     void AddDiscSetup(StackPanel body)
     {
         var progress = new ProgressBar { Width = 640, Height = 22, Margin = new Thickness(0, 6, 0, 2), IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left };
         var progressText = Note("");
         progressText.IsVisible = false;
         void Say(string text) { progressText.Text = text; progressText.IsVisible = text.Length > 0; }  // no empty gap
-        var choose = chooseDisc = Btn("Choose disc image (.iso, .ciso, .wbfs)...", null);
+        var choose = chooseDisc = Btn("Choose disc image...", null);
         choose.HorizontalAlignment = HorizontalAlignment.Left;
         choose.Click += async () =>
         {
-            var file = await PickFile("Choose your Super Smash Bros. Brawl disc image", "Wii disc images (*.iso, *.ciso, *.wbfs)",
-                new[] { "*.iso", "*.ciso", "*.wbfs", "*.ISO", "*.CISO", "*.WBFS" }, null);
+            var file = await PickFile("Choose your Super Smash Bros. Brawl disc image", DiscSetup.ImageTypes,
+                DiscSetup.ImageExtensions.SelectMany(e => new[] { "*" + e, "*" + e.ToUpperInvariant() }).ToArray(), null);
             if (file == null) return;
-            WiiDisc disc;
-            try { disc = WiiDisc.Open(file); }
-            catch (Exception ex) { Say("Could not read that image: " + ex.Message); return; }
-            using (disc)
+            choose.IsEnabled = false;
+            Say("Checking the image...");
+            var decision = await Task.Run(() => DiscSetup.Decide(file, i => DiscSetup.RunProbe(gameExe, i)));
+            choose.IsEnabled = true;
+            Say(decision.Message);
+            bool ready = decision.Action switch
             {
-                if (disc.Problem() is { Length: > 0 } problem) { Say(problem); return; }
-                choose.IsEnabled = false;
-                bool extracted = false;
-                progress.IsVisible = true;
-                var staging = discDir + ".new";
-                try
-                {
-                    if (Directory.Exists(staging)) Directory.Delete(staging, true);
-                    var report = new Progress<(int done, int total, string name)>(p =>
-                    {
-                        progress.Maximum = p.total;
-                        progress.Value = Math.Min(p.done, p.total);
-                        Say($"Extracting {p.done}/{p.total}  {p.name}");
-                    });
-                    await Task.Run(() => disc.Extract(staging, (d, t, n) => ((IProgress<(int, int, string)>)report).Report((d, t, n))));
-                    if (disc.Holes > 0) throw new InvalidDataException("the image is incomplete (blocks missing); dump the disc again.");
-                    if (Directory.Exists(discDir)) Directory.Delete(discDir, true);
-                    Directory.Move(staging, discDir);
-                    config.SetString("paths", "dvd_root", "../../Disc/DATA");  // relative to engine/UserData, so the folder can move
-                    config.Save();
-                    Say("Done. The disc is extracted and ready.");
-                    extracted = true;
-                }
-                catch (Exception ex)
-                {
-                    Say("Extraction failed: " + ex.Message);
-                }
-                finally
-                {
-                    choose.IsEnabled = true;
-                    progress.IsVisible = false;
-                    RefreshStatus();
-                }
-                // First start: the disc is ready, so on to the game.
-                if (extracted && !selfTest && TryStartGame()) (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
-            }
+                DiscSetup.Action.UseImage => await UseImage(file, Say),
+                DiscSetup.Action.Extract => await ExtractImage(file, progress, Say, choose),
+                _ => false,
+            };
+            // First start: the disc is ready, so on to the game.
+            if (ready && !selfTest && TryStartGame()) (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
         };
         body.Children.Add(choose);
         // #20: a disc already extracted (by Dolphin, or an earlier install) is used where it is, no image needed.
@@ -1119,30 +1140,109 @@ sealed class MainWindow : Window
         body.Children.Add(useFolder);
         body.Children.Add(progress);
         body.Children.Add(progressText);
+        body.Children.Add(imageNote = Note("The game is playing the copy of your disc extracted into Disc/DATA (about 7 GB). It can play straight " +
+            "from your disc image instead: choose the image with Change disc..., and you will be asked whether to delete the extracted copy."));
         body.Children.Add(dumpHelp = Note(
             "This port runs your own copy of Super Smash Bros. Brawl (USA, RSBE01). It needs a disc image of the disc you own, " +
-            "which the launcher decrypts and extracts once into its Disc folder (about 7 GB; the disc is dual-layer, so give it a few minutes).\n\n" +
+            "which the game reads where it is: keep the image there (moving, renaming or deleting it means choosing it again).\n\n" +
             "Making a legal image of your disc (Wii or Wii U consoles can read the disc; PC drives can't):\n" +
             "1. On a Wii with the Homebrew Channel, run CleanRip (or USB Loader GX's install option).\n" +
             "2. Insert Super Smash Bros. Brawl and dump it to an SD card or USB drive. CleanRip writes a .iso " +
             "(it may be split into .part files: join them with  cat game.part* > game.iso ); USB Loader GX writes a .wbfs.\n" +
-            "3. Copy the file to this PC and choose it with the button above. .iso, .ciso and .wbfs all work.\n" +
+            "3. Copy the file to this PC and choose it with the button above. .iso, .ciso, .wbfs (keep any .wbf1, .wbf2 beside it), " +
+            "and Dolphin's .rvz, .wia and .gcz all work.\n" +
             "The USA release, revision 1, works (the European and Japanese discs do not). " +
-            "A Dolphin-extracted folder also works: put it in Disc/DATA next to the launcher."));
+            "A Dolphin-extracted folder also works: put it in Disc/DATA next to the launcher, or choose it with the button above."));
+    }
+
+    // dvd_root -> the picked image, played in place. When it replaces another copy of the game, the game is asked where
+    // the saves are before and after: a different place (another copy of the game) is said before switching.
+    async Task<bool> UseImage(string image, Action<string> say)
+    {
+        string? before = config.Get("paths", "dvd_root");
+        string? savesBefore = DiscStatus().ok ? await Task.Run(() => DiscSetup.RuntimeSaveDir(gameExe)) : null;
+        config.SetString("paths", "dvd_root", DiscSetup.RootValue(image, root, userData));
+        config.Save();
+        var (ok, text, _) = DiscStatus();
+        string? savesAfter = ok && savesBefore != null ? await Task.Run(() => DiscSetup.RuntimeSaveDir(gameExe)) : null;
+        if (!ok || (savesAfter != null && !DiscSetup.SamePath(savesBefore!, savesAfter) &&
+            !await Message("Change disc", $"With this image the game keeps its saves in\n{savesAfter}\ninstead of\n{savesBefore}\n\n" +
+                "It counts as a different copy of the game, so your current saves won't show up with it. Use this image anyway?", cancel: true)))
+        {
+            if (before == null) config.Remove("paths", "dvd_root"); else config.SetString("paths", "dvd_root", before);
+            config.Save();
+            if (!ok) say(text);
+            RefreshStatus();
+            return false;
+        }
+        await OfferToDeleteExtraction();
+        RefreshStatus();
+        return true;
+    }
+
+    // An existing install's Disc/DATA, once the game plays an image instead: deleted only if the player says so.
+    async Task OfferToDeleteExtraction()
+    {
+        if (!DiscSetup.CanDeleteExtraction(DiscStatus().path, discDir)) return;
+        string size = DiscSetup.Size(DiscSetup.FolderSize(discDir));
+        if (!await Message("Delete the extracted disc?", $"The game now plays your disc image, so the copy of the disc extracted into\n{discDir}\nisn't needed any more.\n\n" +
+                $"Delete it to free {size}? Your saves, settings and mods are not in it. Keep the disc image where it is: the game reads it every time.\n\n" +
+                "OK deletes it; Cancel keeps it.", cancel: true)) return;
+        try { DiscSetup.DeleteExtraction(discDir); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            await Message("Delete the extracted disc", "Not all of it could be deleted (" + e.Message + "). You can delete the folder yourself:\n" + discDir);
+        }
+    }
+
+    // The fallback for an image only the launcher reads: extracted into Disc/DATA, as earlier versions always did.
+    async Task<bool> ExtractImage(string image, ProgressBar progress, Action<string> say, PaperButton choose)
+    {
+        WiiDisc disc;
+        try { disc = WiiDisc.Open(image); }
+        catch (Exception ex) { say("Could not read that image: " + ex.Message); return false; }
+        using (disc)
+        {
+            if (disc.Problem() is { Length: > 0 } problem) { say(problem); return false; }
+            choose.IsEnabled = false;
+            progress.IsVisible = true;
+            var staging = discDir + ".new";
+            try
+            {
+                if (Directory.Exists(staging)) Directory.Delete(staging, true);
+                var report = new Progress<(int done, int total, string name)>(p =>
+                {
+                    progress.Maximum = p.total;
+                    progress.Value = Math.Min(p.done, p.total);
+                    say($"Extracting {p.done}/{p.total}  {p.name}");
+                });
+                await Task.Run(() => disc.Extract(staging, (d, t, n) => ((IProgress<(int, int, string)>)report).Report((d, t, n))));
+                if (disc.Holes > 0) throw new InvalidDataException("the image is incomplete (blocks missing); dump the disc again.");
+                if (Directory.Exists(discDir)) Directory.Delete(discDir, true);
+                Directory.Move(staging, discDir);
+                config.SetString("paths", "dvd_root", DiscSetup.ExtractedRoot);
+                config.Save();
+                say("Done. The disc is extracted and ready.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                say("Extraction failed: " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                choose.IsEnabled = true;
+                progress.IsVisible = false;
+                RefreshStatus();
+            }
+        }
     }
 
     (bool ok, string text, string path) DiscStatus()
     {
-        string? configured = config.Get("paths", "dvd_root");
-        string path = configured == null ? discDir : Path.GetFullPath(Path.Combine(userData, configured));
-        if (!File.Exists(Path.Combine(path, "sys", "boot.bin")))
-            return (false, "No game disc set up yet. Choose your Super Smash Bros. Brawl disc image below; the launcher extracts it into its Disc folder.", path);
-        var header = new byte[8];
-        using (var f = File.OpenRead(Path.Combine(path, "sys", "boot.bin"))) f.ReadExactly(header, 0, 8);
-        string id = System.Text.Encoding.ASCII.GetString(header, 0, 6);
-        if (id != WiiDisc.Game || header[7] != WiiDisc.GameRevision)
-            return (false, $"The disc folder holds {id} revision {header[7]}, not Super Smash Bros. Brawl USA revision {WiiDisc.GameRevision}: {path}", path);
-        return (true, "Super Smash Bros. Brawl (USA) is ready: " + path, path);
+        var status = DiscSetup.Check(userData, config.Get("paths", "dvd_root"), discDir);
+        return (status.Ok, status.Text, status.Path);
     }
 
     void RefreshStatus()
@@ -1150,10 +1250,11 @@ sealed class MainWindow : Window
         var (ok, text, _) = DiscStatus();
         playStatus.Text = ok ? "Disc: ready.  SD card: " + SdNames() + ".  Mods: " + ModNames() : text;
         playStatus.Foreground = new SolidColorBrush(ok ? Snow : Orange);
-        chooseDisc.Text = ok ? "Change disc..." : "Choose disc image (.iso, .ciso, .wbfs)...";
+        chooseDisc.Text = ok ? "Change disc..." : "Choose disc image...";
         chooseDisc.Back = ok ? Card : Orange;
         chooseDisc.TextBrush = ok ? SnowBrush : new SolidColorBrush(Night);
         dumpHelp.IsVisible = !ok;
+        imageNote.IsVisible = ok && DiscSetup.SamePath(DiscStatus().path, discDir);
         gameNote.IsVisible = ok;
         if (sdStatus != null) sdStatus.Text = "On the card now: " + SdNames() + ".";
     }

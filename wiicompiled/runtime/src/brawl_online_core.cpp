@@ -15,12 +15,16 @@
 #include "frame_input.h"
 #include "g3d_native.h"
 #include "guest_code_patch.h"
+#include "gx_guest_write.h"
 #include "hle_stubs.h"
 #include "hle/storage/sd_card.h"
 #include "memory.h"
 #include "memory_access.h"
+#include "save_states.h"
 #include "settings_overlay.h"
 #include "aurora_events.h"
+
+#include <aurora/gfx.h>
 #include "hle_stubs.h"
 
 #include <cstdio>
@@ -34,6 +38,7 @@ extern "C" void objc_msgSend();
 #include <cstring>
 #include <cstdlib>
 #include <algorithm>
+#include <array>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -51,6 +56,7 @@ extern "C" void objc_msgSend();
 #include <dolphin/pad.h>
 
 void PAD_HLE_SampleLocalPads(FrameInput::GcPad* pads);
+void PAD_HLE_PumpHostEvents();  // hle/input/pad.cpp: SDL's keyboard and controllers as they are now
 extern std::atomic_bool g_auroraFrameActive;
 extern "C" void aurora_gx_present_last_display_copy();
 extern "C" void aurora_gx_sync();  // aurora.cpp: wait for Aurora's GX thread
@@ -78,7 +84,7 @@ CpuContext& Ctx() {
 
 // The core's snapshots: the region set packed in physical order, its delta store and write tracking.
 struct Snapshots {
-    struct Backing { size_t offset, end; uint8_t* data; };
+    struct Backing { size_t offset, end; uint8_t* data; uint32_t guest; };
     std::vector<Backing> backing;
     size_t total = 0;
     std::unique_ptr<BrawlRollback::SnapshotStore> store;
@@ -95,7 +101,12 @@ struct Snapshots {
             if (at == backing.end() || offset < at->offset) throw std::runtime_error("snapshot outside packed memory");
             const size_t n = std::min(count, at->end - offset);
             uint8_t* guest = at->data + (offset - at->offset);
-            if constexpr (Write) std::memcpy(guest, bytes, n); else std::memcpy(bytes, guest, n);
+            if constexpr (Write) {
+                std::memcpy(guest, bytes, n);
+                GxGuestWrite::NoteRestoredRange(at->guest + uint32_t(offset - at->offset), uint32_t(n));
+            } else {
+                std::memcpy(bytes, guest, n);
+            }
             bytes += n; offset += n; count -= n;
             if (count) ++at;
         }
@@ -130,7 +141,7 @@ void SnapshotRegions(const uint32_t* addrs, const uint32_t* sizes, size_t count)
     BrawlDirtyMemory::hosts.push_back({reinterpret_cast<uintptr_t>(Memory::GetPointer(Memory::kMem2CachedBase, Memory::kMem2Size)), Memory::kMem2Size, Memory::kMem2CachedBase});
     for (size_t i = 0; i < count; ++i) {
         uint8_t* host = Memory::GetPointer(addrs[i], sizes[i]);
-        s_snap.backing.push_back({s_snap.total, s_snap.total + sizes[i], host});
+        s_snap.backing.push_back({s_snap.total, s_snap.total + sizes[i], host, addrs[i]});
         s_snap.watch->Add(host, sizes[i], s_snap.total, addrs[i]);
         s_snap.total += sizes[i];
     }
@@ -168,7 +179,11 @@ void SnapshotRestore(int key) {
     s.store->PrepareRestore(key, s.anchor);
     aurora_gx_sync();
     const auto t1 = timing ? TimingClock::now() : TimingClock::time_point{};
-    BrawlDirtyMemory::MarksRestored(s.markSequences.at(key));
+    BrawlDirtyMemory::MarksRestoring(s.markSequences.at(key));
+    // the code caches compare what the restore wrote once it is done, also when it throws (MarksRestoring's contract)
+    struct RestoreWritten {
+        ~RestoreWritten() { BrawlDirtyMemory::MarksRestoreWritten(); }
+    } restoreWritten;
     const auto& dirty = s.watch->Capture(s.total, s.store->Jobs());
     const auto t2 = timing ? TimingClock::now() : TimingClock::time_point{};
     auto read = [cursor = size_t{0}](size_t offset, uint8_t* out, size_t n) mutable { s_snap.Transfer<false>(cursor, offset, out, n); };
@@ -187,6 +202,7 @@ void SnapshotRestore(int key) {
             loads = 0;
         }
     }
+    GxGuestWrite::BumpRestoredPages();  // what the restore rewrote, for the GX caches (gx_guest_write.h)
     // Capture consumed the marks; the direct restore copies do not set new ones.
     s.anchor = key;
 }
@@ -259,6 +275,7 @@ void SetLoadWait(bool waiting) {
     DetClock::SetLoadWait(waiting);
     Audio_HLE_SetLoadWait(waiting);
 }
+void SetBootFastForward(bool on, uint64_t until_ticks) { DetClock::SetBootFastForward(on, until_ticks); }
 void SetAudioWaits(bool wait) { Audio_HLE_SetRollbackWaits(wait); }
 void AddAudioPause(int64_t ticks) { Audio_HLE_AddRollbackPause(ticks); }
 double SetAudioMuted(bool muted) {
@@ -276,6 +293,10 @@ bool ScheduledHostTime(int64_t* steady_ns) {
     if (!DetClock::ScheduledRealTime(&due)) return false;
     *steady_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(due.time_since_epoch()).count();
     return true;
+}
+void SleepUntilNs(int64_t steady_ns) {
+    DetClock::SleepUntilPrecise(std::chrono::steady_clock::time_point(
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(steady_ns))));
 }
 int64_t TakeMaxBehindNs() { return DetClock::TakeMaxBehind().count(); }
 
@@ -365,6 +386,9 @@ void AudioReport(char* out, size_t size) {
 Pad LocalPad(int chan) {
     // A look (the core's read after a rollback): what the game would read now, changing nothing; while a test
     // script drives the pads, the latched read.
+    // SDL's events first, as the loop top's read does (FrameInput::Relatch): the keyboard's keys are as of the last
+    // pump, which here is that loop top's, before the rollback's re-runs: the early read this one replaces.
+    PAD_HLE_PumpHostEvents();
     FrameInput::GcPad pads[4]{};
     if (!FrameInput::PeekLocal(pads)) pads[chan & 3] = FrameInput::Get(uint32_t(chan & 3)).pad;
     const auto& p = pads[chan & 3];
@@ -416,11 +440,25 @@ bool LeaveButtonsHeld() {
 }
 float DrawAspect() { return DisplaySettings::PictureAspect(); }
 
+bool SceneName(char* out, size_t size) {
+    const std::string name = SaveStates::SceneName();
+    if (size == 0 || name.size() >= size) return false;
+    std::memcpy(out, name.c_str(), name.size() + 1);
+    return true;
+}
 bool SdCardImage(char* out, size_t size) {
     const std::string path = SdCard::PlainImagePath();
     if (path.empty() || path.size() >= size) return false;
     std::memcpy(out, path.c_str(), path.size() + 1);
     return true;
+}
+
+int ProfileDelayFrames() { return GX_HLE_PresentsAtFrameEnd() && DetClock::LoopTopPacingOn() ? 1 : 0; }
+
+void SetFrameEndPresent(bool on) {
+    if (on != DetClock::FrameEndPresent())
+        RT_LOGF(RT_TAG_RUNTIME, "frame-end present %s\n", on ? "on" : "off: an older replay plays as it was recorded");
+    DetClock::SetFrameEndPresent(on);
 }
 
 void StallReport(char* out, size_t size) {
@@ -486,6 +524,11 @@ bool Enabled() {
     return on;
 }
 
+namespace {
+void StartInputSampler();  // the input sampler thread, below
+void StopInputSampler();
+}  // namespace
+
 void Start() {
     if (!Enabled()) return;
     // An exception nothing catches (the snapshot store's own checks among them) says what it was.
@@ -508,14 +551,109 @@ void Start() {
     GuestCodePatch::InterpretForHooks(0x801BC684u, "Brawl Online's sound hooks: BasicSound::Stop");
     const char* comm = std::getenv("BRAWL_ONLINE_REPLAY_COMM");
     B::CoreStart(std::getenv("BRAWL_ONLINE_CORE"), comm ? comm : "");
+    StartInputSampler();
 }
 
 void Shutdown() {
-    if (Enabled()) B::CoreShutdown();
+    if (!Enabled()) return;
+    StopInputSampler();
+    B::CoreShutdown();
 }
+
+namespace {
+// BRAWL_LATENCY_TRACE=<file> (measurement): a line per loop top that reads the controllers in a match ("R <ns>", after
+// its pacing wait) and per presented frame ("P <ns> <1: the pass's own picture, 0: the one before>"), steady clock. A
+// picture of the frame whose controllers were read at an R line is shown at the next P line with 1, or at the P line
+// after the next R line with 0.
+FILE* LatencyTrace() {
+    static FILE* file = [] {
+        const char* path = std::getenv("BRAWL_LATENCY_TRACE");
+        return path != nullptr && *path != '\0' ? std::fopen(path, "w") : nullptr;
+    }();
+    return file;
+}
+long long SteadyNanos(std::chrono::steady_clock::time_point t) {
+    return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+}
+}  // namespace
+
+// Hidden re-runs. The core already skips the drawing of a rollback's re-runs that only another re-run follows (its
+// ResimHide: gfSceneRoot's layers neither drawn nor copied, no shadows), since their pictures are never shown. With the
+// early present (gx_copy.cpp) no re-run's picture is shown, the last one's included (the presented pass shows its own),
+// so the runtime hides that one too, the same way. Not while frame interpolation is on: it predicts the frame after a
+// rollback from the last re-run's drawing. Not in a replay (the core hides nothing there: its seeks show frames), nor
+// with the core's PPR_GPRB_RESIM_HIDE=0. The bits are put back at the next loop top, before the core saves or loads
+// anything; a pass the core hid already has them clear and records nothing here.
+namespace {
+constexpr uint32_t kSceneRoot = 0x8059FF80u;   // g_gfSceneRoot (.sbss)
+constexpr uint32_t kLayerFlags = 0x399u;        // per layer, kLayerStride apart: kLayerDraw
+constexpr uint32_t kLayerStride = 0x18u;
+constexpr int kLayers = 9;
+constexpr uint8_t kLayerDraw = 0x80u;
+constexpr uint32_t kRootShadow = 0x464u;        // kShadowOn
+constexpr uint8_t kShadowOn = 0x40u;
+constexpr uint32_t kLayerCopy = 0x4F8u;         // per layer {u8 on, s8 gfCopyEFBMgr slot}
+constexpr uint8_t kNoCopy = 0xFFu;
+
+struct HiddenByte {
+    uint32_t addr;
+    uint8_t before, written;
+};
+std::array<HiddenByte, 2 * kLayers + 1> s_hidden;
+int s_hiddenCount = 0;
+
+bool HideRerunsOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("PPR_GPRB_RESIM_HIDE");
+        return v == nullptr || std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
+
+void WriteHidden(uint32_t addr, uint8_t before, uint8_t value) {
+    s_hidden[size_t(s_hiddenCount++)] = {addr, before, value};
+    Memory::Write8(addr, value);
+    BrawlDirtyMemory::Mark(addr, 1);
+}
+
+// After the core's loop top, before the pass runs.
+void HideIfUnseenRerun() {
+    if (!DetClock::RollbackResimulating() || !HideRerunsOn() || !GX_HLE_PresentsAtFrameEnd() ||
+        aurora_get_frame_interpolation_fps() != 0 || B::CorePlayback())
+        return;
+    uint32_t root = 0;
+    if (!Memory::TryRead32(kSceneRoot, root) || !Memory::Contains(root + kLayerFlags, kLayerStride * kLayers) ||
+        !Memory::Contains(root + kRootShadow, 1) || !Memory::Contains(root + kLayerCopy, 2 * kLayers))
+        return;
+    const auto clear = [](uint32_t addr, uint8_t bit) {
+        const uint8_t b = Memory::Read8(addr);
+        if (b & bit) WriteHidden(addr, b, uint8_t(b & ~bit));
+    };
+    for (int k = 0; k < kLayers; ++k) {
+        clear(root + kLayerFlags + kLayerStride * uint32_t(k), kLayerDraw);
+        const uint32_t copy = root + kLayerCopy + 2 * uint32_t(k);
+        const uint8_t slot = Memory::Read8(copy + 1);
+        if (Memory::Read8(copy) != 0 && int8_t(slot) >= 0) WriteHidden(copy + 1, slot, kNoCopy);
+    }
+    clear(root + kRootShadow, kShadowOn);
+}
+
+// At the next loop top: each byte back unless something else wrote it meanwhile.
+void UnhideRerun() {
+    for (int n = 0; n < s_hiddenCount; ++n) {
+        const HiddenByte& h = s_hidden[size_t(n)];
+        if (Memory::Read8(h.addr) == h.written) {
+            Memory::Write8(h.addr, h.before);
+            BrawlDirtyMemory::Mark(h.addr, 1);
+        }
+    }
+    s_hiddenCount = 0;
+}
+}  // namespace
 
 void RunLoop(CpuContext* ctx, Pass pass) {
     CtxScope scope(ctx);
+    UnhideRerun();
     // The controllers again for the frame that starts here: the retrace latched them about 3 ms ago (the game's other
     // threads run between it and the loop top), and Dolphin's loop top takes its newest SI poll, about 1 ms old. Every
     // live frame, offline too: outside a match nothing else refreshes SDL's controllers between the present (where
@@ -527,15 +665,30 @@ void RunLoop(CpuContext* ctx, Pass pass) {
         const char* env = std::getenv("BRAWL_LOOPTOP_READ");
         return env == nullptr || env[0] != '0';
     }();
-    if (loopTopRead && DetClock::LiveFrame()) FrameInput::Relatch();
+    if (DetClock::MatchPacing()) {
+        // The frame's pacing wait, here before the controllers are read rather than at the frame's retrace between its
+        // game logic and its drawing (DetClock::PaceLoopTop; with the early present at the frame end, gx_copy.cpp, a
+        // frame is read, run, drawn and shown in one go). Not in a rollback's re-run (MatchPacing).
+        DetClock::PaceLoopTop();
+        if (loopTopRead) FrameInput::Relatch();
+        if (FILE* trace = LatencyTrace()) std::fprintf(trace, "R %lld\n", SteadyNanos(std::chrono::steady_clock::now()));
+    } else if (DetClock::LiveFrame()) {
+        // Outside a match (the menus, offline play) the same: the frame waits here, then reads the controllers
+        // (DetClock::PaceLoopTop paces only while the frame-end present is on: not while an older replay plays).
+        DetClock::PaceLoopTop();
+        if (loopTopRead) FrameInput::Relatch();
+        if (FILE* trace = LatencyTrace()) std::fprintf(trace, "R %lld\n", SteadyNanos(std::chrono::steady_clock::now()));
+    }
     for (;;) {
         uint32_t call = 0;
         switch (B::CoreLoopTop(&call)) {
         case B::Action::Normal:
             ctx->gpr[25] = 1;
+            HideIfUnseenRerun();
             pass(ctx);
             return;
         case B::Action::Continue:
+            HideIfUnseenRerun();
             pass(ctx);
             return;
         case B::Action::Skip: {
@@ -653,15 +806,101 @@ void HostPadsRead(void* frame) {
         f[size_t(i)].pad = {p[i].connected, p[i].button, p[i].stickX, p[i].stickY, p[i].substickX, p[i].substickY,
                             p[i].triggerL, p[i].triggerR};
 }
-void TracePresent(std::chrono::steady_clock::time_point copy, std::chrono::steady_clock::time_point done) {
+void TracePresent(std::chrono::steady_clock::time_point copy, std::chrono::steady_clock::time_point done,
+                  bool ownPicture) {
     if (!Enabled()) return;
+    if (FILE* trace = LatencyTrace()) std::fprintf(trace, "P %lld %d\n", SteadyNanos(done), ownPicture ? 1 : 0);
     const auto ns = [](std::chrono::steady_clock::time_point t) {
         return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
     };
-    B::CoreTracePresent(ns(copy), ns(done));
+    B::CoreTracePresent(ns(copy), ns(done), ownPicture);
 }
+namespace {
+// The input sampler: a thread that looks at the local controllers about 1,000 times a second while a match runs, as
+// Dolphin's sampler thread does for a controller mapped there. The game's thread looks only while it waits
+// (SampleForSuggestions), so nothing was seen while a frame or a rollback's re-run ran. That is when a read comes
+// behind schedule, and such a read took the controller as it was by then: frames late after a rollback sampled it
+// at uneven instants (a button held a frame more or less), and the frames catching up after a hitch all read the
+// same state, so a press made and released in the hitch never reached the game. With the thread's looks the core
+// has the controller's past (Gprb::Suggest::ThreadSample), and a late read takes the state of its due instant, as
+// Dolphin does from the adapter's or its sampler's history (brawlonline.net GitHub #53, bug reports #70 and #399).
+// A look is the game's own read made as a peek (FrameInput::PeekLocal), under aurora's controller lock.
+// BRAWL_INPUT_THREAD=0: no thread (the game thread's looks, as before); =1: the thread where it is off by default.
+std::thread s_inputSampler;
+std::atomic<bool> s_inputSamplerRun{false};
+std::atomic<bool> s_inputSamplerLooks{false};  // its last look was used: the game thread's are not needed
+
+void InputSamplerLoop() {
+    using Clock = std::chrono::steady_clock;
+    const auto period = std::chrono::nanoseconds(B::CoreSuggestPeriodNs());
+    const auto ns = [](Clock::time_point t) {
+        return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+    };
+    auto next = Clock::now();
+    Clock::time_point earliest{};
+    while (s_inputSamplerRun.load(std::memory_order_relaxed)) {
+        next += period;
+        DetClock::NapUntil(std::max(next, earliest));  // a millisecond's sleep without a spin
+        const auto start = Clock::now();
+        // Times that passed meanwhile (a long look, a suspended process) are skipped, not looked at in a burst.
+        if (start - next >= period) next += period * ((start - next) / period);
+        const int chan = B::CoreSuggestThreadChannel();
+        FrameInput::GcPad pads[4]{};
+        bool looked = false;
+        if (chan >= 0 && chan < 4) {
+            PADLockInput();
+            looked = FrameInput::PeekLocal(pads);
+            PADUnlockInput();
+        }
+        if (!looked) {
+            // No match with a GameCube port of this player's, or a test script drives the pads.
+            s_inputSamplerLooks.store(false, std::memory_order_relaxed);
+            next = start + std::chrono::milliseconds(50);
+            continue;
+        }
+        const auto end = Clock::now();
+        s_inputSamplerLooks.store(true, std::memory_order_relaxed);
+        const FrameInput::GcPad& g = pads[chan];
+        B::CoreSuggestThreadSample(
+            chan, {g.connected, g.button, g.stickX, g.stickY, g.substickX, g.substickY, g.triggerL, g.triggerR},
+            ns(start), ns(end));
+        // The controllers are the game thread's too (aurora's lock, SDL's, Dolphin's devices): at most a quarter of
+        // the time here, as Dolphin's sampler.
+        earliest = end + 3 * (end - start);
+    }
+    s_inputSamplerLooks.store(false, std::memory_order_relaxed);
+}
+
+void StartInputSampler() {
+    // On by default on Windows, where it was tested (SDL's XInput and HIDAPI devices, the adapter through libusb,
+    // Dolphin's own devices). macOS and Linux: BRAWL_INPUT_THREAD=1 (SDL's joystick updates from a second thread
+    // are untried there: macOS's IOKit devices are read on the run loop of the thread that opened them).
+#if defined(_WIN32)
+    constexpr bool kDefault = true;
+#else
+    constexpr bool kDefault = false;
+#endif
+    const char* env = std::getenv("BRAWL_INPUT_THREAD");
+    const bool wanted = env != nullptr && env[0] != '\0' ? env[0] != '0' : kDefault;
+    if (!wanted || !B::CoreSuggestThread()) {
+        std::fprintf(stderr, "[brawl-online] input sampler thread: off\n");
+        return;
+    }
+    s_inputSamplerRun.store(true);
+    s_inputSampler = std::thread(InputSamplerLoop);
+    std::fprintf(stderr, "[brawl-online] input sampler thread: on\n");
+}
+
+void StopInputSampler() {
+    s_inputSamplerRun.store(false);
+    if (s_inputSampler.joinable()) s_inputSampler.join();
+}
+}  // namespace
+
 bool SampleForSuggestions() {
     if (!Enabled()) return false;
+    // The input sampler thread looks all the time: this thread's waits need no slices for it.
+    if (s_inputSamplerLooks.load(std::memory_order_relaxed)) return false;
     const int chan = B::CoreSuggestChannel();
     if (chan < 0 || chan >= 4) return false;
     // About once a period (PPR_GPRB_SUGGEST_SAMPLE_HZ, 1000 by default), however the waits come.
