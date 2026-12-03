@@ -1,6 +1,6 @@
 diff --git a/core/compat/include/jni/AndroidCommon/AndroidCommon.h b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
 new file mode 100644
-index 0000000..a3e7f39
+index 00000000..a3e7f397
 --- /dev/null
 +++ b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
 @@ -0,0 +1,65 @@
@@ -70,7 +70,7 @@ index 0000000..a3e7f39
 +  return {};
 +}
 diff --git a/core/compat/src/Compat.cpp b/core/compat/src/Compat.cpp
-index d34111f..1c27b3c 100644
+index d34111f2..1c27b3c9 100644
 --- a/core/compat/src/Compat.cpp
 +++ b/core/compat/src/Compat.cpp
 @@ -111,6 +111,13 @@ private:
@@ -88,10 +88,10 @@ index d34111f..1c27b3c 100644
    File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
    File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
 diff --git a/core/include/BrawlOnline/Online/RoomMessages.h b/core/include/BrawlOnline/Online/RoomMessages.h
-index 141280a..d66ab0c 100644
+index 4f027ab8..578a321a 100644
 --- a/core/include/BrawlOnline/Online/RoomMessages.h
 +++ b/core/include/BrawlOnline/Online/RoomMessages.h
-@@ -272,7 +272,7 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
+@@ -278,7 +278,7 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
  std::string HelloJson(const std::string& uid, const std::string& play_key,
                        const std::string& app_version, const std::string& platform,
                        const std::string& chat_key = {}, const std::string& engine = {},
@@ -101,10 +101,11 @@ index 141280a..d66ab0c 100644
  {
    Poll = 0,
 diff --git a/core/include/BrawlOnline/Online/User.h b/core/include/BrawlOnline/Online/User.h
-index 9cf8954..66e3dbc 100644
+index 9cf89542..752e39e6 100644
 --- a/core/include/BrawlOnline/Online/User.h
 +++ b/core/include/BrawlOnline/Online/User.h
-@@ -41,16 +41,34 @@ namespace Online
+@@ -40,17 +40,35 @@ constexpr char APP_VERSION[] = "0.1.0";
+ 
  // The platform this build is published for, sent as `platform` with APP_VERSION: the mm server
  // holds each platform to its own update feed's newest build (the macOS one goes live later, and
 -// so can the arm64 Linux one: its own build and feed, latest-linux-arm64.yml).
@@ -141,7 +142,7 @@ index 9cf8954..66e3dbc 100644
  // Missing or non-numeric parts count as 0; a pre-release sorts before the release.
  int CompareVersions(const std::string& a, const std::string& b);
 diff --git a/core/src/Online/Matchmaking.cpp b/core/src/Online/Matchmaking.cpp
-index 858fbe9..8ff2659 100644
+index 00e58850..b6dbfeeb 100644
 --- a/core/src/Online/Matchmaking.cpp
 +++ b/core/src/Online/Matchmaking.cpp
 @@ -927,6 +927,8 @@ void Matchmaking::StartMatchmaking()
@@ -154,10 +155,10 @@ index 858fbe9..8ff2659 100644
    const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
    request["engine"] = picojson::value(engine.name);
 diff --git a/core/src/Online/RoomMessages.cpp b/core/src/Online/RoomMessages.cpp
-index 3797f4d..5fb444e 100644
+index 5d150933..873595f7 100644
 --- a/core/src/Online/RoomMessages.cpp
 +++ b/core/src/Online/RoomMessages.cpp
-@@ -759,7 +759,7 @@ Message Parse(const std::string& packet)
+@@ -763,7 +763,7 @@ Message Parse(const std::string& packet)
  std::string HelloJson(const std::string& uid, const std::string& play_key,
                        const std::string& app_version, const std::string& platform,
                        const std::string& chat_key, const std::string& engine,
@@ -166,20 +167,20 @@ index 3797f4d..5fb444e 100644
  {
    picojson::object user;
    user["uid"] = picojson::value(uid);
-@@ -775,6 +775,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
-     o["engine"] = picojson::value(engine);
-   if (!engine_version.empty())
+@@ -781,6 +781,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
      o["engineVersion"] = picojson::value(engine_version);
+   // Who this build can play: a room starts only with players of the same one.
+   o["netcode"] = picojson::value(static_cast<double>(BrawlOnline::NETCODE_VERSION));
 +  if (!device.empty())
 +    o["device"] = picojson::value(device);
    // This build sends `game-alive` while its emulation runs (Online/GameAlive.h).
    o["gameAlive"] = picojson::value(true);
    // ... and plays a 2v2 party's pair room (docs/design/2v2.md, "The pair room").
 diff --git a/core/src/Online/Rooms.cpp b/core/src/Online/Rooms.cpp
-index 981e4ff..edc44c3 100644
+index 46834dac..ade5fca9 100644
 --- a/core/src/Online/Rooms.cpp
 +++ b/core/src/Online/Rooms.cpp
-@@ -1594,7 +1594,7 @@ void Thread()
+@@ -1617,7 +1617,7 @@ void Thread()
          {
            const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
            Send(peer, HelloJson(info.uid, info.play_key, APP_VERSION, APP_PLATFORM, chat_key,
@@ -189,10 +190,10 @@ index 981e4ff..edc44c3 100644
            ++s.hellos;
            conn_started = now;
 diff --git a/core/src/Rollback/GameplaySession.cpp b/core/src/Rollback/GameplaySession.cpp
-index eef296e..6d6884c 100644
+index eb9bc20c..a48de6ac 100644
 --- a/core/src/Rollback/GameplaySession.cpp
 +++ b/core/src/Rollback/GameplaySession.cpp
-@@ -4788,6 +4788,23 @@ std::array<Cleared, 2 * LAYERS + 1> s_cleared;
+@@ -4872,6 +4872,23 @@ std::array<Cleared, 2 * LAYERS + 1> s_cleared;
  int s_count = 0;
  u64 s_passes = 0;  // gprb_status resim_hidden_passes
  
@@ -216,7 +217,7 @@ index eef296e..6d6884c 100644
  bool Enabled()
  {
    static const bool enabled = [] {
-@@ -8612,7 +8629,10 @@ bool RunFrame(const Core::CPUThreadGuard& guard)
+@@ -8803,7 +8820,10 @@ bool RunFrame(const Core::CPUThreadGuard& guard)
      s.mutex.lock();
    }
    // Only another re-run pass follows this one: nobody sees its picture (ResimHide).
@@ -229,7 +230,7 @@ index eef296e..6d6884c 100644
    SetLoopDefault();
    SetWhere("guest");
 diff --git a/core/standalone/CMakeLists.txt b/core/standalone/CMakeLists.txt
-index 9347312..4c98f9c 100644
+index 9347312e..4c98f9cd 100644
 --- a/core/standalone/CMakeLists.txt
 +++ b/core/standalone/CMakeLists.txt
 @@ -131,6 +131,8 @@ if(APPLE)
