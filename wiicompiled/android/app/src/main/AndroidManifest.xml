@@ -28,7 +28,7 @@
             android:process=":game"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="fullUser"
             android:resizeableActivity="false"
             android:preferMinimalPostProcessing="true"
             android:enableOnBackInvokedCallback="true"
@@ -41,7 +41,7 @@
             android:name=".LauncherActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Material.NoActionBar"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

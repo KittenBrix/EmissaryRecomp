@@ -1,6 +1,7 @@
 package net.brawlonline.emissary;
 
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
@@ -10,9 +11,11 @@ import android.os.Process;
 import android.system.Os;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.RelativeLayout;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
@@ -63,6 +66,14 @@ public final class GameActivity extends SDLActivity {
         }
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // The on-screen GameCube controller (TouchControls: shown while the settings' control device is Touch; its
+        // own setting): over the game in landscape, under it in portrait, where the game takes the top third.
+        if (!mBrokenLibraries && mLayout != null && mSurface != null) {
+            mLayout.addView(new TouchControls(this, mSurface), new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mLayout.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                    fitSurface(right - left, bottom - top));
+        }
         // The system Back (button or gesture) opens and works the game's options menu (settings_overlay.cpp takes SDL's
         // AC_BACK as Escape). From Android 13, with predictive back, the system hands Back to a callback instead of
         // sending the activity a key (Android 17 calls it a key gesture), so SDL never saw it: the callback sends one.
@@ -81,6 +92,34 @@ public final class GameActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
         return new String[] {"main"};
+    }
+
+    /**
+     * Landscape or portrait, as the phone is held (within its rotation lock). SDL would pick from the window's
+     * size (always landscape); the manifest's fullUser is what this keeps.
+     */
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+    }
+
+    /** Portrait: the game's surface is the screen's top third (the touch controls take the rest); landscape, all. */
+    private void fitSurface(int width, int height) {
+        if (width <= 0 || height <= 0) return;
+        final int surfaceHeight = TouchControls.isPortrait(width, height)
+                ? TouchControls.portraitGameHeight(height) : ViewGroup.LayoutParams.MATCH_PARENT;
+        final ViewGroup.LayoutParams current = mSurface.getLayoutParams();
+        if (current != null && current.width == ViewGroup.LayoutParams.MATCH_PARENT && current.height == surfaceHeight) {
+            return;
+        }
+        // Not inside this layout pass: the next one.
+        mLayout.post(() -> {
+            final RelativeLayout.LayoutParams params =
+                    new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, surfaceHeight);
+            params.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+            mSurface.setLayoutParams(params);
+            Log.i(TAG, "game surface: " + (surfaceHeight > 0 ? "top " + surfaceHeight + " of " + height : "full screen"));
+        });
     }
 
     @Override
