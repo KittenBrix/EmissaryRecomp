@@ -177,6 +177,16 @@ final class Online {
                 Os.unsetenv("BRAWL_SD_VOLATILE_WRITES");
                 Os.unsetenv("BRAWL_ONLINE_SYS_DIR");
             }
+            // debug.env's values win over the app's own (above): a developer's BRAWL_ONLINE_CORE, say (the
+            // performance runs give the core a User folder without the account, so it plays as the harness's do).
+            if (debugEnv.isFile()) {
+                for (String line : readText(debugEnv).split("\n")) {
+                    final String l = line.trim();
+                    final int eq = l.indexOf('=');
+                    if (l.isEmpty() || l.startsWith("#") || eq <= 0) continue;
+                    Os.setenv(l.substring(0, eq).trim(), l.substring(eq + 1).trim(), true);
+                }
+            }
         } catch (ErrnoException e) {
             throw new IOException("cannot set the launch environment: " + e.getMessage());
         }
