@@ -1097,7 +1097,10 @@ extern "C" void DVDInit_HLE()
         // Brawl revision 2 differs from revision 1 only in this byte and the matching operand of main.dol's
         // revision check (0x8001BC9F). This build runs revision 1's main.dol, so it gets revision 1's disc ID:
         // its RAM is then the same as on a revision 1 disc.
+#if !MKW_POYO
         if (std::memcmp(id, "RSBE01", 6) == 0 && id[7] == 2) id[7] = 1;
+#endif
+        // Poyo (MKW_POYO) runs the disc's own main.dol, whose revision check wants the disc's own revision.
         for (uint32_t i = 0; i < sizeof(id); ++i) Memory::Write8(diskHeader + i, id[i]);
     }
     Memory::Write32(diskHeader + 0x00, CurrentDiscGameCode());
