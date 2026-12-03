@@ -53,6 +53,9 @@ param(
     # (app/EmissaryPack.java): for development, no pack to publish and download. Without it they are left out of
     # the APK and go into build\apk\EmissaryRecomp-v<VERSION>-Android-<abi>.zip, the pack a release carries.
     [switch]$EmissaryInApk,
+    # The native build's folder under build\ (default android-arm64 / android-x86_64): another one keeps a differently
+    # configured build (an experiment's) from rebuilding this one from scratch.
+    [string]$BuildName = '',
     # The ABIs the APK packs (staged ones only): 'arm64-v8a' alone makes a phone-only APK about half the size.
     [string]$ApkAbis = 'arm64-v8a,x86_64',
     # Default: D:\WinPrograms\Android\{sdk,jdk17} when there, else ANDROID_HOME / ANDROID_SDK_ROOT and
@@ -77,7 +80,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $toolchain = Join-Path $root 'toolchain'
 $build = Join-Path $root 'build'
-$androidBuild = Join-Path $build $(if ($Abi -eq 'x86_64') { 'android-x86_64' } else { 'android-arm64' })
+$androidBuild = Join-Path $build $(if ($BuildName) { $BuildName } elseif ($Abi -eq 'x86_64') { 'android-x86_64' } else { 'android-arm64' })
 $app = Join-Path $root 'wiicompiled\android'
 $logs = Join-Path $build 'logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
