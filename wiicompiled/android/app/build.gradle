@@ -24,6 +24,10 @@ android {
         buildConfigField 'String', 'UPDATE_FEED',
                 '"' + (updateFeed ?: "https://api.github.com/repos/${updateRepo}/releases?per_page=30") + '"'
         buildConfigField 'boolean', 'UPDATE_FEED_OVERRIDDEN', updateFeed ? 'true' : 'false'
+        // EmissaryPack's releases (EmissaryRecomp's, where its Android pack is): EMISSARY_PACK_FEED, a feed URL to test
+        // with (a debug build may read one over http from 127.0.0.1).
+        def packFeed = System.getenv('EMISSARY_PACK_FEED') ?: 'https://api.github.com/repos/kalomaze/EmissaryRecomp/releases?per_page=20'
+        buildConfigField 'String', 'EMISSARY_PACK_FEED', '"' + packFeed + '"'
         ndk {
             // -Pabis=arm64-v8a (tools/android/build.ps1 -ApkAbis) packs one ABI: a phone-only APK is
             // about half the size. Default: both (phones and the x86_64 emulator).

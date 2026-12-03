@@ -51,6 +51,7 @@ public final class LauncherActivity extends Activity {
             finish();
             return;
         }
+        new Thread(() -> EmissaryPack.dropBundledRuntime(getApplicationContext()), "drop-runtime").start();
         // A debuggable build's page can be inspected (chrome://inspect; tools/android/launcher_eval.mjs).
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);

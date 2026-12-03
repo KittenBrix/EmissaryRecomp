@@ -49,6 +49,14 @@ public final class GameActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        if (!EmissaryPack.available(this)) {
+            // The add-on isn't downloaded (the launcher checks before it starts this; a shortcut may not).
+            Toast.makeText(this, "EmissaryRecomp isn't downloaded: get it in BrawlOnline's Settings > Add-ons.",
+                    Toast.LENGTH_LONG).show();
+            super.onCreate(savedInstanceState);
+            finish();
+            return;
+        }
         try {
             prepareRuntime(this);
             writeConfig(this);
@@ -92,6 +100,25 @@ public final class GameActivity extends SDLActivity {
     @Override
     protected String[] getLibraries() {
         return new String[] {"main"};
+    }
+
+    /** EmissaryRecomp's program: the downloaded pack's (EmissaryPack), or a development APK's own. */
+    @Override
+    public void loadLibraries() {
+        if (EmissaryPack.bundled(this)) {
+            super.loadLibraries();
+            return;
+        }
+        final File program = EmissaryPack.program(this);
+        if (program == null) throw new UnsatisfiedLinkError("EmissaryRecomp is not downloaded (Settings > Add-ons)");
+        System.load(program.getAbsolutePath());
+    }
+
+    @Override
+    protected String getMainSharedObject() {
+        if (EmissaryPack.bundled(this)) return super.getMainSharedObject();
+        final File program = EmissaryPack.program(this);
+        return program != null ? program.getAbsolutePath() : super.getMainSharedObject();
     }
 
     /**
@@ -172,7 +199,8 @@ public final class GameActivity extends SDLActivity {
 
     static File gameDir(Context context) { return new File(dataDir(context), "game"); }
 
-    static File runtimeDir(Context context) { return new File(context.getFilesDir(), "runtime"); }
+    /** The runtime's files: the pack's runtime/, or a development APK's assets unpacked (EmissaryPack.runtimeDir). */
+    static File runtimeDir(Context context) { return EmissaryPack.runtimeDir(context); }
 
     /** Points the game at the extracted disc; keeps every other setting of an existing Config.toml. */
     static void writeConfig(Context context) throws IOException {
@@ -191,6 +219,7 @@ public final class GameActivity extends SDLActivity {
 
     /** Unpacks assets/runtime when this APK has not done it yet. */
     static void prepareRuntime(Context context) throws IOException {
+        if (!EmissaryPack.bundled(context)) return;  // a downloaded pack's runtime/ is already unpacked
         final File dir = runtimeDir(context);
         final File stampFile = new File(dir, ".apk-stamp");
         final String stamp = apkStamp(context);

@@ -3,6 +3,7 @@ package net.brawlonline.emissary;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
 import android.content.pm.PackageInfo;
 import android.os.Build;
 import android.util.Base64;
@@ -60,7 +61,48 @@ final class LauncherGame {
                 .put("playKeyFile", Online.userJson(c).getAbsolutePath())
                 .put("gameFilesFolder", GameActivity.dataDir(c).getAbsolutePath()));
         bridge.handle("getPPlusVersions", p -> new JSONObject().put("current", "").put("states", new JSONArray()));
-        bridge.handle("emissary_getState", p -> emissaryState(c));
+        // EmissaryRecomp, the add-on BrawlOnline downloads beside its Dolphin (EmissaryPack), as the desktop's.
+        final EmissaryPack.Progress progress = () -> {
+            try {
+                bridge.emit("emissary_state", EmissaryPack.state(c, false));
+            } catch (JSONException ignored) {
+            }
+        };
+        bridge.handle("emissary_getState", p -> {
+            final JSONObject state = EmissaryPack.state(c, p.optBoolean("refresh"));
+            // Settings > Add-ons "Update automatically", as the desktop's update_watch: a newer pack while the game
+            // isn't running is downloaded now; Play keeps using the one installed until it is in place.
+            if ("updateAvailable".equals(state.optString("status"))
+                    && Boolean.TRUE.equals(bridge.settings.value("emissaryAutoUpdate"))) {
+                new Thread(() -> {
+                    try {
+                        EmissaryPack.install(c, progress);
+                    } catch (IOException | JSONException e) {
+                        Log.w("LauncherGame", "EmissaryRecomp auto-update: " + e.getMessage());
+                    }
+                }, "emissary-update").start();
+            }
+            return state;
+        });
+        bridge.handle("emissary_install", p -> {
+            try {
+                EmissaryPack.install(c, progress);
+                return new JSONObject().put("ok", true).put("state", EmissaryPack.state(c, false));
+            } catch (IOException e) {
+                return new JSONObject().put("ok", false).put("cancelled", EmissaryPack.cancelled())
+                        .put("message", String.valueOf(e.getMessage()));
+            }
+        });
+        bridge.handle("emissary_cancel", p -> {
+            EmissaryPack.cancel();
+            return success();
+        });
+        bridge.handle("emissary_remove", p -> {
+            if (emissaryRunning(c)) throw new IOException("Close the game first.");
+            EmissaryPack.remove(c);
+            bridge.emit("emissary_state", EmissaryPack.state(c, false));
+            return success();
+        });
         bridge.handle("gameAssets_getState", p -> new JSONObject().put("status", "NONE").put("manifest", JSONObject.NULL));
         bridge.handle("checkForUpdate", p -> new JSONObject().put("updateAvailable", false));
         bridge.handle("requiredLauncherUpdate", p -> new JSONObject().put("version", JSONObject.NULL));
@@ -147,6 +189,10 @@ final class LauncherGame {
             }
             // Dolphin's process idle since Configure or its last game: its memory goes back before EmissaryRecomp's.
             if (DolphinEngine.available(c) && !DolphinEngine.gameRunning(c)) DolphinEngine.close(c);
+            if (!EmissaryPack.available(c)) {
+                throw new IOException("EmissaryRecomp isn't downloaded yet: get it in Settings > Add-ons, or pick Dolphin in "
+                        + "Settings > Game.");
+            }
             gameStarted = true;
             closeChecks = 0;
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(new Intent(c, GameActivity.class)));
@@ -157,6 +203,9 @@ final class LauncherGame {
             final File comm = new File(p.getString("comm")).getCanonicalFile();
             if (!comm.getPath().startsWith(c.getFilesDir().getCanonicalPath() + File.separator)) {
                 throw new SecurityException("the comm file is outside the app's files");
+            }
+            if (!EmissaryPack.available(c)) {
+                throw new IOException("Replays and spectating play in EmissaryRecomp on a phone: get it in Settings > Add-ons.");
             }
             gameStarted = true;
             closeChecks = 0;
@@ -248,9 +297,28 @@ final class LauncherGame {
         if (!DolphinEngine.available(c)) throw new IOException("This build of the app has no Dolphin.");
     }
 
-    /** The launcher's "Play Project+ with" is Dolphin (default: EmissaryRecomp, src/android/default_settings.ts). */
+    /** EmissaryRecomp's game process (":game") is up. */
+    static boolean emissaryRunning(Context c) {
+        final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null || am.getRunningAppProcesses() == null) return false;
+        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
+            if (info.processName.endsWith(":game")) return true;
+        }
+        return false;
+    }
+
+    static String appVersionName(Context c) {
+        return versionName(c);
+    }
+
+    /**
+     * The launcher's "Play Project+ with" is Dolphin: the default (src/android/default_settings.ts), as Dolphin is in the
+     * app and EmissaryRecomp is the add-on it downloads; EmissaryRecomp only when the player picked it.
+     */
     static boolean playsWithDolphin(LauncherBridge bridge) {
-        return "dolphin".equals(bridge.settings.value("playProjectPlusWith"));
+        // EmissaryRecomp picked but not downloaded (removed since): Dolphin, as the desktop falls back to it.
+        return !"emissary".equals(bridge.settings.value("playProjectPlusWith"))
+                || !EmissaryPack.available(bridge.activity());
     }
 
     /** Ends the game's process (Close after spectating, a playback stopped from the launcher). */

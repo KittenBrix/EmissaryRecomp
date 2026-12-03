@@ -133,8 +133,32 @@ and `adb reverse tcp:8765 tcp:8765`.
 ## Dolphin in the app
 
 The app is BrawlOnline (its package stays net.brawlonline.emissary, so installs update in place): Brawl Online's
-launcher with both of its game modes, EmissaryRecomp and Brawl Online's Dolphin. The launcher's Settings > Game >
-"Play Project+ with" picks which one Play starts, as on the desktop.
+launcher with Brawl Online's Dolphin built in, and EmissaryRecomp as the add-on it downloads, as the desktop
+launcher does. Play uses Dolphin unless Settings > Add-ons > "Play Project+ with" picks EmissaryRecomp (and it is
+downloaded: without it, Play falls back to Dolphin).
+
+### EmissaryRecomp, the add-on
+
+The APK doesn't carry EmissaryRecomp's program (`libmain.so`) or its runtime files: `build.ps1` packs them into
+`build\apk\EmissaryRecomp-v<VERSION>-Android-arm64.zip` (`lib/libmain.so`, `runtime/`, `manifest.json`) with
+`manifest-android.json` beside it. The Android workflow puts both on the run's `android-v...` release and on
+EmissaryRecomp's `v<VERSION>` release, with their own `SHA256SUMS-android` (the desktop's `SHA256SUMS` stays as is).
+`-EmissaryInApk` builds the old way, with the program inside the APK, for working on the game without a pack.
+
+- **Download (`EmissaryPack.java`):** Settings > Add-ons > EmissaryRecomp answers the desktop's endpoints
+  (`emissary_getState`, `emissary_install`, `emissary_cancel`, `emissary_remove`). It finds the newest
+  non-prerelease release with an `-Android-arm64.zip`, downloads it (resuming a cut-off download), checks it against
+  `SHA256SUMS-android`, and unpacks it to `files/emissary/<tag>/`. `libmain.so` is made read-only, which Android
+  14+ requires before it loads downloaded code. `files/emissary/current` names the version in use; the previous one
+  is deleted. A pack whose `packFormat` is newer than the app knows asks for an app update first.
+- **Updates:** a newer release shows Update Available. "Update automatically" downloads it while no game runs, as
+  on the desktop. Matchmaking holds Android EmissaryRecomp to the newest release that has the pack
+  (`server/crates/mm/src/versions.rs`).
+- **Loading:** `GameActivity` loads `libmain.so` with `System.load` from the pack and points
+  `WIICOMPILED_RUNTIME_DIR` at its `runtime/`. An APK built with `-EmissaryInApk` uses its own copy instead.
+- **Testing a pack locally:** `EMISSARY_PACK_FEED=http://127.0.0.1:8765/releases.json` at build time points a debug
+  build at a releases list you serve yourself (`adb reverse tcp:8765 tcp:8765`). The workflow points the app at
+  its own repository's releases.
 
 `tools/android/build.ps1` builds Dolphin in from a brawlonline.net checkout (with Dolphin's submodules; NDK 30 and SDK
 platform 37): `-Dolphin <checkout>`, else BRAWL_ONLINE_DOLPHIN, else `-BrawlOnline` when it is a checkout, else

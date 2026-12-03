@@ -284,6 +284,8 @@ jobs:
           VERSION_CODE: ${{ needs.check.outputs.version_code }}
           # The app updates itself from this repository's android-v* releases (AppUpdate.java).
           EMISSARY_UPDATE_REPO: ${{ github.repository }}
+          # BrawlOnline downloads EmissaryRecomp's Android pack from this repository's releases too (EmissaryPack.java).
+          EMISSARY_PACK_FEED: https://api.github.com/repos/${{ github.repository }}/releases?per_page=20
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/android/build.ps1 -Abi arm64-v8a -ApkAbis arm64-v8a `
             -Release -Jobs 4 -Game $env:EMISSARY_GAME -Sdk $env:ANDROID_HOME -Jdk $env:JAVA_HOME `
@@ -293,6 +295,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed ($LASTEXITCODE)" }
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item build/apk/emissary-arm64-v8a-release.apk "out/EmissaryRecomp-$env:TAG-Android-arm64.apk"
+          # EmissaryRecomp's Android pack (app/EmissaryPack.java): what BrawlOnline downloads beside its Dolphin.
+          Copy-Item build/apk/EmissaryRecomp-v*-Android-arm64.zip, build/apk/manifest-android.json out/
       - name: Build logs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -327,7 +331,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: apk
-          path: out/*.apk
+          path: |
+            out/*.apk
+            out/*.zip
+            out/manifest-android.json
           retention-days: 7
           if-no-files-found: error
 
@@ -349,7 +356,7 @@ jobs:
           VERSION_NAME: ${{ needs.check.outputs.version_name }}
         run: |
           cd out
-          sha256sum *.apk > SHA256SUMS
+          sha256sum *.apk *.zip > SHA256SUMS
           cat SHA256SUMS
           cat > notes.md <<EOF
           EmissaryRecomp $VERSION_NAME for Android (arm64 phones, Android 11 or newer), built from \`${GITHUB_SHA::9}\`.
@@ -360,3 +367,14 @@ jobs:
           EOF
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EmissaryRecomp $VERSION_NAME (Android)" \
             --notes-file notes.md --latest=false *.apk SHA256SUMS
+          # The pack also goes on EmissaryRecomp's release of this VERSION (release.yml's v<VERSION>), where BrawlOnline
+          # and matchmaking look for it beside the desktop's downloads, with its own sums (the desktop's SHA256SUMS
+          # stays as release.yml made it).
+          version_tag="v$(echo "$VERSION_NAME" | sed 's/-.*//')"
+          if gh release view "$version_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            sha256sum *.zip > SHA256SUMS-android
+            gh release upload "$version_tag" --repo "$GITHUB_REPOSITORY" --clobber *.zip manifest-android.json SHA256SUMS-android
+            echo "pack uploaded to $version_tag"
+          else
+            echo "::warning::no release $version_tag yet: the pack is only on $TAG; upload it there once release.yml made it"
+          fi

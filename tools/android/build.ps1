@@ -49,6 +49,10 @@ param(
     # when it is a checkout, else ..\bo-android-platform. -NoDolphin: an EmissaryRecomp-only app (quicker to build).
     [string]$Dolphin = $env:BRAWL_ONLINE_DOLPHIN,
     [switch]$NoDolphin,
+    # EmissaryRecomp's program (libmain.so) and runtime files inside the APK, as before BrawlOnline downloaded them
+    # (app/EmissaryPack.java): for development, no pack to publish and download. Without it they are left out of
+    # the APK and go into build\apk\EmissaryRecomp-v<VERSION>-Android-<abi>.zip, the pack a release carries.
+    [switch]$EmissaryInApk,
     # The ABIs the APK packs (staged ones only): 'arm64-v8a' alone makes a phone-only APK about half the size.
     [string]$ApkAbis = 'arm64-v8a,x86_64',
     # Default: D:\WinPrograms\Android\{sdk,jdk17} when there, else ANDROID_HOME / ANDROID_SDK_ROOT and
@@ -291,6 +295,47 @@ if ($Abi -eq 'arm64-v8a') {
     "staged Turnip: $($meta.name)"
 }
 '{0:N1} MB libmain.so' -f ((Get-Item (Join-Path $libDir 'libmain.so')).Length / 1MB)
+
+# EmissaryRecomp's pack (app/EmissaryPack.java): lib/libmain.so, runtime/ (as staged above) and manifest.json, what
+# BrawlOnline downloads from the release; manifest-android.json is the same manifest beside it on the release.
+$packVersion = 'v' + (Get-Content (Join-Path $root 'VERSION') -Raw).Trim()
+$packAbi = if ($Abi -eq 'arm64-v8a') { 'arm64' } else { 'x86_64' }
+$packLock = Get-Content (Join-Path $root 'brawl_online.lock') -Raw | ConvertFrom-Json
+$packDir = Join-Path $build "pack\$Abi"
+if (Test-Path $packDir) { Remove-Item -Recurse -Force $packDir }
+New-Item -ItemType Directory -Force (Join-Path $packDir 'lib') | Out-Null
+Copy-Item (Join-Path $libDir 'libmain.so') (Join-Path $packDir 'lib')
+Copy-Item $assets (Join-Path $packDir 'runtime') -Recurse
+$packBytes = (Get-ChildItem -LiteralPath $packDir -Recurse -File | Measure-Object -Sum Length).Sum
+$packManifest = [ordered]@{ version = $packVersion; brawlOnline = $packLock.appVersion; protocol = $packLock.protocol;
+    packFormat = 1; abi = $Abi; unpackedBytes = [long]$packBytes } | ConvertTo-Json
+[IO.File]::WriteAllText((Join-Path $packDir 'manifest.json'), $packManifest)
+New-Item -ItemType Directory -Force (Join-Path $build 'apk') | Out-Null
+$packZip = Join-Path $build "apk\EmissaryRecomp-$packVersion-Android-$packAbi.zip"
+if (Test-Path $packZip) { Remove-Item -Force $packZip }
+# Entry by entry: Windows PowerShell's ZipFile.CreateFromDirectory names them with backslashes, which unzip as such.
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$packStream = [IO.File]::Open($packZip, [IO.FileMode]::CreateNew)
+$packArchive = New-Object IO.Compression.ZipArchive($packStream, [IO.Compression.ZipArchiveMode]::Create)
+try {
+    $packRoot = (Resolve-Path $packDir).Path.TrimEnd('\') + '\'
+    Get-ChildItem -LiteralPath $packDir -Recurse -File | ForEach-Object {
+        $name = $_.FullName.Substring($packRoot.Length).Replace('\', '/')
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($packArchive, $_.FullName, $name,
+            [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    }
+} finally {
+    $packArchive.Dispose()
+    $packStream.Dispose()
+}
+[IO.File]::WriteAllText((Join-Path $build 'apk\manifest-android.json'), $packManifest)
+'{0:N1} MB pack: {1}' -f ((Get-Item $packZip).Length / 1MB), $packZip
+if (-not $EmissaryInApk) {
+    # Out of the APK: every ABI's staged program (an earlier build's too) and the runtime's files.
+    Get-ChildItem (Join-Path $native 'jniLibs') -Recurse -Filter 'libmain.so' | Remove-Item -Force
+    Remove-Item -Recurse -Force $assets
+    'EmissaryRecomp: not in the APK (BrawlOnline downloads the pack)'
+}
 
 # 4. The APK. SDL's Java glue (app/src/main/java/org/libsdl/app) is SDL's own for the SDL aurora
 # vendors, with the port's changes marked "port change" (the 64 MB SDLThread stack the guest fibers
