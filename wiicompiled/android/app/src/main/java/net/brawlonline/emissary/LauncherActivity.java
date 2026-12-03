@@ -35,6 +35,7 @@ public final class LauncherActivity extends Activity {
 
     private WebView webView;
     private LauncherBridge bridge;
+    private AppUpdate update;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -101,6 +102,7 @@ public final class LauncherActivity extends Activity {
             }
         });
         setContentView(webView);
+        update = new AppUpdate(this);
         if (savedInstanceState == null) {
             webView.loadUrl(ORIGIN + "/index.html");
         } else {
@@ -179,6 +181,13 @@ public final class LauncherActivity extends Activity {
         super.onResume();
         hideSystemBars();
         if (bridge != null) bridge.onLauncherShown();
+        if (update != null) update.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        if (update != null) update.onPause();
+        super.onPause();
     }
 
     @Override
@@ -199,6 +208,7 @@ public final class LauncherActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (update != null) update.onDestroy();
         if (webView != null) webView.destroy();
         super.onDestroy();
     }

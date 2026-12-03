@@ -13,13 +13,18 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- AppUpdate: the app installs its own updates (Android asks the player to allow it once). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- With it, Android 12 and newer install the app's own updates without a second confirmation. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <application
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:theme="@style/GameTheme">
+        android:theme="@style/GameTheme"
+        android:networkSecurityConfig="@xml/network_security_config">
 
         <!-- The native runtime starts once per process; leaving the game ends the process. -->
         <!-- Its own process: quitting the game ends it and shows the launcher again (LauncherActivity). -->
@@ -68,5 +73,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- AppUpdate: Android's answers to an update's install (no window): the confirmation it may need. -->
+        <activity
+            android:name=".AppUpdate$Status"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

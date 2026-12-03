@@ -104,6 +104,32 @@ new app identity.
 file manager to install apps). The first start opens "Emissary setup": import your disc, then download Project+ or
 import an SD card. A phone needs arm64 and Android 11 or newer; the Galaxy S24 Ultra and Pixel 7 are tested.
 
+**Updates:** the app updates itself from these releases (`AppUpdate.java`). Each time the launcher shows (at most
+every 15 minutes) it reads the repository's releases (`EMISSARY_UPDATE_REPO`, which the workflow sets to its own
+repository; default kalomaze/EmissaryRecomp) and takes the newest `android-v*` one that is not a draft or
+prerelease, with its versionCode worked out from the tag as above. When that is newer than the app:
+
+- on Wi-Fi (an unmetered network) the APK downloads in the background; on mobile data the app asks first. A cut-off
+  download goes on from where it stopped the next time.
+- it is checked against the release's `SHA256SUMS`, and the APK against the app itself (same package, newer
+  versionCode, signed with the same key).
+- while no game runs (an install ends the app's processes), the launcher asks once each time it shows: "Install" hands
+  it to Android's installer. The first time, Android asks to let the app install apps ("Install unknown apps"), and
+  confirms the install itself. After that (the app is then the installer of record, and declares
+  `UPDATE_PACKAGES_WITHOUT_USER_ACTION`) an update installs on that one tap, without Android's "Do you want to update
+  this app?". The app closes to update and the player opens it again: Android blocks an app from opening itself
+  from the background (tested on the Galaxy S24 Ultra, Android 16, 2026-12-02).
+
+The launcher and the game are one APK, so one update brings both, and with them the online core matchmaking holds
+every build to. A copy signed with the debug key (a local build) can't take a release over it: it is told about each
+new release once and pointed to the release page (uninstall, then install the release).
+
+Testing an update without publishing: build a debug APK with `EMISSARY_UPDATE_FEED=http://127.0.0.1:8765/releases.json`
+in the environment (debug builds may read `http://127.0.0.1`, `src/debug/res/xml/network_security_config.xml`),
+install it, then serve a `releases.json` in GitHub's shape, naming a second build with a higher `-VersionCode`
+(`EmissaryRecomp-android-v<VERSION>-<n>-Android-arm64.apk`) and its `SHA256SUMS`, with `python -m http.server 8765`
+and `adb reverse tcp:8765 tcp:8765`.
+
 ## Playing
 
 The setup screen ("Emissary setup") imports the disc (.iso/.ciso/.wbfs) and an SD card image. Offline, any

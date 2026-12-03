@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's defaults (https only). The debug build's own copy (src/debug) also lets AppUpdate read a test feed on
+     the computer (adb reverse to 127.0.0.1). -->
+<network-security-config />
