@@ -1,0 +1,75 @@
+package net.brawlonline.emissary.dolphin;
+
+import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
+import android.os.Bundle;
+
+import org.dolphinemu.dolphinemu.DolphinApplication;
+import org.dolphinemu.dolphinemu.activities.EmulationActivity;
+import org.dolphinemu.dolphinemu.utils.DirectoryInitialization;
+
+import java.io.File;
+
+/**
+ * The app's Application: Dolphin's, which starts Dolphin (its native library, its directories) in Dolphin's own
+ * process (":dolphin") only: the launcher's and EmissaryRecomp's (":game") processes never load it. There Dolphin's
+ * user folder is the launcher's User folder (the app's net.brawlonline.emissary.Online.userDir), as the desktop
+ * launcher starts its Dolphin with -u <User>.
+ */
+public class BrawlOnlineApplication extends DolphinApplication {
+    /** DolphinPlayActivity's game marker (the app's DolphinEngine.RUNNING_MARKER). */
+    static final String RUNNING_MARKER = "dolphin-game-running";
+
+    static boolean isDolphinProcess() {
+        final String name = Application.getProcessName();
+        return name != null && name.endsWith(":dolphin");
+    }
+
+    @Override
+    protected boolean startsDolphin() {
+        return isDolphinProcess();
+    }
+
+    @Override
+    public void onCreate() {
+        if (isDolphinProcess()) {
+            DirectoryInitialization.setUserDirectoryOverride(userDir(this));
+            registerActivityLifecycleCallbacks(new GameEnd());
+        }
+        super.onCreate();
+    }
+
+    /** The app's GameActivity.dataDir: its internal files/data once made, else the external files folder. */
+    static File dataDir(Context context) {
+        final File internal = new File(context.getFilesDir(), "data");
+        final File external = context.getExternalFilesDir(null);
+        return internal.isDirectory() || external == null ? internal : external;
+    }
+
+    static File userDir(Context context) {
+        return new File(dataDir(context), "User");
+    }
+
+    static File runningMarker(Context context) {
+        return new File(context.getFilesDir(), RUNNING_MARKER);
+    }
+
+    /** A game's emulation screen closing ends "the game running" for the launcher (LauncherGame.gameRunning). */
+    private static final class GameEnd implements ActivityLifecycleCallbacks {
+        @Override
+        public void onActivityDestroyed(Activity activity) {
+            if (activity instanceof EmulationActivity && activity.isFinishing()) {
+                //noinspection ResultOfMethodCallIgnored
+                runningMarker(activity).delete();
+            }
+        }
+
+        @Override public void onActivityCreated(Activity a, Bundle b) {}
+        @Override public void onActivityStarted(Activity a) {}
+        @Override public void onActivityResumed(Activity a) {}
+        @Override public void onActivityPaused(Activity a) {}
+        @Override public void onActivityStopped(Activity a) {}
+        @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+    }
+}

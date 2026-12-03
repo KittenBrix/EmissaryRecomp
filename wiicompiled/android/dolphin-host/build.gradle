@@ -1,0 +1,28 @@
+// Brawl Online's Dolphin in the app (tools/android/build.ps1 -Dolphin): what the app needs around Dolphin's own
+// Android code (settings.gradle's :dolphin, brawlonline.net's dolphin/Source/Android/app as a library): its
+// process (":dolphin"), its user folder (the launcher's), the Play screen, and the manifest that puts Dolphin's
+// screens in that process without a second launcher icon.
+plugins {
+    id 'com.android.library'
+}
+
+android {
+    namespace 'net.brawlonline.emissary.dolphin'
+    compileSdk 37
+
+    defaultConfig {
+        minSdk 30
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    api project(':dolphin')
+    // What its own classes use of Dolphin's dependencies (Dolphin's activities are AppCompat ones).
+    implementation libs.androidx.appcompat
+    implementation libs.androidx.fragment.ktx
+}

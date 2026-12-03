@@ -243,6 +243,7 @@ public final class SetupActivity extends Activity {
                 if (!problem.isEmpty()) throw new IOException(problem);
                 disc.extract(partial, (done, total, path) ->
                         show("Extracting " + disc.title + " (revision " + disc.revision + ")\n" + done + " / " + total + "  " + path, done, total));
+                disc.writePartitionFiles(partial);
             }
         }
         deleteRecursively(target);

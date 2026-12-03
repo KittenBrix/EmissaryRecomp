@@ -130,6 +130,32 @@ install it, then serve a `releases.json` in GitHub's shape, naming a second buil
 (`EmissaryRecomp-android-v<VERSION>-<n>-Android-arm64.apk`) and its `SHA256SUMS`, with `python -m http.server 8765`
 and `adb reverse tcp:8765 tcp:8765`.
 
+## Dolphin in the app
+
+`tools/android/build.ps1 -Dolphin -BrawlOnline <brawlonline.net checkout>` builds Brawl Online's Dolphin into the app
+beside EmissaryRecomp (the checkout needs Dolphin's submodules; NDK 30 and SDK platform 37). The launcher's
+Settings > Game > "Play Project+ with" picks which one Play starts, as on the desktop.
+
+- **How it's built:** Dolphin's Android code (`dolphin/Source/Android/app`) is included as the library `:dolphin`
+  with its `library.gradle.kts`, which names its native library `libdolphin.so` (EmissaryRecomp's is `libmain.so`).
+  `dolphin-host` adds what the app needs around it. The app's build uses Dolphin's Android Gradle Plugin (9.2,
+  Gradle 9.6), Jetifier and core library desugaring.
+- **Its process and folder:** every Dolphin screen runs in `:dolphin` (EmissaryRecomp's game in `:game`), and
+  Dolphin starts only there (`BrawlOnlineApplication`). Its user folder is the launcher's `files/data/User`, as the
+  desktop starts its Dolphin with `-u`: the account, the launcher's `[Online]` settings, join-room.json and
+  game-status.json are the same files.
+- **Play:** `DolphinPlayActivity` writes what the desktop launcher passes on Dolphin's command line (the disc, the
+  online SD card, 16:9, logging) and boots Project+'s netplay launcher (`User/Launcher/`, fetched from P+'s release
+  with the card, or on the first Play of an older install). Dolphin plays the disc the setup screen imported: the
+  import keeps the partition's `ticket.bin`, `tmd.bin` and `cert.bin` beside `sys/` and `files/` (an older import
+  has to be done again). The first Play also gives Dolphin's Wii storage the Project+ save from the netplay save
+  template. Touch controls drive GameCube controller 1 (Dolphin's GameCube overlay).
+- **Settings > Dolphin:** Configure Dolphin opens Dolphin's main screen, where every one of its menus is (its
+  settings: Config, Graphics, GameCube and Wii input with each controller's mappings; and its tools: Wii save import,
+  system update, Netplay, user data, About), as the desktop opens Dolphin's main window. Open settings folder opens
+  its User data screen. Soft reset clears its cache; hard reset also its settings, game settings and logs (not the
+  `Online` folder EmissaryRecomp shares).
+
 ## Playing
 
 The setup screen ("Emissary setup") imports the disc (.iso/.ciso/.wbfs) and an SD card image. Offline, any

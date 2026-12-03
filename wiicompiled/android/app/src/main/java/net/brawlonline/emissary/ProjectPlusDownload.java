@@ -51,6 +51,9 @@ final class ProjectPlusDownload {
     private static final String DIRECTORY_SHA256 = "56becf48efd9d600822a63244a1be7248a5cf14cdbb37d4af8263aa4739e998e";
     private static final String CARD_ENTRY = "user/Wii/sd.raw";
     private static final String SAVE_PREFIX = "Sys/NetplaySave/";
+    /** What Dolphin boots for Project+ (the desktop launcher's &lt;User&gt;/Launcher/, pplus_release.ts). */
+    static final String[] LAUNCHER_DOLS = {
+            "user/Launcher/Project+ Netplay Launcher.dol", "user/Launcher/Project+ Offline Launcher.dol"};
     static final String PLUGIN_ASSET = "plugins/PPOnline.rel", PLUGIN_MANIFEST_ASSET = "plugins/PPOnline.json";
 
     /** Bytes downloaded and written, about: the card's compressed size, and the card. */
@@ -142,6 +145,9 @@ final class ProjectPlusDownload {
         if (!savePartial.renameTo(saveDir)) throw new IOException("cannot move the netplay save into place");
         if (!Online.hasNetplaySave(c)) throw new IOException("the release's save template has no Brawl save");
 
+        progress.update("Getting Project+'s launchers for Dolphin", 0, 0);
+        launcherDols(entries, Online.dolphinLaunchers(c));
+
         downloadCard(card, partial, progress, cancel);
 
         progress.update("Putting Brawl Online's plugin on the SD card", 0, 0);
@@ -155,6 +161,39 @@ final class ProjectPlusDownload {
         }
         Log.i(TAG, "Project+ " + RELEASE + " SD card with the plugin (" + plugin.length + " bytes) made");
         return partial;
+    }
+
+    /** Project+'s launcher DOLs alone (an install from before the app had Dolphin): into `dir`. */
+    static void launcherDols(File dir) throws IOException {
+        final byte[] directory = fetch(DIRECTORY_OFFSET, DIRECTORY_SIZE);
+        if (!sha256(directory).equals(DIRECTORY_SHA256)) throw new IOException("Project+'s release is not the expected one");
+        launcherDols(parseDirectory(directory), dir);
+    }
+
+    private static void launcherDols(List<Entry> entries, File dir) throws IOException {
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        for (String name : LAUNCHER_DOLS) {
+            Entry dol = null;
+            for (Entry e : entries) if (e.name.equals(name)) dol = e;
+            if (dol == null) throw new IOException("Project+'s release has no " + name);
+            final byte[] local = fetch(dol.headerOffset, 30);
+            if (u32(local, 0) != 0x04034b50L) throw new IOException("bad entry " + name);
+            final int at = 30 + u16(local, 26) + u16(local, 28);
+            final byte[] span = fetch(dol.headerOffset, at + (int) dol.compressedSize);
+            final byte[] bytes = dol.method == 0
+                    ? java.util.Arrays.copyOfRange(span, at, at + (int) dol.compressedSize)
+                    : inflate(span, at, (int) dol.compressedSize, (int) dol.size);
+            final CRC32 crc = new CRC32();
+            crc.update(bytes);
+            if (bytes.length != dol.size || crc.getValue() != dol.crc) throw new IOException("damaged: " + name);
+            final File out = new File(dir, name.substring(name.lastIndexOf('/') + 1));
+            final File partial = new File(out.getPath() + ".partial");
+            try (OutputStream o = new FileOutputStream(partial)) {
+                o.write(bytes);
+            }
+            if (!partial.renameTo(out)) throw new IOException("cannot move " + out.getName() + " into place");
+        }
     }
 
     /** The plugin in the APK, checked against its manifest (as the launcher's sd_card.ts loadPlugin does). */

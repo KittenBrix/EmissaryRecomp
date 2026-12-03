@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dolphin in the Brawl Online app. Dolphin's own manifest (dolphin/Source/Android/app) is merged below this one:
+     every screen, service and provider of Dolphin's runs in its own process (":dolphin", as EmissaryRecomp's game
+     runs in ":game"), the app keeps its one launcher icon (Dolphin's MAIN/LAUNCHER, TV launcher and link filters are
+     removed), and the app's Application is BrawlOnlineApplication (Dolphin's, started in ":dolphin" only). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Dolphin's Android TV launcher: not a TV app. -->
+    <uses-feature android:name="android.software.leanback" android:required="false" tools:replace="android:required" />
+
+    <application
+        android:name="net.brawlonline.emissary.dolphin.BrawlOnlineApplication"
+        tools:replace="android:name">
+
+        <!-- Play: the game's settings set in Dolphin's process, the screen turned, then Project+'s launcher booted
+             (DolphinPlayActivity). Opaque: a translucent screen cannot turn the screen. -->
+        <activity
+            android:name="net.brawlonline.emissary.dolphin.DolphinPlayActivity"
+            android:process=":dolphin"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <activity android:name="org.dolphinemu.dolphinemu.ui.main.MainActivity" android:process=":dolphin"
+            android:exported="false" tools:replace="android:exported">
+            <intent-filter tools:node="removeAll" />
+        </activity>
+        <activity android:name="org.dolphinemu.dolphinemu.ui.main.TvMainActivity" android:process=":dolphin"
+            android:exported="false" tools:replace="android:exported">
+            <intent-filter tools:node="removeAll" />
+        </activity>
+        <activity android:name="org.dolphinemu.dolphinemu.activities.AppLinkActivity" android:process=":dolphin"
+            android:exported="false" tools:replace="android:exported">
+            <intent-filter tools:node="removeAll" />
+        </activity>
+        <activity android:name="org.dolphinemu.dolphinemu.activities.CustomFilePickerActivity" android:process=":dolphin" />
+        <activity android:name="org.dolphinemu.dolphinemu.features.settings.ui.SettingsActivity" android:process=":dolphin" />
+        <activity android:name="org.dolphinemu.dolphinemu.features.cheats.ui.CheatsActivity" android:process=":dolphin" />
+        <activity android:name="org.dolphinemu.dolphinemu.activities.EmulationActivity" android:process=":dolphin" />
+        <activity android:name="org.dolphinemu.dolphinemu.activities.ConvertActivity" android:process=":dolphin" />
+        <activity android:name="org.dolphinemu.dolphinemu.activities.UserDataActivity" android:process=":dolphin" />
+        <activity android:name="org.dolphinemu.dolphinemu.features.netplay.ui.NetplaySetupActivity" android:process=":dolphin" />
+        <activity android:name="org.dolphinemu.dolphinemu.features.netplay.ui.NetplayActivity" android:process=":dolphin" />
+        <activity android:name="org.dolphinemu.dolphinemu.features.riivolution.ui.RiivolutionBootActivity" android:process=":dolphin" />
+        <service android:name="org.dolphinemu.dolphinemu.services.SyncChannelJobService" android:process=":dolphin" />
+        <service android:name="org.dolphinemu.dolphinemu.services.SyncProgramsJobService" android:process=":dolphin" />
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.filesprovider"
+            android:process=":dolphin" />
+        <provider android:name="org.dolphinemu.dolphinemu.features.DocumentProvider" android:authorities="${applicationId}.user"
+            android:process=":dolphin" />
+    </application>
+</manifest>

@@ -4,7 +4,8 @@ plugins {
 
 android {
     namespace 'net.brawlonline.emissary'
-    compileSdk 35
+    // 37: Dolphin's Android code (-Dolphin) is built against it.
+    compileSdk 37
 
     defaultConfig {
         applicationId 'net.brawlonline.emissary'
@@ -65,6 +66,8 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+        // Brawl Online's Dolphin (-Dolphin) needs Java's newer library APIs on older Androids.
+        coreLibraryDesugaringEnabled findProject(':dolphin-host') != null
     }
 
     sourceSets {
@@ -76,10 +79,18 @@ android {
         }
     }
 
-    packagingOptions {
+    packaging {
         jniLibs {
             // Keep libmain.so uncompressed and page-aligned in the APK so it is mapped in place.
             useLegacyPackaging false
         }
+    }
+}
+
+dependencies {
+    // Brawl Online's Dolphin (settings.gradle: tools/android/build.ps1 -Dolphin).
+    if (findProject(':dolphin-host') != null) {
+        implementation project(':dolphin-host')
+        coreLibraryDesugaring libs.desugar.jdk.libs
     }
 }

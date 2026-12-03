@@ -35,6 +35,10 @@ final class LauncherGame {
     private LauncherGame() {}
 
     private static volatile boolean gameStarted;
+    /** Configure Dolphin opened Dolphin's own screens: the launcher back in front means they closed. */
+    private static volatile boolean configuring;
+    /** Re-checks of a game that may just have closed (onLauncherShown). */
+    private static int closeChecks;
     /** What the last start was: "netplay" (Play) or "playback" (a spectated game, a replay). */
     private static volatile String gameKind = "netplay";
 
@@ -65,10 +69,34 @@ final class LauncherGame {
         bridge.handle("listNetplayNetworks", p -> new JSONObject().put("networks", new JSONArray()));
         bridge.handle("getChatKey", p -> new JSONObject().put("chatKey", JSONObject.NULL));
         bridge.handle("setChatKey", p -> new JSONObject().put("chatKey", JSONObject.NULL));
-        // Configure Dolphin: the app's own settings (the setup screen: disc, card, driver).
+        // Configure Dolphin: Dolphin's own main screen, where all its menus are (settings, controllers, graphics,
+        // tools), as the desktop opens Dolphin's main window. A build without Dolphin: the app's setup screen (disc,
+        // card, driver).
         bridge.handle("configureDolphin", p -> {
+            final Intent screen = DolphinEngine.available(c)
+                    ? DolphinEngine.configureIntent(c)
+                    : new Intent(c, SetupActivity.class).putExtra("setup", true);
+            configuring = DolphinEngine.available(c);
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(screen));
+            return success();
+        });
+
+        // Settings > Dolphin's other buttons (dolphin/setup.ts on the desktop), for the Dolphin in this app.
+        // Open Settings Folder: Dolphin's User data screen (where its folder is, open in the Files app).
+        bridge.handle("openDolphinSettingsFolder", p -> {
+            requireDolphin(c);
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
-                    new Intent(c, SetupActivity.class).putExtra("setup", true)));
+                    new Intent().setClassName(c, DolphinEngine.USER_DATA_ACTIVITY)));
+            return success();
+        });
+        // Soft reset: its cache (shaders, game list). Hard reset: also its settings, game settings and logs; not the
+        // Online folder, which EmissaryRecomp shares here (the account, the launcher's files).
+        bridge.handle("softResetDolphin", p -> {
+            DolphinEngine.reset(c, false);
+            return success();
+        });
+        bridge.handle("hardResetDolphin", p -> {
+            DolphinEngine.reset(c, true);
             return success();
         });
 
@@ -105,8 +133,22 @@ final class LauncherGame {
                         new Intent(c, SetupActivity.class).putExtra("setup", true)));
                 throw new IOException("Project+ is not set up on this phone yet: the setup screen can download it.");
             }
-            gameStarted = true;
             gameKind = "netplay";
+            // Settings > Game > "Play Project+ with" (the desktop's playProjectPlusWith): Dolphin or EmissaryRecomp.
+            if (playsWithDolphin(bridge)) {
+                if (!DolphinEngine.available(c)) {
+                    throw new IOException("This build of the app has no Dolphin: pick EmissaryRecomp in Settings > Game.");
+                }
+                DolphinEngine.prepare(c);
+                gameStarted = true;
+                closeChecks = 0;
+                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(DolphinEngine.playIntent(c)));
+                return new JSONObject().put("status", "started");
+            }
+            // Dolphin's process idle since Configure or its last game: its memory goes back before EmissaryRecomp's.
+            if (DolphinEngine.available(c) && !DolphinEngine.gameRunning(c)) DolphinEngine.close(c);
+            gameStarted = true;
+            closeChecks = 0;
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(new Intent(c, GameActivity.class)));
             return new JSONObject().put("status", "started");
         });
@@ -117,6 +159,7 @@ final class LauncherGame {
                 throw new SecurityException("the comm file is outside the app's files");
             }
             gameStarted = true;
+            closeChecks = 0;
             gameKind = "playback";
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
                     new Intent(c, GameActivity.class).putExtra(GameActivity.EXTRA_REPLAY_COMM, comm.getPath())));
@@ -169,7 +212,26 @@ final class LauncherGame {
 
     /** The launcher came back: after Play, the game closed (the desktop's netplay Dolphin CLOSED event). */
     static void onLauncherShown(LauncherBridge bridge) {
-        if (!gameStarted || gameRunning(bridge.context())) return;
+        if (configuring) {
+            // The desktop's Dolphin closing after Configure (its CLOSED event): the settings page's buttons again.
+            configuring = false;
+            try {
+                bridge.emit("dolphin_dolphinEvent", new JSONObject().put("type", "CLOSED")
+                        .put("dolphinType", "netplay").put("exitCode", 0));
+            } catch (JSONException ignored) {
+            }
+        }
+        if (!gameStarted) return;
+        if (gameRunning(bridge.context())) {
+            // A game screen that just closed is destroyed only after this one resumed (its process, its marker go
+            // a moment later): look again for a few seconds before taking it for still running.
+            if (closeChecks < 10) {
+                closeChecks++;
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> onLauncherShown(bridge), 500);
+            }
+            return;
+        }
+        closeChecks = 0;
         gameStarted = false;
         try {
             final JSONObject event = new JSONObject();
@@ -182,8 +244,18 @@ final class LauncherGame {
         }
     }
 
+    private static void requireDolphin(Context c) throws IOException {
+        if (!DolphinEngine.available(c)) throw new IOException("This build of the app has no Dolphin.");
+    }
+
+    /** The launcher's "Play Project+ with" is Dolphin (default: EmissaryRecomp, src/android/default_settings.ts). */
+    static boolean playsWithDolphin(LauncherBridge bridge) {
+        return "dolphin".equals(bridge.settings.value("playProjectPlusWith"));
+    }
+
     /** Ends the game's process (Close after spectating, a playback stopped from the launcher). */
     static void closeGame(Context c) {
+        if (DolphinEngine.gameRunning(c)) DolphinEngine.close(c);
         final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
         if (am == null || am.getRunningAppProcesses() == null) return;
         for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
@@ -192,6 +264,7 @@ final class LauncherGame {
     }
 
     static boolean gameRunning(Context c) {
+        if (DolphinEngine.gameRunning(c)) return true;
         final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
         if (am == null || am.getRunningAppProcesses() == null) return false;
         for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {

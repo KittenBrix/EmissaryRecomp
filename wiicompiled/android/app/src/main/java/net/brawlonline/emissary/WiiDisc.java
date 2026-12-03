@@ -36,6 +36,7 @@ final class WiiDisc implements Closeable {
     private final Container disc;
     private final byte[] titleKey;
     private final long dataBase;
+    private final long dataPartition;
     private long cachedCluster = -1;
     private byte[] cachedPlain = new byte[0];
 
@@ -52,19 +53,20 @@ final class WiiDisc implements Closeable {
         if (!gameId.matches("[0-9A-Z]{6}")) throw new IOException("This file is not a Wii disc image.");
 
         // Partition table: four groups of (count, table offset >> 2); type 0 is the game data.
-        long dataPartition = -1;
-        for (int g = 0; g < 4 && dataPartition < 0; g++) {
+        long partition = -1;
+        for (int g = 0; g < 4 && partition < 0; g++) {
             final byte[] group = disc.read(0x40000 + g * 8L, 8);
             final long count = u32(group, 0), table = u32(group, 4);
             for (long i = 0; i < count && i < 64; i++) {
                 final byte[] entry = disc.read((table << 2) + i * 8, 8);
                 if (u32(entry, 4) == 0) {
-                    dataPartition = u32(entry, 0) << 2;
+                    partition = u32(entry, 0) << 2;
                     break;
                 }
             }
         }
-        if (dataPartition < 0) throw new IOException("The image has no game data partition.");
+        if (partition < 0) throw new IOException("The image has no game data partition.");
+        dataPartition = partition;
 
         final byte[] ticket = disc.read(dataPartition, 0x2C0);
         if (ticket[0x1F1] != 0) throw new IOException("Only discs using common key 0 are supported.");
@@ -88,6 +90,31 @@ final class WiiDisc implements Closeable {
             return "That is Super Smash Bros. Brawl USA revision " + revision + "; revisions 1 and 2 work.";
         }
         return "";
+    }
+
+    /**
+     * The data partition's ticket.bin, tmd.bin and cert.bin (its header, not encrypted), written beside sys/ and
+     * files/: with them the folder is Dolphin's extracted Wii disc (DiscIO/DirectoryBlob.cpp), so the app's Dolphin
+     * boots the disc this import made (sys/main.dol) instead of needing the image again.
+     */
+    void writePartitionFiles(File outDir) throws IOException {
+        final byte[] header = disc.read(dataPartition, 0x2C0);
+        final long tmdSize = u32(header, 0x2A4), tmdOff = u32(header, 0x2A8) << 2;
+        final long certSize = u32(header, 0x2AC), certOff = u32(header, 0x2B0) << 2;
+        if (tmdSize == 0 || tmdSize > 0x10000 || certSize == 0 || certSize > 0x10000) {
+            throw new IOException("The data partition's TMD or certificates are not where its header says.");
+        }
+        //noinspection ResultOfMethodCallIgnored
+        outDir.mkdirs();
+        writeAll(new File(outDir, "ticket.bin"), java.util.Arrays.copyOf(header, 0x2A4));
+        writeAll(new File(outDir, "tmd.bin"), disc.read(dataPartition + tmdOff, (int) tmdSize));
+        writeAll(new File(outDir, "cert.bin"), disc.read(dataPartition + certOff, (int) certSize));
+    }
+
+    private static void writeAll(File file, byte[] bytes) throws IOException {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+            out.write(bytes);
+        }
     }
 
     /** Writes sys/ and files/ under outDir. Returns the number of files written. */

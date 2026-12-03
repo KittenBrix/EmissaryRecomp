@@ -65,6 +65,9 @@ final class Online {
 
     static File netplaySave(Context c) { return new File(GameActivity.dataDir(c), "NetplaySave"); }
 
+    /** Project+'s launcher DOLs, where the desktop launcher puts them for its Dolphin (User/Launcher). */
+    static File dolphinLaunchers(Context c) { return new File(userDir(c), "Launcher"); }
+
     static File card(Context c) { return new File(GameActivity.dataDir(c), "sd.raw"); }
 
     /** Written when an imported card has the plugin and the netplay codeset (the card's check is slow to repeat). */
