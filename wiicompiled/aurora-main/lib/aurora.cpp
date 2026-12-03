@@ -723,6 +723,7 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
         windowCreated = true;
       } else {
         rememberGraphicsError();
+        gpu::shutdown();
         window::destroy_window();
       }
     } else {
@@ -742,14 +743,21 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
   if (!windowCreated) {
     std::vector<AuroraBackend> order(PreferredBackendOrder.begin(), PreferredBackendOrder.end());
     if (requestedBackend == BACKEND_AUTO && automatic_prefers_d3d12()) {
-      Log.info("Automatic graphics backend: Direct3D 12 first (Vulkan lost its device twice in one run on this PC; {})",
+      Log.info("Automatic graphics backend: Direct3D 12 first (Vulkan failed on this PC before; {})",
                automatic_backend_file());
       std::stable_partition(order.begin(), order.end(), [](AuroraBackend b) { return b == BACKEND_D3D12; });
     }
+    // The backend asked for by name already failed above: not again (a second Vulkan swapchain after a failed one is
+    // where a broken overlay layer made the Vulkan loader abort the game, bug report #425).
+    if (requestedBackend != BACKEND_AUTO) {
+      std::erase(order, requestedBackend);
+    }
+    bool vulkanFailed = false;
     for (const auto backendType : order) {
       selectedBackend = backendType;
       if (!window::create_window(selectedBackend)) {
         rememberGraphicsError();
+        vulkanFailed = vulkanFailed || backendType == BACKEND_VULKAN;
         continue;
       }
       if (gpu::initialize(selectedBackend)) {
@@ -757,9 +765,26 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
         break;
       } else {
         rememberGraphicsError();
+        vulkanFailed = vulkanFailed || backendType == BACKEND_VULKAN;
+        // The failed device goes with its window. Kept, it was the device the next backend's gpu::initialize took
+        // (it makes one only when there is none): Direct3D 12 was never tried, the same Vulkan device claimed the
+        // new window, and with RivaTuner/Overwolf/FPS Monitor's Vulkan layers in the game that second swapchain
+        // made the Vulkan loader abort (0xc0000409, bug report #425: "vkCreateSwapchainKHR Terminator: device
+        // handle").
+        gpu::shutdown();
         window::destroy_window();
       }
     }
+#if defined(_WIN32)
+    // Vulkan gave no picture in the window and Direct3D 12 did: Automatic starts on Direct3D 12 on this PC from now
+    // on, as after two Vulkan device losses, so no later start goes through the failing Vulkan swapchain again.
+    if (windowCreated && vulkanFailed && requestedBackend == BACKEND_AUTO && selectedBackend == BACKEND_D3D12) {
+      remember_automatic_d3d12();
+      Log.error("Vulkan could not start here ({}): this run is on Direct3D 12, and Automatic picks it first on this "
+                "PC from now on ({})",
+                firstGraphicsError, automatic_backend_file());
+    }
+#endif
   }
 
   if (!windowCreated) {
@@ -1900,6 +1925,17 @@ std::vector<PresentationJob> encode_sealed_frame_impl(gfx::SealedFrame& sealedFr
     gfx::g_stats.presentedFrameCount = n + 1;
     gfx::g_stats.interpolatedFrameCount = n;
     return presentationJobs;
+  }
+
+  // The present hold for a paced frame with Interpolate's slots: they start their lead after the frame's due time plus
+  // the recent frames' lateness, not after the moment it was ready, so each frame's group keeps a field from the last
+  // whatever the frame cost (on a G-Sync / FreeSync screen each gap is a refresh's length: uneven gaps flicker, bug
+  // report #428).
+  if (ctx.sealAnchored && ctx.interpolationActive && ctx.dueNanos != 0) {
+    const auto held = g_presentHold.until(ctx.dueNanos, PresentClock::now());
+    ctx.scheduleBaseNanos = (std::max)(
+        ctx.scheduleBaseNanos,
+        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(held.time_since_epoch()).count()));
   }
 
   if (ctx.replayInterpolatedFrames) {

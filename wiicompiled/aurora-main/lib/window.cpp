@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "exclusive_mode.hpp"
 
 #ifdef AURORA_ENABLE_GX
 #include "imgui.hpp"
@@ -772,12 +773,14 @@ void set_display_mode(AuroraDisplayMode mode) {
     const SDL_DisplayMode* desktop = display != 0 ? SDL_GetDesktopDisplayMode(display) : nullptr;
     const uint32_t interpolationFps = aurora_get_frame_interpolation_fps();
     const float targetHz = interpolationFps > 60 ? static_cast<float>(interpolationFps) : 60.0f;
-    SDL_DisplayMode closest{};
-    if (desktop == nullptr ||
-        !SDL_GetClosestFullscreenDisplayMode(display, desktop->w, desktop->h, targetHz, true, &closest)) {
+    if (desktop == nullptr) {
       Log.warn("No exclusive fullscreen mode near {:.0f} Hz is available: {}", targetHz, SDL_GetError());
       return;
     }
+    int modeCount = 0;
+    SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(display, &modeCount);
+    const SDL_DisplayMode closest = pick_exclusive_mode(modes, modeCount, *desktop, targetHz);
+    SDL_free(modes);
     const SDL_DisplayMode* active = SDL_GetWindowFullscreenMode(g_window);
     if (mode == currentMode && active != nullptr && active->w == closest.w && active->h == closest.h &&
         active->refresh_rate == closest.refresh_rate) {
@@ -793,7 +796,8 @@ void set_display_mode(AuroraDisplayMode mode) {
       success = SDL_SetWindowFullscreen(g_window, true);
     }
     if (success) {
-      Log.info("Exclusive fullscreen requested at {}x{} {:.3f} Hz", closest.w, closest.h, closest.refresh_rate);
+      Log.info("Exclusive fullscreen requested at {}x{} {:.3f} Hz (desktop {:.3f} Hz)", closest.w, closest.h,
+               closest.refresh_rate, desktop->refresh_rate);
     }
   }
 
