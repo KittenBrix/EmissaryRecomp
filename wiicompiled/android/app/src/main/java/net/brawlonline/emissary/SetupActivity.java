@@ -43,7 +43,7 @@ import java.nio.channels.FileChannel;
  * Project+'s release with Brawl Online's plugin put on the card ({@link ProjectPlusDownload}), or imported (the PC
  * launcher's pponline-sd/sd.raw and netplay/User/NetplaySave folder); and the account, signed in here.</li>
  * </ul>
- * With a disc already imported the game starts straight away; the "Emissary setup" launcher icon (or the
+ * With a disc already imported the game starts straight away; the "BrawlOnline setup" launcher icon (or the
  * extra "setup") shows this screen again.
  */
 public final class SetupActivity extends Activity {
@@ -86,7 +86,7 @@ public final class SetupActivity extends Activity {
         column.setGravity(Gravity.CENTER_HORIZONTAL);
 
         final TextView title = new TextView(this);
-        title.setText("Emissary");
+        title.setText("BrawlOnline");
         title.setTextSize(28);
         title.setTextColor(Color.WHITE);
         column.addView(title);

@@ -132,9 +132,14 @@ and `adb reverse tcp:8765 tcp:8765`.
 
 ## Dolphin in the app
 
-`tools/android/build.ps1 -Dolphin -BrawlOnline <brawlonline.net checkout>` builds Brawl Online's Dolphin into the app
-beside EmissaryRecomp (the checkout needs Dolphin's submodules; NDK 30 and SDK platform 37). The launcher's
-Settings > Game > "Play Project+ with" picks which one Play starts, as on the desktop.
+The app is BrawlOnline (its package stays net.brawlonline.emissary, so installs update in place): Brawl Online's
+launcher with both of its game modes, EmissaryRecomp and Brawl Online's Dolphin. The launcher's Settings > Game >
+"Play Project+ with" picks which one Play starts, as on the desktop.
+
+`tools/android/build.ps1` builds Dolphin in from a brawlonline.net checkout (with Dolphin's submodules; NDK 30 and SDK
+platform 37): `-Dolphin <checkout>`, else BRAWL_ONLINE_DOLPHIN, else `-BrawlOnline` when it is a checkout, else
+`..\bo-android-platform`. `-NoDolphin` makes an EmissaryRecomp-only app, quicker to build for work on the game alone.
+The Android workflow builds it from the launcher's repository and ref.
 
 - **How it's built:** Dolphin's Android code (`dolphin/Source/Android/app`) is included as the library `:dolphin`
   with its `library.gradle.kts`, which names its native library `libdolphin.so` (EmissaryRecomp's is `libmain.so`).

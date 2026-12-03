@@ -1,5 +1,6 @@
-# The Android app's APK (docs/android.md, "Releases"): arm64-v8a, with Brawl Online's launcher (the android-launcher
-# branch of brawlonline.net, built here) and its game plugin, signed with the release key, published as the GitHub
+# The Android app's APK (docs/android.md, "Releases"): BrawlOnline, arm64-v8a, with Brawl Online's launcher (the
+# android-launcher branch of brawlonline.net, built here), its game plugin and its Dolphin beside EmissaryRecomp,
+# signed with the release key, published as the GitHub
 # release android-v<VERSION>[-<n>] with the file EmissaryRecomp-<tag>-Android-arm64.apk and SHA256SUMS. Never
 # /releases/latest: that stays the desktop release launchers install.
 #
@@ -226,11 +227,27 @@ jobs:
             wiicompiled/Dependencies
           key: toolchain-${{ hashFiles('wiicompiled/Launcher/Prepare-PortableTools.ps1', 'wiicompiled/Launcher/Prepare-Dependencies.ps1') }}
 
+      # Brawl Online's Dolphin, which the app carries beside EmissaryRecomp: the launcher's repository and ref (as the
+      # launcher job's), with Dolphin's submodules but the Windows-only ones (Qt, FFmpeg's binaries, WIL).
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.BRAWL_LAUNCHER_REPO || 'KittenBrix/brawlonline.net' }}
+          ref: ${{ inputs.launcher_ref || vars.BRAWL_LAUNCHER_REF || 'android-launcher' }}
+          path: brawlonline
+          persist-credentials: false
+      - name: Dolphin's submodules
+        working-directory: brawlonline
+        run: |
+          subs=$(git submodule status -- dolphin/Externals | awk '{print $2}' | grep -vE 'Externals/(Qt|FFmpeg-bin|wil)$')
+          git -c protocol.file.allow=always submodule update --init --recursive --jobs 8 -- $subs
+          git submodule status -- dolphin/Externals | grep -c '^ ' | xargs echo "Dolphin submodules checked out:"
+
       - name: Android NDK
         shell: pwsh
         run: |
           $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
-          "y`n" * 20 | & $sdkmanager --install "ndk;$env:NDK_VERSION" 'platforms;android-35' 'build-tools;35.0.0' | Select-Object -Last 3
+          # NDK 30, platform 37 and CMake 3.31: Brawl Online's Dolphin (dolphin/Source/Android/app/library.gradle.kts).
+          "y`n" * 20 | & $sdkmanager --install "ndk;$env:NDK_VERSION" 'ndk;30.0.15729638' 'platforms;android-35' 'platforms;android-37.0' 'build-tools;35.0.0' 'build-tools;37.0.0' 'cmake;3.31.6' | Select-Object -Last 3
           if (-not (Test-Path (Join-Path $env:ANDROID_HOME "ndk\$env:NDK_VERSION\build\cmake\android.toolchain.cmake"))) { throw 'NDK not installed' }
 
       - uses: actions/download-artifact@v4
@@ -271,6 +288,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File tools/android/build.ps1 -Abi arm64-v8a -ApkAbis arm64-v8a `
             -Release -Jobs 4 -Game $env:EMISSARY_GAME -Sdk $env:ANDROID_HOME -Jdk $env:JAVA_HOME `
             -LauncherBundle "$env:RUNNER_TEMP\launcher-android" -Plugins "$env:RUNNER_TEMP\plugins" `
+            -Dolphin "$env:GITHUB_WORKSPACE\brawlonline" `
             -VersionName $env:VERSION_NAME -VersionCode $env:VERSION_CODE
           if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed ($LASTEXITCODE)" }
           New-Item -ItemType Directory -Force out | Out-Null

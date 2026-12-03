@@ -204,7 +204,7 @@ final class AppUpdate {
             if (!r.tag.equals(prefs.getString("told", null))) {
                 prefs.edit().putString("told", r.tag).apply();
                 show(new AlertDialog.Builder(activity)
-                        .setTitle("EmissaryRecomp " + r.version() + " is out")
+                        .setTitle("BrawlOnline " + r.version() + " is out")
                         .setMessage("This copy is a local build, signed with a debug key, so it can't update itself. "
                                 + "To get releases from now on, uninstall it and install the release's APK.")
                         .setPositiveButton("Open the release", (d, w) -> openPage(r))
@@ -220,7 +220,7 @@ final class AppUpdate {
         } else if (!r.tag.equals(declined)) {
             show(new AlertDialog.Builder(activity)
                     .setTitle("Update available")
-                    .setMessage("EmissaryRecomp " + r.version() + " is out (" + megabytes(r.apkSize)
+                    .setMessage("BrawlOnline " + r.version() + " is out (" + megabytes(r.apkSize)
                             + "). You're on mobile data: download it now?")
                     .setPositiveButton("Download", (d, w) -> download(r))
                     .setNegativeButton("On Wi-Fi", (d, w) -> declined = r.tag));
@@ -252,7 +252,7 @@ final class AppUpdate {
     private void download(Release r) {
         state = State.DOWNLOADING;
         deleteDownloads(r);
-        toast("Downloading EmissaryRecomp " + r.version() + " (" + megabytes(r.apkSize) + ")");
+        toast("Downloading BrawlOnline " + r.version() + " (" + megabytes(r.apkSize) + ")");
         new Thread(() -> {
             String error = null;
             final File part = new File(updateDir(), r.apkName + ".part");
@@ -332,7 +332,7 @@ final class AppUpdate {
                 file.delete();
                 if (signedOtherwise) {
                     show(new AlertDialog.Builder(activity)
-                            .setTitle("EmissaryRecomp " + r.version() + " can't update this copy")
+                            .setTitle("BrawlOnline " + r.version() + " can't update this copy")
                             .setMessage("The release is signed with another key than this copy of the app, so Android "
                                     + "won't install it over it. Uninstall this one, then install the release's APK.")
                             .setPositiveButton("Open the release", (d, w) -> openPage(r))
@@ -381,7 +381,7 @@ final class AppUpdate {
         if (release.tag.equals(declined)) return;
         show(new AlertDialog.Builder(activity)
                 .setTitle("Update ready")
-                .setMessage("EmissaryRecomp " + release.version() + " is downloaded. Installing closes the app for a "
+                .setMessage("BrawlOnline " + release.version() + " is downloaded. Installing closes the app for a "
                         + "moment; open it again when it's done.")
                 .setPositiveButton("Install", (d, w) -> install())
                 .setNegativeButton("Later", (d, w) -> declined = release.tag));

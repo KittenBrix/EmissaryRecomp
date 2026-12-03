@@ -69,7 +69,7 @@
         <activity-alias
             android:name=".Setup"
             android:targetActivity=".SetupActivity"
-            android:label="Emissary setup"
+            android:label="BrawlOnline setup"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

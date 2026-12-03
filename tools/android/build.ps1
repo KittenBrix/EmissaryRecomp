@@ -43,10 +43,12 @@ param(
     # every ABI built so far, and a device runs its preferred one.
     [ValidateSet('arm64-v8a', 'x86_64')] [string]$Abi = 'arm64-v8a',
     [string]$BrawlOnline = 'lock',
-    # Brawl Online's Dolphin in the app beside EmissaryRecomp (the launcher's "Play Project+ with" picks one): built
-    # from -BrawlOnline's checkout (its dolphin/Source/Android, with Dolphin's submodules), with NDK 30 and SDK platform
-    # 37 (dolphin/Source/Android/app/library.gradle.kts). Needs -BrawlOnline to be a checkout, not 'lock'.
-    [switch]$Dolphin,
+    # Brawl Online's Dolphin, which the app carries beside EmissaryRecomp (the launcher's "Play Project+ with" picks one):
+    # a brawlonline.net checkout with Dolphin's Android library build (dolphin/Source/Android/app/library.gradle.kts)
+    # and Dolphin's submodules; built with NDK 30 and SDK platform 37. Default: BRAWL_ONLINE_DOLPHIN, else -BrawlOnline
+    # when it is a checkout, else ..\bo-android-platform. -NoDolphin: an EmissaryRecomp-only app (quicker to build).
+    [string]$Dolphin = $env:BRAWL_ONLINE_DOLPHIN,
+    [switch]$NoDolphin,
     # The ABIs the APK packs (staged ones only): 'arm64-v8a' alone makes a phone-only APK about half the size.
     [string]$ApkAbis = 'arm64-v8a,x86_64',
     # Default: D:\WinPrograms\Android\{sdk,jdk17} when there, else ANDROID_HOME / ANDROID_SDK_ROOT and
@@ -309,13 +311,20 @@ $variant = if ($Release) { 'release' } else { 'debug' }
 $task = if ($Release) { 'assembleRelease' } else { 'assembleDebug' }
 if (-not $VersionName) { $VersionName = (Get-Content (Join-Path $root 'VERSION') -Raw).Trim() }
 $gradleArgs = "-Pabis=$ApkAbis -PversionName=$VersionName" + $(if ($VersionCode -gt 0) { " -PversionCode=$VersionCode" } else { '' })
-if ($Dolphin) {
-    if ($BrawlOnline -eq 'lock') { throw '-Dolphin builds Dolphin from a brawlonline.net checkout: pass -BrawlOnline <its folder>' }
-    $dolphinAndroid = Join-Path (Resolve-Path $BrawlOnline).Path 'dolphin\Source\Android'
-    if (-not (Test-Path (Join-Path $dolphinAndroid 'app\library.gradle.kts'))) { throw "no Dolphin library build in $dolphinAndroid" }
+if (-not $NoDolphin) {
+    if (-not $Dolphin) {
+        $sibling = Join-Path (Split-Path $root) 'bo-android-platform'
+        $Dolphin = if ($BrawlOnline -ne 'lock') { $BrawlOnline } elseif (Test-Path $sibling) { $sibling } else { '' }
+    }
+    $dolphinAndroid = if ($Dolphin) { Join-Path (Resolve-Path $Dolphin).Path 'dolphin\Source\Android' } else { '' }
+    if (-not $dolphinAndroid -or -not (Test-Path (Join-Path $dolphinAndroid 'app\library.gradle.kts'))) {
+        throw "no Brawl Online Dolphin to build in ('$Dolphin'): pass -Dolphin <brawlonline.net checkout>, or -NoDolphin"
+    }
     $appVersion = (Get-Content (Join-Path $root 'brawl_online.lock') -Raw | ConvertFrom-Json).appVersion
     $gradleArgs += " -PbrawlOnlineDolphin=`"$($dolphinAndroid.Replace('\', '/'))`" -PbrawlOnlineVersion=$appVersion"
     "Dolphin: $dolphinAndroid (appVersion $appVersion)"
+} else {
+    'Dolphin: not in this build (-NoDolphin)'
 }
 if ($Release -and -not $env:EMISSARY_KEYSTORE) { Write-Warning 'no EMISSARY_KEYSTORE: the release APK is signed with the debug key' }
 Run 'gradle.log' "$env:SystemRoot\System32\cmd.exe" @('/c', "`"`"$gradleBat`" -p `"$app`" $task $gradleArgs --no-daemon --console=plain < NUL`"")
