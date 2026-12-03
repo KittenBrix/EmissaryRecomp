@@ -6,6 +6,7 @@
 #include "runtime_log.h"
 #include "system_bridge.h"
 #include "save_states.h"
+#include "poyo_bridge.h"
 
 // Defined in hle/os/os_sleep.cpp; the sleep-timer table is file-local there.
 
@@ -21,17 +22,48 @@ namespace Fiber {
 GuestThreadGuard GuestFiberManager::s_guard{"GuestFiberManager::s_guard"};
 std::unordered_map<uint32_t, GuestFiber> GuestFiberManager::s_fibers;
 std::vector<void*> GuestFiberManager::s_fibersPendingDelete;
+#if MKW_POYO
+static std::unordered_map<void*, void*> s_fiberPoyoStates;
+#endif
 void* GuestFiberManager::s_schedulerFiber = nullptr;
 uint32_t GuestFiberManager::s_currentGuestThread = 0;
 bool GuestFiberManager::s_initialized = false;
 thread_local CpuContext* GuestFiberManager::s_cpuContext = nullptr;
 
+static void ReleaseFiberPoyoStateLocked(void* f) {
+#if MKW_POYO
+    if (auto it = s_fiberPoyoStates.find(f); it != s_fiberPoyoStates.end()) {
+        void* state = it->second;
+        s_fiberPoyoStates.erase(it);
+        PoyoBridge::FreeFiberState(state);
+    }
+#else
+    (void)f;
+#endif
+}
+
 void GuestFiberManager::PurgePendingFibers() {
     std::vector<void*> toDelete;
+    std::vector<void*> statesToFree;
     {
         std::lock_guard<GuestThreadGuard> lock(s_guard);
         toDelete.swap(s_fibersPendingDelete);
+#if MKW_POYO
+        for (void* f : toDelete) {
+            if (f && !HostContext::IsCurrent(f)) {
+                if (auto it = s_fiberPoyoStates.find(f); it != s_fiberPoyoStates.end()) {
+                    statesToFree.push_back(it->second);
+                    s_fiberPoyoStates.erase(it);
+                }
+            }
+        }
+#endif
     }
+#if MKW_POYO
+    for (void* st : statesToFree) {
+        PoyoBridge::FreeFiberState(st);
+    }
+#endif
     for (void* f : toDelete) {
         if (f && !HostContext::IsCurrent(f)) {
             SaveStates::ForgetFiber(f);
@@ -207,6 +239,7 @@ void GuestFiberManager::Shutdown() {
     for (auto& [addr, fiber] : s_fibers) {
         if (fiber.fiber && !fiber.isSchedulerFiber) {
             SaveStates::ForgetFiber(fiber.fiber);
+            ReleaseFiberPoyoStateLocked(fiber.fiber);
             HostContext::Destroy(fiber.fiber);
             fiber.fiber = nullptr;
         }
@@ -240,6 +273,7 @@ bool GuestFiberManager::CreateGuestFiber(uint32_t guestThreadAddr, uint32_t entr
         // Delete the old fiber if it exists and is not the scheduler fiber
         if (existingIt->second.fiber && !existingIt->second.isSchedulerFiber) {
             SaveStates::ForgetFiber(existingIt->second.fiber);
+            ReleaseFiberPoyoStateLocked(existingIt->second.fiber);
             HostContext::Destroy(existingIt->second.fiber);
         }
         s_fibers.erase(existingIt);
@@ -334,6 +368,7 @@ void GuestFiberManager::ExitGuestThread(uint32_t guestThreadAddr, ThreadState fi
             s_fibersPendingDelete.push_back(it->second.fiber);
         } else {
             SaveStates::ForgetFiber(it->second.fiber);
+            ReleaseFiberPoyoStateLocked(it->second.fiber);
             HostContext::Destroy(it->second.fiber);
         }
         it->second.fiber = nullptr;
@@ -420,7 +455,13 @@ void GuestFiberManager::SwitchToThread(uint32_t guestThreadAddr, CpuContext* cpu
 
     // Switch to the target fiber (the target fiber will load its own context). Through SaveStates, so this
     // thread can later be put back exactly as it is now.
+#if MKW_POYO
+    void* const poyoState = PoyoBridge::CurrentState();  // this fiber's registers on Poyo's side (poyo_bridge.h)
+#endif
     SaveStates::SwitchFiber(fiberHandle);
+#if MKW_POYO
+    PoyoBridge::SetCurrentState(poyoState);
+#endif
 
     // When we return here, the fiber that issued SwitchToThread has resumed.
     // That does not automatically mean the previous guest thread became runnable
@@ -643,6 +684,22 @@ void GuestFiberManager::FiberProc(void* param)
 
     
     // Call the translated thread entry function
+#if MKW_POYO
+    // Each guest thread runs on a Poyo State of its own (its compiled frames keep per-activation data there).
+    void* const poyoState = PoyoBridge::NewFiberState();
+    {
+        std::lock_guard<GuestThreadGuard> lock(s_guard);
+        s_fiberPoyoStates[HostContext::Current()] = poyoState;
+    }
+    PoyoBridge::SetCurrentState(poyoState);
+    InvokeIndirectCpu(entryPoint, cpu);
+    PoyoBridge::SetCurrentState(nullptr);
+    {
+        std::lock_guard<GuestThreadGuard> lock(s_guard);
+        s_fiberPoyoStates.erase(HostContext::Current());
+    }
+    PoyoBridge::FreeFiberState(poyoState);
+#else
     const auto* info = TranslatedFunctionRegistry::FindByAddressPtr(entryPoint);
     if (info) {
         InvokeIndirectCpu(entryPoint, cpu);
@@ -650,6 +707,7 @@ void GuestFiberManager::FiberProc(void* param)
         RT_LOG(RT_TAG_OS) << "Thread entry 0x" << std::hex << entryPoint
                   << " not found in registry!" << std::dec << std::endl;
     }
+#endif
     
     // Thread entry functions normally return into OSExitThread on hardware.
     // Our host fiber call boundary observes the return directly, so complete the

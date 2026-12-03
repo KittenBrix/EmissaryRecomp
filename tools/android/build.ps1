@@ -56,6 +56,9 @@ param(
     # The native build's folder under build\ (default android-arm64 / android-x86_64): another one keeps a differently
     # configured build (an experiment's) from rebuilding this one from scratch.
     [string]$BuildName = '',
+    # Guest code on Poyo (upstream PR #34: a PowerPC AOT + JIT engine, poyo/) instead of the translator's C++: nothing is
+    # translated and no code variants apply. Its own build folder (android-arm64-poyo) unless -BuildName says.
+    [switch]$Poyo,
     # The ABIs the APK packs (staged ones only): 'arm64-v8a' alone makes a phone-only APK about half the size.
     [string]$ApkAbis = 'arm64-v8a,x86_64',
     # Default: D:\WinPrograms\Android\{sdk,jdk17} when there, else ANDROID_HOME / ANDROID_SDK_ROOT and
@@ -80,6 +83,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $toolchain = Join-Path $root 'toolchain'
 $build = Join-Path $root 'build'
+if ($Poyo -and -not $BuildName) { $BuildName = 'android-arm64-poyo' }
+if ($Poyo) { $CodeVariants = '' }
 $androidBuild = Join-Path $build $(if ($BuildName) { $BuildName } elseif ($Abi -eq 'x86_64') { 'android-x86_64' } else { 'android-arm64' })
 $app = Join-Path $root 'wiicompiled\android'
 $logs = Join-Path $build 'logs'
@@ -134,7 +139,9 @@ if (-not $SkipNative) {
     }
     $savedVariants = $env:EMISSARY_CODE_VARIANTS
     $env:EMISSARY_CODE_VARIANTS = $null  # only what -CodeVariants says
+    $env:MKW_POYO = $(if ($Poyo) { '1' } else { $null })  # build.py: the sources staged, no translation
     Run 'translate.log' 'python' $translate
+    $env:MKW_POYO = $null
     $env:EMISSARY_CODE_VARIANTS = $savedVariants
 
     # Brawl Online's core, in-process (as the desktop releases): at brawl_online.lock's commit, or a
@@ -203,7 +210,9 @@ if (-not $SkipNative) {
             # build folder configured before that default (flat memory) changes too. On a Pixel 7 it made rollback
             # re-runs 13% faster and halved the APK (docs/android.md).
             '-DMKW_FLAT_MEMORY=OFF', '-DMKW_LEAN_MEMORY=ON'
-        ) + $(if ($Abi -eq 'x86_64') { @('-DMKW_HOST_ISA=v2') } else { @() }) + $NativeArgs
+        ) + $(if ($Abi -eq 'x86_64') { @('-DMKW_HOST_ISA=v2') } else { @() }) `
+          + $(if ($Poyo) { @('-DMKW_POYO=ON', "-DPOYO_DIR=$(CMakePath (Join-Path $root 'poyo'))") } else { @('-DMKW_POYO=OFF') }) `
+          + $NativeArgs
         Run 'android-configure.log' $cmake $configure
         $buildArgs = @('--build', $androidBuild, '--target', 'WiiCompiled', '--parallel', "$Jobs")
         if ($KeepGoing) { $buildArgs += @('--', '-k', '0') }
