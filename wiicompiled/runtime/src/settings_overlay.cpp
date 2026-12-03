@@ -35,6 +35,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "generated/RuntimeConfig.h"
 #include "wii_remote_input.h"
 #include "brawl_online_core.h"
+#include "touch_pad.h"
 
 #include <imgui.h>
 #include <SDL3/SDL_dialog.h>

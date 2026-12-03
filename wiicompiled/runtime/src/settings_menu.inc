@@ -236,6 +236,16 @@ void ControlsRows(std::vector<MenuRow>& rows) {
     const bool dolphinPort = BrawlOnlineCore::DolphinControlsActive() && BrawlOnlineCore::DolphinControlsSiDevice(static_cast<int>(port)) == 6;
     if (dolphinPort) playerHint = "Controller on this port: " + BrawlOnlineCore::DolphinControlsDevice(static_cast<int>(port)) + ".";
 #endif
+#if defined(__ANDROID__)
+    // A phone: the on-screen GameCube controller (TouchControls.java, touch_pad.cpp) or a real one plays player 1.
+    {
+        const bool touch = TouchPad::IsSelected();
+        rows.push_back({"Control device", touch ? "TOUCH" : "CONTROLLER",
+                        touch ? "The on-screen controller plays player 1. Choose Controller to play with a pad and hide it."
+                              : "A connected controller plays. Choose Touch for the on-screen controller.",
+                        [touch](int) { TouchPad::SetSelected(!touch); }});
+    }
+#endif
     rows.push_back({"Player", "PLAYER " + std::to_string(port + 1), playerHint,
                     [](int step) { g_controllerPort = Cycle(g_controllerPort, step, PAD_MAX_CONTROLLERS); }});
     rows.push_back({"Vibration", OnOff(g_rumbleEnabled), "Rumble on every controller.", [](int) {

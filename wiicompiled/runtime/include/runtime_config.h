@@ -100,6 +100,7 @@ struct RuntimeUserConfig {
     // "dpad_up,left_shoulder") as values; pressing either bound button counts.
     std::array<std::optional<std::string>, 12> controllerButtons;
     std::optional<bool> rumbleEnabled;
+    std::optional<std::string> controlDevice;  // [controller] control_device: "touch" or "controller" (Android)
     std::optional<int32_t> muteHotkey;
     std::map<std::string, std::string> controllerExpressions;
     // NSMBW: [keyboard] action = "comma-separated SDL scancode names" (keybinds.h).
@@ -405,6 +406,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
 
     config.rumbleEnabled = FindConfigValue<bool>(document, "controller", "rumble");
+    config.controlDevice = FindConfigValue<std::string>(document, "controller", "control_device");
     if (auto value = FindConfigInt(document, "audio", "mute_key")) {
         config.muteHotkey = *value;
     }
@@ -910,6 +912,16 @@ inline bool RumbleEnabled(bool fallback = true) {
 inline bool SetRumbleEnabled(bool value) {
     Mutable().rumbleEnabled = value;
     return WriteSetting("controller", "rumble", value ? "true" : "false");
+}
+
+// Android: what plays port 1, the on-screen touch controls ("touch", the default) or a controller ("controller").
+inline bool TouchControlsSelected() {
+    return Get().controlDevice.value_or("touch") != "controller";
+}
+
+inline bool SetTouchControlsSelected(bool touch) {
+    Mutable().controlDevice = touch ? "touch" : "controller";
+    return WriteSetting("controller", "control_device", FormatString(touch ? "touch" : "controller"));
 }
 
 inline int32_t MuteHotkey(int32_t fallback) {
