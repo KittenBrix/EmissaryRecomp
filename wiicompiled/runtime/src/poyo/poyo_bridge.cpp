@@ -1339,6 +1339,13 @@ void Initialize() {
     if (!g_engine) Fatal("could not create the engine: " + error);
     g_memory = &g_engine->memory();
     g_engine->SetStoreHandler(&MmioStore, nullptr);
+    // The guest GX SDK runs untranslated against Aurora (upstream #32): GXInit / GXReadDrawSync / GXDrawDone read the CP
+    // status register, which memory.cpp answers as idle for translated code (CP_SR = cmd_idle | read_idle, 16-bit).
+    // Loads in the MMIO window read its backing, so keep that value there for Poyo's guest code too.
+    if (uint8_t* cpSr = g_memory->MmioHost(0xCC000000u)) {
+        cpSr[0] = 0x00;
+        cpSr[1] = 0x0C;
+    }
     g_engine->SetDmaWriteHandler(&DmaWrite, nullptr);
     g_engine->SetTimebase(&Timebase, nullptr);
     // Poyo manages code invalidation directly (no interpreter block cache): keep rollback mark saves/restores from
