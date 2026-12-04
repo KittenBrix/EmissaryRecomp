@@ -209,7 +209,10 @@ if (-not $SkipNative) {
             # Lean memory (one masked window, inline dirty marks, no write traps), as upstream's default; stated so a
             # build folder configured before that default (flat memory) changes too. On a Pixel 7 it made rollback
             # re-runs 13% faster and halved the APK (docs/android.md).
-            '-DMKW_FLAT_MEMORY=OFF', '-DMKW_LEAN_MEMORY=ON'
+            '-DMKW_FLAT_MEMORY=OFF', '-DMKW_LEAN_MEMORY=ON',
+            # Static third-party libraries from the first configure: Aurora's extern/ builds them shared (libpng16.so,
+            # which the pack does not carry) while BUILD_SHARED_LIBS is not defined yet.
+            '-DBUILD_SHARED_LIBS=OFF'
         ) + $(if ($Abi -eq 'x86_64') { @('-DMKW_HOST_ISA=v2') } else { @() }) `
           + $(if ($Poyo) { @('-DMKW_POYO=ON', "-DPOYO_DIR=$(CMakePath (Join-Path $root 'poyo'))") } else { @('-DMKW_POYO=OFF') }) `
           + $NativeArgs
