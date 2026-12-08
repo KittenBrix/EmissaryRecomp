@@ -547,6 +547,35 @@ Object Dispatch(const std::string& cmd, const Object& a) {
         if (const auto err = Gprb::Session::ArmSyncTest(o)) throw Error(*err);
         return Gprb::Session::Status().get<Object>();
     }
+    // Dolphin's CmdGprbConnect / CmdGprbSetSelections (the same core calls): a two-player gameplay rollback session
+    // set up by the harness, without matchmaking (harness/tools/gprb_session.py), so one end can be this game while
+    // the other is Dolphin, through a netsim proxy (Android performance runs against the desktop client).
+    if (cmd == "gprb_connect") {
+        Gprb::Session::ConnectOptions o;
+        const std::string role = Str(a, "role");
+        if (role != "host" && role != "join") throw Error("role must be host or join");
+        o.host = role == "host";
+        o.local_port = static_cast<u16>(U64(a, "port", 0));
+        if (Find(a, "host")) o.remote_host = Str(a, "host");
+        o.remote_port = static_cast<u16>(U64(a, "remote_port", 0));
+        if (Find(a, "region_set")) o.region_set = Str(a, "region_set");
+        o.start_frame = static_cast<u32>(U64(a, "start_frame", o.start_frame));
+        if (Find(a, "delay")) o.delay = int(U64(a, "delay"));
+        o.local_pad = int(U64(a, "local_pad", 0));
+        o.sync_task_order = Bool(a, "sync_task_order", true);
+        o.hash_regions = Bool(a, "hash_regions", false);
+        o.suppress_resim_sounds = Bool(a, "suppress_resim_sounds", false);
+        o.dedupe_resim_sounds = Bool(a, "dedupe_resim_sounds", !o.suppress_resim_sounds);
+        if (Find(a, "name")) o.name = Str(a, "name");
+        if (const auto err = Gprb::Session::Connect(o)) throw Error(*err);
+        return Gprb::Session::Status().get<Object>();
+    }
+    if (cmd == "gprb_set_selections") {
+        const picojson::value* sel = Find(a, "selections");
+        if (!sel || !sel->is<Object>()) throw Error("'selections' must be an object");
+        if (const auto err = Gprb::Session::SetSelections(sel->get<Object>())) throw Error(*err);
+        return Gprb::Session::Status().get<Object>();
+    }
     if (cmd == "gprb_stop") {
         Gprb::Session::Stop();
         return Gprb::Session::Status().get<Object>();

@@ -1,0 +1,100 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'net.brawlonline.emissary'
+    // 37: Dolphin's Android code (-Dolphin) is built against it.
+    compileSdk 37
+
+    defaultConfig {
+        applicationId 'net.brawlonline.emissary'
+        // Guest RAM uses memfd_create, which bionic has from Android 11 (API 30).
+        minSdk 30
+        targetSdk 35
+        // tools/android/build.ps1 passes the recomp's VERSION, and in CI a versionCode that grows with each
+        // release (an update installs only over a lower one).
+        versionCode((project.findProperty('versionCode') ?: '1').toString().toInteger())
+        versionName((project.findProperty('versionName') ?: '0.0.0').toString())
+        // AppUpdate's releases: the GitHub repository android.yml publishes to (CI passes its own as
+        // EMISSARY_UPDATE_REPO), or a whole feed URL in EMISSARY_UPDATE_FEED to test with (a debug build may read one
+        // over http from 127.0.0.1: src/debug/res/xml/network_security_config.xml).
+        def updateRepo = System.getenv('EMISSARY_UPDATE_REPO') ?: 'kalomaze/EmissaryRecomp'
+        def updateFeed = System.getenv('EMISSARY_UPDATE_FEED') ?: ''
+        buildConfigField 'String', 'UPDATE_FEED',
+                '"' + (updateFeed ?: "https://api.github.com/repos/${updateRepo}/releases?per_page=30") + '"'
+        buildConfigField 'boolean', 'UPDATE_FEED_OVERRIDDEN', updateFeed ? 'true' : 'false'
+        // EmissaryPack's releases (EmissaryRecomp's, where its Android pack is): EMISSARY_PACK_FEED, a feed URL to test
+        // with (a debug build may read one over http from 127.0.0.1).
+        def packFeed = System.getenv('EMISSARY_PACK_FEED') ?: 'https://api.github.com/repos/kalomaze/EmissaryRecomp/releases?per_page=20'
+        buildConfigField 'String', 'EMISSARY_PACK_FEED', '"' + packFeed + '"'
+        ndk {
+            // -Pabis=arm64-v8a (tools/android/build.ps1 -ApkAbis) packs one ABI: a phone-only APK is
+            // about half the size. Default: both (phones and the x86_64 emulator).
+            abiFilters(*(project.findProperty('abis') ?: 'arm64-v8a,x86_64').toString().split(','))
+        }
+    }
+
+    // Releases (docs/android.md, "Releases"): the key in EMISSARY_KEYSTORE (a .jks/.keystore file) with
+    // EMISSARY_KEYSTORE_PASSWORD, EMISSARY_KEY_ALIAS and EMISSARY_KEY_PASSWORD. Every release must be signed with
+    // the same key, or Android refuses to install it over the one before.
+    def releaseKeystore = System.getenv('EMISSARY_KEYSTORE')
+    signingConfigs {
+        if (releaseKeystore) {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv('EMISSARY_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('EMISSARY_KEY_ALIAS')
+                keyPassword System.getenv('EMISSARY_KEY_PASSWORD') ?: System.getenv('EMISSARY_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Without a release key (personal builds): the local debug key, so the APK still installs directly.
+            signingConfig releaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    lint {
+        // Release builds skip lint's vital checks: this machine builds offline, without lint's jars.
+        checkReleaseBuilds false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        // Brawl Online's Dolphin (-Dolphin) needs Java's newer library APIs on older Androids.
+        coreLibraryDesugaringEnabled findProject(':dolphin-host') != null
+    }
+
+    sourceSets {
+        main {
+            // libmain.so and the runtime's data files are staged by tools/android/stage.ps1 from
+            // the native build; they are not checked in.
+            jniLibs.srcDirs = ['../native/jniLibs']
+            assets.srcDirs = ['../native/assets']
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Keep libmain.so uncompressed and page-aligned in the APK so it is mapped in place.
+            useLegacyPackaging false
+        }
+    }
+}
+
+dependencies {
+    // Brawl Online's Dolphin (settings.gradle: tools/android/build.ps1 -Dolphin).
+    if (findProject(':dolphin-host') != null) {
+        implementation project(':dolphin-host')
+        coreLibraryDesugaring libs.desugar.jdk.libs
+    }
+}

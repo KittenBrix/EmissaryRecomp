@@ -1,0 +1,8 @@
+// The Android Gradle Plugin and Kotlin plugins of Brawl Online's Dolphin (dolphin/Source/Android/gradle/
+// libs.versions.toml: agp, kotlin), with Gradle 9.6: the app builds Dolphin's code in with -Dolphin (settings.gradle).
+plugins {
+    id 'com.android.application' version '9.2.1' apply false
+    id 'com.android.library' version '9.2.1' apply false
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.4.0' apply false
+    id 'org.jetbrains.kotlin.plugin.serialization' version '2.4.0' apply false
+}

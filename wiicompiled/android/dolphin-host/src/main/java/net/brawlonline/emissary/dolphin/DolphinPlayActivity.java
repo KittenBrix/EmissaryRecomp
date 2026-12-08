@@ -1,0 +1,127 @@
+package net.brawlonline.emissary.dolphin;
+
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+
+import androidx.fragment.app.FragmentActivity;
+
+import org.dolphinemu.dolphinemu.activities.EmulationActivity;
+import org.dolphinemu.dolphinemu.features.settings.model.IntSetting;
+import org.dolphinemu.dolphinemu.features.settings.model.NativeConfig;
+import org.dolphinemu.dolphinemu.utils.AfterDirectoryInitializationRunner;
+
+import java.io.File;
+import java.io.IOException;
+
+/**
+ * The launcher's Play with Dolphin, in Dolphin's process: once Dolphin's directories are set up, the settings the
+ * desktop launcher gives its netplay Dolphin (dolphin/netplay_args.ts, config.ts) go into Dolphin.ini, then
+ * Project+'s netplay launcher boots, which loads the disc DefaultISO names. Extras (the app's DolphinEngine): the
+ * launcher DOL to boot, the extracted disc's sys/main.dol, the online SD card.
+ *
+ * It turns the screen to Dolphin's "Screen Orientation During Emulation" first (it is not recreated by the turn:
+ * configChanges) and starts the game once the screen has turned: the launcher is often upright, and an emulation
+ * screen started there turns itself and is recreated, which left the touch controls unregistered from the
+ * GameCube controller they drive (the old screen's overlay unregistered it after the new one registered).
+ */
+public class DolphinPlayActivity extends FragmentActivity {
+    private static final String TAG = "BrawlOnlineDolphin";
+    private static final String EXTRA_BOOT = "net.brawlonline.emissary.dolphin.BOOT";
+    private static final String EXTRA_DISC = "net.brawlonline.emissary.dolphin.DISC";
+    private static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
+
+    private static final String DOLPHIN = "Dolphin";
+    private static final int BASE = NativeConfig.LAYER_BASE;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        final String boot = getIntent().getStringExtra(EXTRA_BOOT);
+        final String disc = getIntent().getStringExtra(EXTRA_DISC);
+        final String card = getIntent().getStringExtra(EXTRA_CARD);
+        if (boot == null || disc == null || card == null) {
+            finish();
+            return;
+        }
+        new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
+            applySettings(disc, card);
+            try {
+                if (!BrawlOnlineApplication.runningMarker(this).createNewFile()) Log.i(TAG, "game marker already there");
+            } catch (IOException e) {
+                Log.w(TAG, "game marker", e);
+            }
+            final int orientation = IntSetting.MAIN_EMULATION_ORIENTATION.getInt();
+            setRequestedOrientation(orientation);
+            pendingBoot = boot;
+            if (turned(orientation)) {
+                launch();
+            } else {
+                // Not before the screen has turned (onConfigurationChanged), and at the latest in a second.
+                new Handler(Looper.getMainLooper()).postDelayed(this::launch, 1000);
+            }
+        });
+    }
+
+    private String pendingBoot;
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (pendingBoot != null && turned(getRequestedOrientation())) launch();
+    }
+
+    private void launch() {
+        final String boot = pendingBoot;
+        if (boot == null || isFinishing()) return;
+        pendingBoot = null;
+        Log.i(TAG, "booting " + boot);
+        EmulationActivity.launch(this, boot, false, true);
+    }
+
+    /** The screen already is as `orientation` wants it (any orientation for one that takes either). */
+    private boolean turned(int orientation) {
+        final int now = getResources().getConfiguration().orientation;
+        switch (orientation) {
+            case ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE:
+            case ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:
+            case ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE:
+            case ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE:
+                return now == Configuration.ORIENTATION_LANDSCAPE;
+            case ActivityInfo.SCREEN_ORIENTATION_PORTRAIT:
+            case ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT:
+            case ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT:
+            case ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT:
+                return now == Configuration.ORIENTATION_PORTRAIT;
+            default:
+                return true;
+        }
+    }
+
+    /** What the desktop launcher passes its netplay Dolphin, as settings (Android's Dolphin has no command line). */
+    private static void applySettings(String disc, String card) {
+        // The disc Project+'s launcher boots; the online card (P+ with Brawl Online's plugin), image only.
+        NativeConfig.setString(BASE, DOLPHIN, "Core", "DefaultISO", disc);
+        NativeConfig.setString(BASE, DOLPHIN, "General", "WiiSDCardPath", card);
+        NativeConfig.setBoolean(BASE, DOLPHIN, "Core", "WiiSDCard", true);
+        NativeConfig.setBoolean(BASE, DOLPHIN, "Core", "WiiSDCardEnableFolderSync", false);
+        // The settings every player's game must share (netplay_args.ts WII_SETTINGS_CONFIG_ARGS: 16:9).
+        NativeConfig.setBoolean(BASE, "SYSCONF", "IPL", "AR", true);
+        // No analytics question over the game.
+        NativeConfig.setBoolean(BASE, DOLPHIN, "Analytics", "PermissionAsked", true);
+        // The touch controls of GameCube controller 1 (Brawl Online's port) unless the player picked others.
+        if (NativeConfig.getInt(BASE, DOLPHIN, "Android", "OverlayWiiController", -1) == -1) {
+            NativeConfig.setInt(BASE, DOLPHIN, "Android", "OverlayWiiController", 0);
+        }
+        // A log a player can send (netplay_args.ts LOGGING_CONFIG_ARGS): Logs/dolphin.log in the User folder.
+        NativeConfig.setBoolean(BASE, "Logger", "Options", "WriteToFile", true);
+        NativeConfig.setInt(BASE, "Logger", "Options", "Verbosity", 4);
+        for (String log : new String[] {"Brawlback", "NETPLAY", "MASTER", "BOOT", "CORE", "OSREPORT"}) {
+            NativeConfig.setBoolean(BASE, "Logger", "Logs", log, true);
+        }
+        NativeConfig.save(BASE);
+    }
+}

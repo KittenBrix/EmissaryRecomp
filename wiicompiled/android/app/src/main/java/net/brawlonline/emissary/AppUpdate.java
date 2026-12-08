@@ -1,0 +1,599 @@
+package net.brawlonline.emissary;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.net.ConnectivityManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.ref.WeakReference;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * The app updates itself from the recomp's GitHub releases (.github/workflows/android.yml publishes each as
+ * android-v<VERSION>[-<n>] with EmissaryRecomp-<tag>-Android-arm64.apk and SHA256SUMS, never as /releases/latest).
+ * The launcher and the game are one APK, so one update brings both, and with them the online core matchmaking holds
+ * every build to.
+ *
+ * Whenever the launcher shows (at most every CHECK_EVERY_MS), it reads the releases. A newer one (versionCode from
+ * the tag, as android.yml makes it) downloads in the background on an unmetered network (a metered one asks first),
+ * resuming a download cut off, and is checked against SHA256SUMS and against this app's signing key. Then, while no
+ * game runs (installing ends the app's processes), the launcher asks once to install it; Android's installer takes it
+ * from there (on Android 12 and newer without a second confirmation once the app installed the version before:
+ * UPDATE_PACKAGES_WITHOUT_USER_ACTION). The first time, Android asks the player to let the app install apps. Android
+ * doesn't let the app open itself again after the update: the player opens it.
+ *
+ * A copy signed with the debug key (a local build) can't take a release over it: it is told about a new release once
+ * and pointed to the release's page.
+ */
+final class AppUpdate {
+    static final String TAG = "EmissaryUpdate";
+    private static final long CHECK_EVERY_MS = 15 * 60 * 1000;
+    private static final String APK_SUFFIX = "-Android-arm64.apk";
+    private static final Pattern RELEASE_TAG = Pattern.compile("^android-v(\\d{1,3})\\.(\\d{1,2})\\.(\\d{1,2})(?:-(\\d{1,2}))?$");
+    private static final String PREFS = "app_update";
+
+    /** A published release this app could update to. */
+    static final class Release {
+        String tag;
+        long versionCode;
+        String apkName;
+        String apkUrl;
+        long apkSize;
+        String sumsUrl;
+        String page;
+
+        String version() {
+            return tag.substring("android-v".length());
+        }
+    }
+
+    private enum State { IDLE, CHECKING, DOWNLOADING, READY, INSTALLING }
+
+    private static WeakReference<AppUpdate> current = new WeakReference<>(null);
+
+    private final Activity activity;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final SharedPreferences prefs;
+    private State state = State.IDLE;
+    private long lastCheck;
+    private boolean resumed;
+    private Release release;     // the newest release found, while it is newer than this app
+    private File apk;            // its verified download (READY)
+    private String declined;     // the tag the player put off this time the app runs
+    private boolean askedPermission;
+    private AlertDialog dialog;
+
+    AppUpdate(Activity activity) {
+        this.activity = activity;
+        this.prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        current = new WeakReference<>(this);
+    }
+
+    // --- the launcher's lifecycle -----------------------------------------------------------------------------------
+
+    void onResume() {
+        resumed = true;
+        if (state == State.READY) {
+            offerInstall();
+            return;
+        }
+        if (state != State.IDLE) return;
+        final long now = android.os.SystemClock.elapsedRealtime();
+        if (lastCheck != 0 && now - lastCheck < CHECK_EVERY_MS) return;
+        lastCheck = now;
+        check();
+    }
+
+    void onPause() {
+        resumed = false;
+    }
+
+    void onDestroy() {
+        if (dialog != null) dialog.dismiss();
+        dialog = null;
+    }
+
+    // --- checking -------------------------------------------------------------------------------------------------
+
+    private void check() {
+        state = State.CHECKING;
+        new Thread(() -> {
+            Release found = null;
+            try {
+                found = newest(BuildConfig.UPDATE_FEED);
+            } catch (Exception e) {
+                Log.w(TAG, "releases unread (" + BuildConfig.UPDATE_FEED + "): " + e);
+            }
+            final Release r = found;
+            main.post(() -> onChecked(r));
+        }, "app-update-check").start();
+    }
+
+    /** The newest android-v* release with an arm64 APK, when it is newer than this app; else null. */
+    private Release newest(String feed) throws Exception {
+        final JSONArray releases = new JSONArray(new String(get(feed, 1 << 22), StandardCharsets.UTF_8));
+        Release best = null;
+        for (int i = 0; i < releases.length(); i++) {
+            final JSONObject r = releases.getJSONObject(i);
+            if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue;
+            final String tag = r.optString("tag_name");
+            final long code = versionCode(tag);
+            if (code <= 0 || (best != null && code <= best.versionCode)) continue;
+            final Release release = new Release();
+            release.tag = tag;
+            release.versionCode = code;
+            release.page = r.optString("html_url");
+            final JSONArray assets = r.optJSONArray("assets");
+            for (int j = 0; assets != null && j < assets.length(); j++) {
+                final JSONObject a = assets.getJSONObject(j);
+                final String name = a.optString("name");
+                final String url = a.optString("browser_download_url");
+                if (!url.startsWith("https://") && !BuildConfig.DEBUG) continue;
+                if (name.endsWith(APK_SUFFIX)) {
+                    release.apkName = name;
+                    release.apkUrl = url;
+                    release.apkSize = a.optLong("size");
+                } else if (name.equals("SHA256SUMS")) {
+                    release.sumsUrl = url;
+                }
+            }
+            if (release.apkUrl != null && release.sumsUrl != null) best = release;
+        }
+        final long installed = installedVersionCode();
+        Log.i(TAG, "newest release: " + (best == null ? "none" : best.tag + " (" + best.versionCode + ")")
+                + ", this app " + installed);
+        return best != null && best.versionCode > installed ? best : null;
+    }
+
+    /** android.yml's versionCode of a release tag: major*1000000 + minor*10000 + patch*100 + build. 0: not one. */
+    static long versionCode(String tag) {
+        final Matcher m = RELEASE_TAG.matcher(tag == null ? "" : tag);
+        if (!m.matches()) return 0;
+        final long build = m.group(4) == null ? 0 : Long.parseLong(m.group(4));
+        return Long.parseLong(m.group(1)) * 1000000 + Long.parseLong(m.group(2)) * 10000
+                + Long.parseLong(m.group(3)) * 100 + build;
+    }
+
+    private void onChecked(Release r) {
+        state = State.IDLE;
+        release = r;
+        if (r == null) {
+            deleteDownloads(null);
+            return;
+        }
+        if (!Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a")) {
+            Log.i(TAG, r.tag + " is for arm64 phones; this one is " + Build.SUPPORTED_ABIS[0]);
+            return;
+        }
+        if (debugSigned() && !BuildConfig.UPDATE_FEED_OVERRIDDEN) {
+            // A local build: a release (the release key) cannot install over it.
+            if (!r.tag.equals(prefs.getString("told", null))) {
+                prefs.edit().putString("told", r.tag).apply();
+                show(new AlertDialog.Builder(activity)
+                        .setTitle("BrawlOnline " + r.version() + " is out")
+                        .setMessage("This copy is a local build, signed with a debug key, so it can't update itself. "
+                                + "To get releases from now on, uninstall it and install the release's APK.")
+                        .setPositiveButton("Open the release", (d, w) -> openPage(r))
+                        .setNegativeButton("Later", null));
+            }
+            return;
+        }
+        final File done = downloaded(r);
+        if (done.isFile()) {
+            verifyThenReady(r, done);
+        } else if (!isMetered()) {
+            download(r);
+        } else if (!r.tag.equals(declined)) {
+            show(new AlertDialog.Builder(activity)
+                    .setTitle("Update available")
+                    .setMessage("BrawlOnline " + r.version() + " is out (" + megabytes(r.apkSize)
+                            + "). You're on mobile data: download it now?")
+                    .setPositiveButton("Download", (d, w) -> download(r))
+                    .setNegativeButton("On Wi-Fi", (d, w) -> declined = r.tag));
+        }
+    }
+
+    // --- downloading ----------------------------------------------------------------------------------------------
+
+    private File updateDir() {
+        final File dir = new File(activity.getCacheDir(), "update");
+        dir.mkdirs();
+        return dir;
+    }
+
+    private File downloaded(Release r) {
+        return new File(updateDir(), r.apkName);
+    }
+
+    /** Deletes every download but `keep`'s (an older release's, a newer one's left half done). */
+    private void deleteDownloads(Release keep) {
+        final File[] files = updateDir().listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (keep != null && (f.getName().equals(keep.apkName) || f.getName().equals(keep.apkName + ".part"))) continue;
+            if (f.delete()) Log.i(TAG, "deleted " + f.getName());
+        }
+    }
+
+    private void download(Release r) {
+        state = State.DOWNLOADING;
+        deleteDownloads(r);
+        toast("Downloading BrawlOnline " + r.version() + " (" + megabytes(r.apkSize) + ")");
+        new Thread(() -> {
+            String error = null;
+            final File part = new File(updateDir(), r.apkName + ".part");
+            try {
+                fetchTo(r.apkUrl, part);
+                final File done = downloaded(r);
+                if (!part.renameTo(done)) throw new Exception("could not rename " + part);
+            } catch (Exception e) {
+                Log.w(TAG, "download of " + r.tag + " failed", e);
+                error = e.getMessage();
+            }
+            final String failed = error;
+            main.post(() -> {
+                state = State.IDLE;
+                if (failed != null) {
+                    lastCheck = 0;  // the next time the launcher shows, it goes on from where it stopped
+                    toast("The update's download stopped (" + failed + "); it goes on next time.");
+                } else {
+                    verifyThenReady(r, downloaded(r));
+                }
+            });
+        }, "app-update-download").start();
+    }
+
+    /** Downloads `url` into `part`, going on from its end when it is there (a Range request). */
+    private static void fetchTo(String url, File part) throws Exception {
+        final long have = part.isFile() ? part.length() : 0;
+        final HttpURLConnection conn = open(url);
+        if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-");
+        try {
+            final int status = conn.getResponseCode();
+            final boolean append = have > 0 && status == HttpURLConnection.HTTP_PARTIAL;
+            if (status == 416 && have > 0) return;  // already whole
+            if (status != HttpURLConnection.HTTP_OK && !append) throw new Exception("HTTP " + status);
+            Log.i(TAG, (append ? "resuming at " + have + " bytes: " : "downloading: ") + url);
+            try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part, append)) {
+                final byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /** The download's SHA-256 against the release's SHA256SUMS, then its package against this app's; READY when both match. */
+    private void verifyThenReady(Release r, File file) {
+        state = State.DOWNLOADING;
+        new Thread(() -> {
+            String problem;
+            boolean otherKey = false;
+            try {
+                final String want = expectedSha256(r);
+                final String have = sha256(file);
+                if (want == null) {
+                    problem = "SHA256SUMS does not list " + r.apkName;
+                } else if (!want.equalsIgnoreCase(have)) {
+                    problem = "the download is damaged (SHA-256 " + have + ", not " + want + ")";
+                } else {
+                    problem = checkPackage(file, r);
+                    otherKey = problem != null && problem.startsWith("signed");
+                }
+            } catch (Exception e) {
+                problem = String.valueOf(e.getMessage());
+            }
+            final String failed = problem;
+            final boolean signedOtherwise = otherKey;
+            main.post(() -> {
+                if (failed == null) {
+                    Log.i(TAG, r.tag + " downloaded and verified");
+                    state = State.READY;
+                    apk = file;
+                    offerInstall();
+                    return;
+                }
+                Log.w(TAG, r.tag + " not installed: " + failed);
+                state = State.IDLE;
+                file.delete();
+                if (signedOtherwise) {
+                    show(new AlertDialog.Builder(activity)
+                            .setTitle("BrawlOnline " + r.version() + " can't update this copy")
+                            .setMessage("The release is signed with another key than this copy of the app, so Android "
+                                    + "won't install it over it. Uninstall this one, then install the release's APK.")
+                            .setPositiveButton("Open the release", (d, w) -> openPage(r))
+                            .setNegativeButton("Later", null));
+                } else {
+                    lastCheck = 0;
+                }
+            });
+        }, "app-update-verify").start();
+    }
+
+    private String expectedSha256(Release r) throws Exception {
+        final String sums = new String(get(r.sumsUrl, 1 << 16), StandardCharsets.UTF_8);
+        for (String line : sums.split("\n")) {
+            final String[] parts = line.trim().split("\\s+", 2);
+            if (parts.length == 2 && parts[1].replaceFirst("^\\*", "").equals(r.apkName)) return parts[0];
+        }
+        return null;
+    }
+
+    /** Null when the APK is this app, the release's version, and signed with this app's key; else why not. */
+    private String checkPackage(File file, Release r) throws Exception {
+        final PackageManager pm = activity.getPackageManager();
+        final PackageInfo archive = pm.getPackageArchiveInfo(file.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
+        if (archive == null) return "the download is not an APK Android can read";
+        if (!activity.getPackageName().equals(archive.packageName)) return "the download is " + archive.packageName;
+        if (archive.getLongVersionCode() <= installedVersionCode()) {
+            return "the download's version " + archive.getLongVersionCode() + " is not newer";
+        }
+        if (archive.signingInfo == null) return "signed with no key";
+        final Signature[] mine = installedInfo(PackageManager.GET_SIGNING_CERTIFICATES).signingInfo.getSigningCertificateHistory();
+        for (Signature theirs : archive.signingInfo.getApkContentsSigners()) {
+            for (Signature s : mine) if (s.equals(theirs)) return null;
+        }
+        return "signed with another key";
+    }
+
+    // --- installing -----------------------------------------------------------------------------------------------
+
+    private void offerInstall() {
+        if (state != State.READY || release == null || apk == null || !resumed) return;
+        if (gameRunning()) {
+            Log.i(TAG, release.tag + " is ready: installing waits until the game is closed");
+            return;
+        }
+        if (release.tag.equals(declined)) return;
+        show(new AlertDialog.Builder(activity)
+                .setTitle("Update ready")
+                .setMessage("BrawlOnline " + release.version() + " is downloaded. Installing closes the app for a "
+                        + "moment; open it again when it's done.")
+                .setPositiveButton("Install", (d, w) -> install())
+                .setNegativeButton("Later", (d, w) -> declined = release.tag));
+    }
+
+    private void install() {
+        if (!activity.getPackageManager().canRequestPackageInstalls()) {
+            if (askedPermission) {
+                // Back from the setting without turning it on.
+                askedPermission = false;
+                toast("Updates need \"Install unknown apps\" turned on for this app.");
+                return;
+            }
+            askedPermission = true;
+            show(new AlertDialog.Builder(activity)
+                    .setTitle("Allow updates")
+                    .setMessage("To install its updates, this app needs Android's \"Install unknown apps\" permission. "
+                            + "Turn it on, then come back.")
+                    .setPositiveButton("Open settings", (d, w) -> activity.startActivity(new Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + activity.getPackageName()))))
+                    .setNegativeButton("Later", (d, w) -> {
+                        askedPermission = false;
+                        declined = release.tag;
+                    }));
+            return;
+        }
+        askedPermission = false;
+        state = State.INSTALLING;
+        final File file = apk;
+        final Release r = release;
+        new Thread(() -> {
+            try {
+                commit(file, r);
+            } catch (Exception e) {
+                Log.e(TAG, "install of " + r.tag + " failed to start", e);
+                main.post(() -> installFailed(e.getMessage()));
+            }
+        }, "app-update-install").start();
+    }
+
+    private void commit(File file, Release r) throws Exception {
+        final PackageInstaller installer = activity.getPackageManager().getPackageInstaller();
+        final PackageInstaller.SessionParams params =
+                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(activity.getPackageName());
+        params.setSize(file.length());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        }
+        final int id = installer.createSession(params);
+        try (PackageInstaller.Session session = installer.openSession(id)) {
+            try (InputStream in = new FileInputStream(file);
+                 OutputStream out = session.openWrite("base.apk", 0, file.length())) {
+                final byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                session.fsync(out);
+            }
+            final Intent status = new Intent(activity, Status.class).putExtra("tag", r.tag)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            final PendingIntent pending = PendingIntent.getActivity(activity, id, status,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+            Log.i(TAG, "installing " + r.tag + " (session " + id + ")");
+            session.commit(pending.getIntentSender());
+        }
+    }
+
+    private void installFailed(String message) {
+        state = State.READY;
+        declined = release == null ? null : release.tag;
+        show(new AlertDialog.Builder(activity)
+                .setTitle("The update didn't install")
+                .setMessage(message == null || message.isEmpty() ? "Android gave no reason." : message)
+                .setPositiveButton("OK", null));
+    }
+
+    /**
+     * Android's answers to the install (the session's status), as an activity without a window, so the confirmation
+     * Android may need can be shown from it (the app is in front then). Success needs nothing: the app's processes
+     * have ended, and Android lets no app open itself again from the background, so the player opens it.
+     */
+    public static final class Status extends Activity {
+        @Override
+        protected void onCreate(android.os.Bundle savedInstanceState) {
+            super.onCreate(savedInstanceState);
+            final Intent intent = getIntent();
+            final int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            final String message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+            Log.i(TAG, "install of " + intent.getStringExtra("tag") + ": status " + status
+                    + (message == null ? "" : " (" + message + ")"));
+            try {
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    @SuppressWarnings("deprecation")  // getParcelableExtra(String, Class) is Android 13's
+                    final Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                    if (confirm != null) startActivity(confirm);
+                } else if (status != PackageInstaller.STATUS_SUCCESS) {
+                    final AppUpdate update = current.get();
+                    final String why = status == PackageInstaller.STATUS_FAILURE_ABORTED ? "The install was cancelled."
+                            : status == PackageInstaller.STATUS_FAILURE_STORAGE ? "There isn't enough space on the phone."
+                            : status == PackageInstaller.STATUS_FAILURE_CONFLICT || status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
+                            ? "Android refused it over this copy (" + message + ")." : message;
+                    if (update != null) update.main.post(() -> update.installFailed(why));
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "install status " + status + " not handled", e);
+            }
+            finish();
+        }
+    }
+
+    // --- helpers --------------------------------------------------------------------------------------------------
+
+    private void show(AlertDialog.Builder builder) {
+        if (activity.isFinishing() || activity.isDestroyed()) return;
+        if (dialog != null && dialog.isShowing()) dialog.dismiss();
+        dialog = builder.setCancelable(true).show();
+    }
+
+    private void toast(String text) {
+        if (!activity.isFinishing()) Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
+    }
+
+    private void openPage(Release r) {
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(r.page)));
+        } catch (Exception e) {
+            Log.w(TAG, "cannot open " + r.page, e);
+        }
+    }
+
+    private boolean gameRunning() {
+        final ActivityManager am = activity.getSystemService(ActivityManager.class);
+        final String game = activity.getPackageName() + ":game";
+        if (am == null || am.getRunningAppProcesses() == null) return false;
+        for (ActivityManager.RunningAppProcessInfo p : am.getRunningAppProcesses()) {
+            if (game.equals(p.processName)) return true;
+        }
+        return false;
+    }
+
+    private boolean isMetered() {
+        final ConnectivityManager cm = activity.getSystemService(ConnectivityManager.class);
+        return cm != null && cm.isActiveNetworkMetered();
+    }
+
+    private PackageInfo installedInfo(int flags) throws PackageManager.NameNotFoundException {
+        return activity.getPackageManager().getPackageInfo(activity.getPackageName(), flags);
+    }
+
+    private long installedVersionCode() {
+        try {
+            return installedInfo(0).getLongVersionCode();
+        } catch (PackageManager.NameNotFoundException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    /** Whether this copy is signed with an Android debug key (a local build). */
+    private boolean debugSigned() {
+        try {
+            final CertificateFactory cf = CertificateFactory.getInstance("X.509");
+            for (Signature s : installedInfo(PackageManager.GET_SIGNING_CERTIFICATES).signingInfo.getApkContentsSigners()) {
+                final X509Certificate cert = (X509Certificate) cf.generateCertificate(new ByteArrayInputStream(s.toByteArray()));
+                if (cert.getSubjectX500Principal().getName().contains("CN=Android Debug")) return true;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "signing key unread", e);
+        }
+        return false;
+    }
+
+    private static HttpURLConnection open(String url) throws Exception {
+        final HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(20000);
+        conn.setReadTimeout(60000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("User-Agent", "EmissaryRecomp-Android");
+        if (url.contains("api.github.com")) conn.setRequestProperty("Accept", "application/vnd.github+json");
+        return conn;
+    }
+
+    private static byte[] get(String url, int limit) throws Exception {
+        final HttpURLConnection conn = open(url);
+        try {
+            final int status = conn.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) throw new Exception("HTTP " + status + " from " + url);
+            try (InputStream in = conn.getInputStream()) {
+                final ByteArrayOutputStream out = new ByteArrayOutputStream();
+                final byte[] buf = new byte[1 << 14];
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    out.write(buf, 0, n);
+                    if (out.size() > limit) throw new Exception(url + " is over " + limit + " bytes");
+                }
+                return out.toByteArray();
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static String sha256(File file) throws Exception {
+        final MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(file)) {
+            final byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) digest.update(buf, 0, n);
+        }
+        final StringBuilder hex = new StringBuilder();
+        for (byte b : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", b));
+        return hex.toString();
+    }
+
+    private static String megabytes(long bytes) {
+        return bytes > 0 ? String.format(Locale.ROOT, "%.0f MB", bytes / 1e6) : "about 220 MB";
+    }
+}

@@ -1,0 +1,35 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+// Brawl Online's Dolphin in the app (tools/android/build.ps1 -Dolphin <brawlonline.net checkout>): the gradle property
+// brawlOnlineDolphin names its dolphin/Source/Android. Its app module is included as the library :dolphin (its
+// library.gradle.kts), with Dolphin's own version catalog; dolphin-host is what the app adds around it.
+def dolphinAndroid = providers.gradleProperty('brawlOnlineDolphin').getOrNull()
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+    if (dolphinAndroid) {
+        versionCatalogs {
+            libs {
+                from(files("$dolphinAndroid/gradle/libs.versions.toml"))
+            }
+        }
+    }
+}
+rootProject.name = 'EmissaryAndroid'
+include ':app'
+if (dolphinAndroid) {
+    include ':dolphin'
+    project(':dolphin').projectDir = file("$dolphinAndroid/app")
+    project(':dolphin').buildFileName = 'library.gradle.kts'
+    include ':dolphin-host'
+}
