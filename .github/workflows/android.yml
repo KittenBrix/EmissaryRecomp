@@ -170,6 +170,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      # The badges are not in git (their license forbids publishing the files). Without RANK_BADGES_TOKEN the
+      # script writes blank placeholders; it refuses to in CI, hence the empty CI.
+      - name: Rank badges
+        working-directory: client
+        env:
+          CI: ''
+          RANK_BADGES_TOKEN: ${{ secrets.RANK_BADGES_TOKEN }}
+        run: bash tools/rank-badges/fetch_badges.sh
       - name: Launcher bundle
         working-directory: client/launcher
         env:
