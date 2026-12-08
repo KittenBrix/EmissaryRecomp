@@ -1,6 +1,6 @@
 diff --git a/core/compat/include/jni/AndroidCommon/AndroidCommon.h b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
 new file mode 100644
-index 00000000..a3e7f397
+index 0000000..a3e7f39
 --- /dev/null
 +++ b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
 @@ -0,0 +1,65 @@
@@ -70,7 +70,7 @@ index 00000000..a3e7f397
 +  return {};
 +}
 diff --git a/core/compat/src/Compat.cpp b/core/compat/src/Compat.cpp
-index d34111f2..1c27b3c9 100644
+index d34111f..1c27b3c 100644
 --- a/core/compat/src/Compat.cpp
 +++ b/core/compat/src/Compat.cpp
 @@ -111,6 +111,13 @@ private:
@@ -88,7 +88,7 @@ index d34111f2..1c27b3c9 100644
    File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
    File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
 diff --git a/core/include/BrawlOnline/Online/RoomMessages.h b/core/include/BrawlOnline/Online/RoomMessages.h
-index 4f027ab8..578a321a 100644
+index 4f027ab..578a321 100644
 --- a/core/include/BrawlOnline/Online/RoomMessages.h
 +++ b/core/include/BrawlOnline/Online/RoomMessages.h
 @@ -278,7 +278,7 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
@@ -101,7 +101,7 @@ index 4f027ab8..578a321a 100644
  {
    Poll = 0,
 diff --git a/core/include/BrawlOnline/Online/User.h b/core/include/BrawlOnline/Online/User.h
-index 9cf89542..752e39e6 100644
+index 9cf8954..752e39e 100644
 --- a/core/include/BrawlOnline/Online/User.h
 +++ b/core/include/BrawlOnline/Online/User.h
 @@ -40,17 +40,35 @@ constexpr char APP_VERSION[] = "0.1.0";
@@ -142,7 +142,7 @@ index 9cf89542..752e39e6 100644
  // Missing or non-numeric parts count as 0; a pre-release sorts before the release.
  int CompareVersions(const std::string& a, const std::string& b);
 diff --git a/core/src/Online/Matchmaking.cpp b/core/src/Online/Matchmaking.cpp
-index 00e58850..b6dbfeeb 100644
+index 00e5885..b6dbfee 100644
 --- a/core/src/Online/Matchmaking.cpp
 +++ b/core/src/Online/Matchmaking.cpp
 @@ -927,6 +927,8 @@ void Matchmaking::StartMatchmaking()
@@ -155,7 +155,7 @@ index 00e58850..b6dbfeeb 100644
    const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
    request["engine"] = picojson::value(engine.name);
 diff --git a/core/src/Online/RoomMessages.cpp b/core/src/Online/RoomMessages.cpp
-index 5d150933..873595f7 100644
+index 5d15093..873595f 100644
 --- a/core/src/Online/RoomMessages.cpp
 +++ b/core/src/Online/RoomMessages.cpp
 @@ -763,7 +763,7 @@ Message Parse(const std::string& packet)
@@ -177,10 +177,10 @@ index 5d150933..873595f7 100644
    o["gameAlive"] = picojson::value(true);
    // ... and plays a 2v2 party's pair room (docs/design/2v2.md, "The pair room").
 diff --git a/core/src/Online/Rooms.cpp b/core/src/Online/Rooms.cpp
-index 46834dac..ade5fca9 100644
+index bf4f1af..ba8980e 100644
 --- a/core/src/Online/Rooms.cpp
 +++ b/core/src/Online/Rooms.cpp
-@@ -1617,7 +1617,7 @@ void Thread()
+@@ -1618,7 +1618,7 @@ void Thread()
          {
            const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
            Send(peer, HelloJson(info.uid, info.play_key, APP_VERSION, APP_PLATFORM, chat_key,
@@ -190,10 +190,10 @@ index 46834dac..ade5fca9 100644
            ++s.hellos;
            conn_started = now;
 diff --git a/core/src/Rollback/GameplaySession.cpp b/core/src/Rollback/GameplaySession.cpp
-index eb9bc20c..a48de6ac 100644
+index 82e4b56..ad8383a 100644
 --- a/core/src/Rollback/GameplaySession.cpp
 +++ b/core/src/Rollback/GameplaySession.cpp
-@@ -4872,6 +4872,23 @@ std::array<Cleared, 2 * LAYERS + 1> s_cleared;
+@@ -4890,6 +4890,23 @@ std::array<Cleared, 2 * LAYERS + 1> s_cleared;
  int s_count = 0;
  u64 s_passes = 0;  // gprb_status resim_hidden_passes
  
@@ -217,7 +217,7 @@ index eb9bc20c..a48de6ac 100644
  bool Enabled()
  {
    static const bool enabled = [] {
-@@ -8803,7 +8820,10 @@ bool RunFrame(const Core::CPUThreadGuard& guard)
+@@ -8869,7 +8886,10 @@ bool RunFrame(const Core::CPUThreadGuard& guard)
      s.mutex.lock();
    }
    // Only another re-run pass follows this one: nobody sees its picture (ResimHide).
@@ -227,10 +227,10 @@ index eb9bc20c..a48de6ac 100644
 +  if (s.mode != Mode::Playback && s.resim_pass && (i + 2 < s.ops.adv_count || ResimHide::HideLast()) &&
 +      ResimHide::Enabled())
      ResimHide::Hide(system);
-   SetLoopDefault();
-   SetWhere("guest");
+   {
+     // PPR_GPRB_RESIM_SKIP_RENDER=1: the same passes draw nothing on the host GPU either
 diff --git a/core/standalone/CMakeLists.txt b/core/standalone/CMakeLists.txt
-index 9347312e..4c98f9cd 100644
+index 9347312..4c98f9c 100644
 --- a/core/standalone/CMakeLists.txt
 +++ b/core/standalone/CMakeLists.txt
 @@ -131,6 +131,8 @@ if(APPLE)
