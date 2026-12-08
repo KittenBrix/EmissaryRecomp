@@ -4,7 +4,13 @@
 # release android-v<VERSION>[-<n>] with the file EmissaryRecomp-<tag>-Android-arm64.apk and SHA256SUMS. Never
 # /releases/latest: that stays the desktop release launchers install.
 #
-# Runs only when a maintainer starts it: Actions > Android > Run workflow (on the android branch, whose build cache it
+# Runs when master moves (each master commit is EmissaryRecomp with a pinned Brawl Online core, so an update of either
+# lands there): master is merged into the Android branch (variable ANDROID_BRANCH, default android-release-setup), the
+# merge is pushed, and that commit is built as android-v<VERSION>-<next free n>. A merge conflict fails the run: merge
+# by hand, push the Android branch, then Run workflow. Never published from master: the APK stays the run's artifact
+# for 7 days, published by a maintainer's Run workflow (or tag) once it is checked. This file has to be on master too
+# (identical, so the merges stay clean).
+# Also when a maintainer starts it: Actions > Android > Run workflow (on the Android branch, whose build cache it
 # keeps), or a pushed tag android-v*. Never on pull_request or pull_request_target: it decrypts the game's code.
 #
 # Needs what release.yml needs (variable EMISSARY_GAME_REPO, secrets EMISSARY_GAME_KEY and EMISSARY_GAME_DEPLOY_KEY;
@@ -13,13 +19,16 @@
 #   secret EMISSARY_KEYSTORE_PASSWORD  its password
 #   secret EMISSARY_KEY_ALIAS          the key's alias
 #   secret EMISSARY_KEY_PASSWORD       the key's password (empty: the keystore's)
-# Optional: variable BRAWL_LAUNCHER_REPO (default KittenBrix/brawlonline.net) and BRAWL_LAUNCHER_REF (default
+# Optional: secret ANDROID_CI_TOKEN, a token with contents and workflows write on this repository (the run's own token
+# cannot push a merge that changes a workflow file, so a master commit that edits .github/workflows needs it);
+# variable BRAWL_LAUNCHER_REPO (default KittenBrix/brawlonline.net) and BRAWL_LAUNCHER_REF (default
 # android-launcher); pplus-variants-android.tar.gz.gpg in EMISSARY_GAME_REPO (Project+'s code variants made on a phone,
 # else the desktop's pplus-variants.tar.gz.gpg, else none).
 name: Android
 
 on:
   push:
+    branches: [master]
     tags: ['android-v*']
   workflow_dispatch:
     inputs:
@@ -39,6 +48,7 @@ on:
 permissions:
   contents: read
 
+# Master runs queue one after another (each merges into the Android branch); a newer one does not cancel a build.
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: false
@@ -53,22 +63,57 @@ jobs:
   check:
     if: vars.EMISSARY_GAME_REPO != ''
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # the merge into the Android branch
     outputs:
+      sha: ${{ steps.source.outputs.sha }}
       tag: ${{ steps.version.outputs.tag }}
       version_name: ${{ steps.version.outputs.version_name }}
       version_code: ${{ steps.version.outputs.version_code }}
       published: ${{ steps.version.outputs.published }}
     steps:
+      # On master: the Android branch with master merged in, pushed; elsewhere the commit the run is on.
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          ref: ${{ github.ref == 'refs/heads/master' && (vars.ANDROID_BRANCH || 'android-release-setup') || github.sha }}
+          fetch-depth: ${{ github.ref == 'refs/heads/master' && '0' || '1' }}  # a string: 0 is falsy in expressions
+          token: ${{ secrets.ANDROID_CI_TOKEN || github.token }}
+          persist-credentials: ${{ github.ref == 'refs/heads/master' }}
+      - id: source
+        env:
+          BRANCH: ${{ vars.ANDROID_BRANCH || 'android-release-setup' }}
+        run: |
+          if [[ $GITHUB_REF != refs/heads/master ]]; then
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+            echo "$BRANCH already has master ${GITHUB_SHA::9}"
+          elif ! git merge --no-edit -m "Merge master ${GITHUB_SHA::9} into $BRANCH (Android CI)" "$GITHUB_SHA"; then
+            git diff --name-only --diff-filter=U | sed 's/^/::error::merge conflict: /'
+            echo "::error::master ${GITHUB_SHA::9} does not merge cleanly into $BRANCH: merge it by hand, push $BRANCH, then Run workflow on it"
+            exit 1
+          else
+            git push origin "HEAD:refs/heads/$BRANCH" ||
+              { echo "::error::could not push the merge to $BRANCH (a merge that changes .github/workflows needs secret ANDROID_CI_TOKEN)"; exit 1; }
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD: ${{ inputs.build }}
         run: |
           version="$(tr -d '\r\n ' < VERSION)"
-          if [[ $GITHUB_REF_TYPE == tag ]]; then
+          if [[ $GITHUB_REF == refs/heads/master ]]; then
+            # The next build number no release or tag of this VERSION has.
+            n=0
+            while gh release view "android-v$version$([[ $n == 0 ]] || echo "-$n")" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+                  git ls-remote --exit-code --tags origin "android-v$version$([[ $n == 0 ]] || echo "-$n")" >/dev/null 2>&1; do
+              n=$((n + 1)); (( n <= 99 )) || { echo "::error::no free build number for $version"; exit 1; }
+            done
+            tag="android-v$version"; [[ $n == 0 ]] || tag="$tag-$n"
+          elif [[ $GITHUB_REF_TYPE == tag ]]; then
             tag="$GITHUB_REF_NAME"
             [[ $tag =~ ^android-v([0-9]+\.[0-9]+\.[0-9]+)(-([0-9]{1,2}))?$ ]] ||
               { echo "::error::tag $tag is not android-v<major.minor.patch>[-<n>]"; exit 1; }
@@ -162,6 +207,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -354,18 +400,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
           VERSION_NAME: ${{ needs.check.outputs.version_name }}
+          SHA: ${{ needs.check.outputs.sha }}
         run: |
           cd out
           sha256sum *.apk *.zip > SHA256SUMS
           cat SHA256SUMS
           cat > notes.md <<EOF
-          EmissaryRecomp $VERSION_NAME for Android (arm64 phones, Android 11 or newer), built from \`${GITHUB_SHA::9}\`.
+          EmissaryRecomp $VERSION_NAME for Android (arm64 phones, Android 11 or newer), built from \`${SHA::9}\`.
 
           Install the APK (allow installing from your browser or file manager), open it, and in "Emissary setup" import
           your own Super Smash Bros. Brawl disc (NTSC-U, .iso/.ciso/.wbfs) and download Project+ or import an SD card.
           See docs/android.md.
           EOF
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "EmissaryRecomp $VERSION_NAME (Android)" \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "EmissaryRecomp $VERSION_NAME (Android)" \
             --notes-file notes.md --latest=false *.apk SHA256SUMS
           # The pack also goes on EmissaryRecomp's release of this VERSION (release.yml's v<VERSION>), where BrawlOnline
           # and matchmaking look for it beside the desktop's downloads, with its own sums (the desktop's SHA256SUMS
