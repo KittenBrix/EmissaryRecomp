@@ -413,7 +413,7 @@ jobs:
           See docs/android.md.
           EOF
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "EmissaryRecomp $VERSION_NAME (Android)" \
-            --notes-file notes.md --latest=false *.apk SHA256SUMS
+            --notes-file notes.md --latest=false *.apk *.zip manifest-android.json SHA256SUMS
           # The pack also goes on EmissaryRecomp's release of this VERSION (release.yml's v<VERSION>), where BrawlOnline
           # and matchmaking look for it beside the desktop's downloads, with its own sums (the desktop's SHA256SUMS
           # stays as release.yml made it).
