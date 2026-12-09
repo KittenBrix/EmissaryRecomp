@@ -21,7 +21,7 @@ it). You need, once:
    `sdkmanager "ndk;29.0.14206865" "platforms;android-35" "build-tools;35.0.0" "platform-tools"`.
    `build.ps1` finds them through `ANDROID_HOME` and `JAVA_HOME` (or `-Sdk` / `-Jdk`).
 4. **Brawl Online's launcher and game plugin** (optional; without them the app starts the game directly and the setup
-   screen has no "Download Project+"). In a checkout of the launcher (brawlonline.net, branch `android-launcher` of
+   screen has no "Download Project+"). In a checkout of the launcher (brawlonline.net, branch `main` of
    github.com/KittenBrix/brawlonline.net) next to this one as `..\bo-android-platform`, where `build.ps1` looks:
 
        cd ..\bo-android-platform\launcher
@@ -79,7 +79,7 @@ does the same, but a tag run cannot use the Android branch's build cache, so it 
 (`docs/releases.md`, "CI"). Project+'s code variants come from the same repository:
 `pplus-variants-android.tar.gz.gpg` if there (the phone's spec, below), else the desktop's `pplus-variants.tar.gz.gpg`.
 A first job builds `PPOnline.rel` and the launcher's Android bundle from `BRAWL_LAUNCHER_REPO` at `BRAWL_LAUNCHER_REF`
-(default KittenBrix/brawlonline.net, `android-launcher`; the run's "launcher_ref" overrides it).
+(default KittenBrix/brawlonline.net, `main`; the run's "launcher_ref" overrides it).
 
 **Setting up a repository for it** (Settings > Secrets and variables > Actions; on a fork, also turn Actions on):
 
@@ -208,7 +208,7 @@ and after, and from an online match the core log's session and `recomp display:`
 ## The launcher
 
 The app opens on Brawl Online's launcher, the desktop one's UI (brawlonline.net `launcher/`, `npm run build:android`
-on the KittenBrix fork's `android-launcher` branch, design in its `launcher/ANDROID.md`), in a WebView
+on the KittenBrix fork's `main` branch, design in its `launcher/ANDROID.md`), in a WebView
 (`LauncherActivity`). `build.ps1` copies the bundle into `assets/launcher` from `-LauncherBundle`,
 `BRAWL_LAUNCHER_ANDROID`, or `..\bo-android-platform\launcher\release\android` when built; an APK without it
 starts the game as before. Sign-in, Play (queues, rooms), friends and chat, spectating, replays and their

@@ -1,5 +1,5 @@
 # The Android app's APK (docs/android.md, "Releases"): BrawlOnline, arm64-v8a, with Brawl Online's launcher (the
-# android-launcher branch of brawlonline.net, built here), its game plugin and its Dolphin beside EmissaryRecomp,
+# main branch of the KittenBrix brawlonline.net fork, built here), its game plugin and its Dolphin beside EmissaryRecomp,
 # signed with the release key, published as the GitHub
 # release android-v<VERSION>[-<n>] with the file EmissaryRecomp-<tag>-Android-arm64.apk and SHA256SUMS. Never
 # /releases/latest: that stays the desktop release launchers install.
@@ -22,7 +22,7 @@
 # Optional: secret ANDROID_CI_TOKEN, a token with contents and workflows write on this repository (the run's own token
 # cannot push a merge that changes a workflow file, so a master commit that edits .github/workflows needs it);
 # variable BRAWL_LAUNCHER_REPO (default KittenBrix/brawlonline.net) and BRAWL_LAUNCHER_REF (default
-# android-launcher); pplus-variants-android.tar.gz.gpg in EMISSARY_GAME_REPO (Project+'s code variants made on a phone,
+# main); pplus-variants-android.tar.gz.gpg in EMISSARY_GAME_REPO (Project+'s code variants made on a phone,
 # else the desktop's pplus-variants.tar.gz.gpg, else none).
 name: Android
 
@@ -41,7 +41,7 @@ on:
         type: boolean
         default: false
       launcher_ref:
-        description: 'brawlonline.net ref for the launcher and plugin (empty: BRAWL_LAUNCHER_REF or android-launcher)'
+        description: 'brawlonline.net ref for the launcher and plugin (empty: BRAWL_LAUNCHER_REF or main)'
         required: false
         default: ''
 
@@ -148,7 +148,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ vars.BRAWL_LAUNCHER_REPO || 'KittenBrix/brawlonline.net' }}
-          ref: ${{ inputs.launcher_ref || vars.BRAWL_LAUNCHER_REF || 'android-launcher' }}
+          ref: ${{ inputs.launcher_ref || vars.BRAWL_LAUNCHER_REF || 'main' }}
           path: client
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -286,7 +286,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ vars.BRAWL_LAUNCHER_REPO || 'KittenBrix/brawlonline.net' }}
-          ref: ${{ inputs.launcher_ref || vars.BRAWL_LAUNCHER_REF || 'android-launcher' }}
+          ref: ${{ inputs.launcher_ref || vars.BRAWL_LAUNCHER_REF || 'main' }}
           path: brawlonline
           persist-credentials: false
       - name: Dolphin's submodules
