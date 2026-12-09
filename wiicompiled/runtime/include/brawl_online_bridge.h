@@ -82,6 +82,9 @@ bool SceneName(char* out, size_t size);
 // The SD card image the game plays from (SdCard::PlainImagePath; "" for none), into `out` (NUL-terminated): the
 // core reads P+'s Special Versus box from it (Online/SpecialAssets.h). False when there is none or it is too long.
 bool SdCardImage(char* out, size_t size);
+// The folder of the Brawl save the game plays with (the NAND's title/00010000/52534245/data), into `out`: a game
+// switch's snapshot holds the save the game read at its boot, so one made before the save changed is not used.
+bool BrawlSaveDir(char* out, size_t size);
 // The game's thread stands still at the loop top (a replay paused or buffering: the core's
 // Engine::WhileStandingStill, about 30 times a second): the window's events, the controllers read
 // for LeaveButtonsHeld, and the last frame presented again with the UI drawn over it.
@@ -99,7 +102,34 @@ int ProfileDelayFrames();
 // Engine::SetFrameEndPresent (the core, when a game starts and ends): DetClock::SetFrameEndPresent.
 void SetFrameEndPresent(bool on);
 
+// The game switch (game_switch.h; Brawl Online's docs/design/game-switch.md), for the harness: a snapshot of the machine
+// at the main loop's top written to `path`; one read into memory for a later load; and a load: the build whose SD card
+// image is `card` and boot file `boot` (each empty: the snapshot's own) into the running game. Each carried out at the
+// next loop top (or at once while held there); false with `error` set when it could not be done (a load that fails
+// leaves the game as it was). `wait_passes` (0: ~3 s of them): how many loop-top passes a load waits for the game's
+// threads to be where the snapshot's are (the core's switch asks for more: the game is leaving its training room).
+bool SwitchSave(const char* path, char* error, size_t size);
+bool SwitchPrepare(const char* path, char* error, size_t size);
+// Drops what SwitchPrepare read of `path`.
+void SwitchForget(const char* path);
+struct SwitchTimings {
+    double read_ms, wait_ms, check_ms, load_ms, total_ms;  // reading the file (0 prepared), reaching the loop top, the
+                                                            // threads' check, the load, all of it
+};
+bool SwitchLoad(const char* card, const char* path, const char* boot, SwitchTimings* timings, char* error, size_t size,
+                int wait_passes = 0);
+// The harness's hold: the game waits at its loop top (its window still answered); passes run while held, then held
+// again. False: not reached within the time.
+bool HoldAtLoopTop(bool hold, int timeout_ms);
+bool AdvanceHeld(uint64_t passes, int timeout_ms);
+bool HeldAtLoopTop();
+
 // ---- The core, for the runtime (core side) -----------------------------------------------------
+// A game switch loaded another build (game_switch.h), on the game's thread before the pass runs: what the core keeps of
+// the running build is forgotten as at a boot (its key, the plugin's block, the card's Special Versus assets), the
+// online connection kept.
+void CoreGameSwitched(const char* card, const char* boot);
+
 // What the loop does after the core's loop-top hook.
 enum class Action : int { Normal, Continue, Skip, Call };
 

@@ -14,12 +14,14 @@
 #include "display_settings.h"
 #include "frame_input.h"
 #include "g3d_native.h"
+#include "game_switch.h"
 #include "guest_code_patch.h"
 #include "gx_guest_write.h"
 #include "hle_stubs.h"
 #include "hle/storage/sd_card.h"
 #include "memory.h"
 #include "memory_access.h"
+#include "nand_path.h"
 #include "save_states.h"
 #include "settings_overlay.h"
 #include "aurora_events.h"
@@ -453,6 +455,15 @@ bool SdCardImage(char* out, size_t size) {
     return true;
 }
 
+bool BrawlSaveDir(char* out, size_t size) {
+    const std::filesystem::path dir = RuntimeNandPath::DiscoverNandRootPath() / "title" / "00010000" / "52534245" / "data";
+    const std::u8string text = dir.generic_u8string();
+    if (size == 0 || text.size() >= size) return false;
+    std::memcpy(out, text.data(), text.size());
+    out[text.size()] = ' ';
+    return true;
+}
+
 int ProfileDelayFrames() { return GX_HLE_PresentsAtFrameEnd() && DetClock::LoopTopPacingOn() ? 1 : 0; }
 
 void SetFrameEndPresent(bool on) {
@@ -653,6 +664,9 @@ void UnhideRerun() {
 
 void RunLoop(CpuContext* ctx, Pass pass) {
     CtxScope scope(ctx);
+    // The harness's hold and the game switch's saves and loads (game_switch.h): here, where the machine's threads are
+    // at the same places every frame.
+    GameSwitch::AtLoopTop(ctx);
     UnhideRerun();
     // The controllers again for the frame that starts here: the retrace latched them about 3 ms ago (the game's other
     // threads run between it and the loop top), and Dolphin's loop top takes its newest SI poll, about 1 ms old. Every

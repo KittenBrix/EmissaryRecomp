@@ -6,10 +6,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -24,14 +27,18 @@
 #include "BrawlOnline/Host.h"
 #include "BrawlOnline/Online/GameAlive.h"
 #include "BrawlOnline/Online/GameBridge.h"
+#include "BrawlOnline/Online/GameBuild.h"
+#include "BrawlOnline/Online/GameSwitchKept.h"
 #include "BrawlOnline/Online/OnlineClient.h"
 #include "BrawlOnline/Online/OnlineSession.h"
+#include "BrawlOnline/Online/Rooms.h"
 #include "BrawlOnline/Rollback/GameplayRollback.h"
 #include "BrawlOnline/Rollback/GameplaySession.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
 #include "Common/Logging/LogManager.h"
 #include "Core/Core.h"
+#include "Core/Online/SpecialAssets.h"
 #include "Core/Rollback/GameplayOnlineBackend.h"
 #include "Core/Rollback/InputSuggest.h"
 #include "Core/Rollback/InputTrace.h"
@@ -58,12 +65,140 @@ void WriteBE32(u32 addr, u32 v) {
 #define MKW_RELEASE_VERSION "dev"  // a build without --release-version (tools/build.py)
 #endif
 
+// ---- A search of several games: the snapshots this recomp keeps of each build it ran ----------------------------
+// Brawl Online's docs/design/game-switch.md §4.3 and §6; where they go and whether one is current: the core's
+// Online/GameSwitchKept. A snapshot is the game switch's own (game_switch.cpp: the guest state at the main loop's top),
+// made at the build's menus and loaded when mm pairs the player in that build.
+namespace KeptSwitch {
+// Loop-top passes a switch the core asks may wait for the game's threads to be the snapshot's: mm's answer ends the
+// search, and the game leaves its training room for its character select first (about 2 s; 10 s at most).
+constexpr int kLoadWaitPasses = 600;
+
+std::atomic<bool> s_saving{false};
+
+std::string SaveDir() {
+    std::array<char, 1024> dir{};
+    return B::BrawlSaveDir(dir.data(), dir.size()) ? std::string(dir.data()) : std::string();
+}
+
+// The build `key` has sat at its menus for 2 s: a snapshot of it unless the one kept is current. The game's thread, at
+// the frame's end; the save is made at the next loop top, which this thread must reach first, so another waits for it.
+void AtMenus(const std::string& key) {
+    if (!Online::GameSwitchKept::LongAtMenus(key)) return;
+    const std::string fingerprint =
+        Online::GameSwitchKept::Fingerprint(key, File::GetUserPath(F_WIISDCARDIMAGE_IDX), SaveDir());
+    if (Online::GameSwitchKept::Current(key, fingerprint) || s_saving.exchange(true)) return;
+    std::thread([key, fingerprint] {
+        const std::string sav = Online::GameSwitchKept::Path(key, ".sav");
+        File::CreateFullPath(sav);
+        std::array<char, 512> error{};
+        if (B::SwitchSave(sav.c_str(), error.data(), error.size())) {
+            Online::GameSwitchKept::Noted(key, fingerprint);
+            INFO_LOG_FMT(BRAWLBACK, "game switch: kept a snapshot of {} at its menus ({})", key, sav);
+        } else {
+            WARN_LOG_FMT(BRAWLBACK, "game switch: no snapshot of {} kept: {}", key, error.data());
+        }
+        s_saving.store(false);
+    }).detach();
+}
+
+// mm paired the player in build `key`: that build from its kept snapshot, under the card naming it. False
+// (nothing changed): none that is current, or it did not load. mm's thread.
+bool SwitchTo(const std::string& key, const std::string& name, const std::string& card, const std::string& boot) {
+    if (!Online::GameSwitchKept::Current(key, Online::GameSwitchKept::Fingerprint(key, card, SaveDir()))) {
+        INFO_LOG_FMT(BRAWLBACK, "game switch: no current snapshot of {}", key);
+        return false;
+    }
+    const std::string sav = Online::GameSwitchKept::Path(key, ".sav");
+    Online::GameSwitchKept::BeforeLoad(key);
+    Online::GameSwitchKept::BeginCard(name);
+    // The snapshot is read while the card comes in, so the switch is only its load as the card stops: the new game
+    // takes its Play (and plays its confirm sound, the card's picture slamming) right after (Brawl Online's
+    // docs/design/game-switch.md §4.8). The load starts when the card is 99% in.
+    const auto card_in = std::chrono::steady_clock::now() +
+                         std::chrono::milliseconds(Online::GameSwitchKept::CARD_IN_MS - 30);
+    std::array<char, 512> error{};
+    if (!B::SwitchPrepare(sav.c_str(), error.data(), error.size()))
+        WARN_LOG_FMT(BRAWLBACK, "game switch: {}", error.data());
+    std::this_thread::sleep_until(card_in);
+    B::SwitchTimings t{};
+    const bool loaded = B::SwitchLoad(card.c_str(), sav.c_str(), boot.c_str(), &t, error.data(), error.size(),
+                                      kLoadWaitPasses);
+    B::SwitchForget(sav.c_str());   // (the read snapshot, ~86 MiB)
+    if (!loaded) {
+        WARN_LOG_FMT(BRAWLBACK, "game switch: the switch to {} failed: {}", key, error.data());
+        Online::GameSwitchKept::TakeDirectSeq();
+        Online::GameSwitchKept::Failed();
+        return false;
+    }
+    Online::GameSwitchKept::Switched();
+    INFO_LOG_FMT(BRAWLBACK, "game switch: {} from its snapshot: waited {:.0f} ms, loaded in {:.0f} ms (all {:.0f} ms)",
+                 key, t.wait_ms, t.load_ms, t.total_ms);
+    return true;
+}
+// No snapshot of build `key` yet: the black card naming it goes up (the game muted under it) and stays while the
+// launcher's snapshot maker makes one (Rooms::AskLauncherSnapshot: a hidden EmissaryRecomp of its own boots that build,
+// keeps the snapshot at its menus and quits); then the switch loads it in place. The game never closes. False (the
+// card down, the sound back, nothing changed): none came in kMakeWait, or it did not load. mm's thread.
+constexpr auto kMakeWait = std::chrono::seconds(50);   // (the card holds a reboot for 60 s at most)
+
+bool MadeThenSwitch(const std::string& key, const std::string& name, const std::string& card, const std::string& boot) {
+    const auto start = std::chrono::steady_clock::now();
+    Online::GameSwitchKept::BeginCard(name);   // (held until Switched or Failed below)
+    B::SetAudioMuted(true);
+    Online::Rooms::AskLauncherSnapshot(key, name, card, boot);
+    INFO_LOG_FMT(BRAWLBACK, "game switch: no snapshot of {}: the launcher makes one", key);
+    bool made = false;
+    while (std::chrono::steady_clock::now() - start < kMakeWait) {
+        if (Online::GameSwitchKept::Current(key, Online::GameSwitchKept::Fingerprint(key, card, SaveDir()))) {
+            made = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    Online::Rooms::AskLauncherSnapshot("", "", "", "");
+    const double made_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (!made) {
+        WARN_LOG_FMT(BRAWLBACK, "game switch: no snapshot of {} came in {:.0f} ms", key, made_ms);
+        Online::GameSwitchKept::Failed();
+        B::SetAudioMuted(false);
+        return false;
+    }
+    const std::string sav = Online::GameSwitchKept::Path(key, ".sav");
+    Online::GameSwitchKept::BeforeLoad(key);
+    B::SwitchTimings t{};
+    std::array<char, 512> error{};
+    if (!B::SwitchLoad(card.c_str(), sav.c_str(), boot.c_str(), &t, error.data(), error.size(), kLoadWaitPasses)) {
+        WARN_LOG_FMT(BRAWLBACK, "game switch: the switch to {} failed: {}", key, error.data());
+        Online::GameSwitchKept::TakeDirectSeq();
+        Online::GameSwitchKept::Failed();
+        B::SetAudioMuted(false);
+        return false;
+    }
+    Online::GameSwitchKept::Switched();
+    B::SetAudioMuted(false);
+    INFO_LOG_FMT(BRAWLBACK, "game switch: {} from a snapshot made for it: made in {:.0f} ms, loaded in {:.0f} ms", key,
+                 made_ms, t.load_ms);
+    return true;
+}
+}  // namespace KeptSwitch
+
 // ---- The engine ----------------------------------------------------------------------------------
 class RecompEngine final : public BrawlOnline::Engine {
 public:
     // Who this player runs, in mm's hello and tickets and the game reports (Brawl Online's
     // `engine` / `engineVersion`; docs/design/brawl-online-core.md §10, "Which engine").
     BrawlOnline::EngineIdentity Identity() const override { return {"emissary", MKW_RELEASE_VERSION}; }
+    // A search of several games (KeptSwitch above).
+    void AtMenus(const std::string& key) override { KeptSwitch::AtMenus(key); }
+    bool SwitchGame(const std::string& key, const std::string& name, const std::string& card,
+                    const std::string& boot) override {
+        return KeptSwitch::SwitchTo(key, name, card, boot);
+    }
+    bool RebootGame(const std::string& key, const std::string& name, const std::string& card,
+                    const std::string& boot) override {
+        return KeptSwitch::MadeThenSwitch(key, name, card, boot);
+    }
 
     B::Action action = B::Action::Normal;
     u32 call_target = 0;
@@ -349,9 +484,31 @@ const Core::CPUThreadGuard& Guard() {
 // patch, which Dolphin applies at every retrace (PatchEngine IsEnabledMusicCode, Sys/GameSettings
 // "ID-Project+ Netplay Launcher.ini"): 0 into the music volume float. It is outside the rollback
 // region set and the song streams either way, so only this PC's music goes quiet, in menus and matches.
+// Only where Dolphin applies it: the patch is in P+'s Netplay Launcher's game settings, so a build Dolphin boots
+// with a launcher of its own (BRAWL_ONLINE_BOOT_FILE: REX's, vBrawl's) never gets it, and the word may be anything
+// there (another build's sound heap).
+// Worked out once per build: at the start, and again after a game switch (CoreGameSwitched), which names another boot file.
+std::atomic<int> s_musicPatch{-1};  // -1: not worked out yet
+
+bool MusicPatchApplies() {
+    const int known = s_musicPatch.load(std::memory_order_relaxed);
+    if (known >= 0) return known != 0;
+    const bool applies = [] {
+        const char* boot = std::getenv("BRAWL_ONLINE_BOOT_FILE");
+        if (!boot || !*boot) return true;  // P+ (the launcher names no boot file for it, or P+'s own)
+        std::string name = std::filesystem::path(boot).stem().string();
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return std::tolower(ch); });
+        const bool pplus = name == "project+ netplay launcher";
+        if (!pplus) INFO_LOG_FMT(BRAWLBACK, "music setting: not applied, {} is not P+'s Netplay Launcher", boot);
+        return pplus;
+    }();
+    s_musicPatch.store(applies ? 1 : 0, std::memory_order_relaxed);
+    return applies;
+}
+
 void ApplyMusicOff() {
     constexpr u32 kMusicVolume = 0x90E60F34;
-    if (Config::Get(Config::ONLINE_MUSIC)) return;
+    if (Config::Get(Config::ONLINE_MUSIC) || !MusicPatchApplies()) return;
     if (ReadBE32(kMusicVolume) != 0) WriteBE32(kMusicVolume, 0);
 }
 
@@ -363,6 +520,7 @@ void ApplyMusicOff() {
 namespace LoadFastForward {
 
 constexpr u64 kCapTicks = 20 * 60'750'000ull;  // 20 s of game: past it, normal speed (a prompt waiting for a press)
+constexpr u64 kMakerCapTicks = 120 * 60'750'000ull;  // a snapshot maker: on to its menus and the 2 s there
 
 struct Boot {
     bool on = false;
@@ -395,7 +553,8 @@ void End(const std::string& to) {
 
 void OnBoot() {
     if (!Allowed()) return;
-    s_boot = {.on = true, .until = B::TimeBase() + kCapTicks, .since = std::chrono::steady_clock::now()};
+    const u64 cap = Online::GameSwitchKept::Maker() ? kMakerCapTicks : kCapTicks;
+    s_boot = {.on = true, .until = B::TimeBase() + cap, .since = std::chrono::steady_clock::now()};
     B::SetBootFastForward(true, s_boot.until);
 }
 
@@ -404,7 +563,8 @@ void OnLoopTop() {
     if (!Allowed()) return End("a session or setting");
     std::array<char, 64> name{};
     const std::string scene = B::SceneName(name.data(), name.size()) ? name.data() : "";
-    if (!IsBootScene(scene)) return End(scene);
+    // A snapshot maker (GameSwitchKept::Maker) boots unseen: fast to its snapshot, then it quits.
+    if (!IsBootScene(scene) && !Online::GameSwitchKept::Maker()) return End(scene);
     ++s_boot.frames;
 }
 
@@ -442,6 +602,24 @@ void CoreStart(const char* user_dir, const char* replay_comm) {
     if (replay_comm && *replay_comm) Gprb::Replay::Playback::SetCommFile(replay_comm);
     B::CoreHarnessStart();
     LoadFastForward::OnBoot();
+}
+
+void CoreGameSwitched(const char* card, const char* boot) {
+    // The boot file names the build (its key for mm, the music setting's patch): the rest of the run reads it from here.
+    const std::string bootFile = boot ? boot : "";
+#ifdef _WIN32
+    _putenv_s("BRAWL_ONLINE_BOOT_FILE", bootFile.c_str());
+#else
+    if (bootFile.empty()) unsetenv("BRAWL_ONLINE_BOOT_FILE");
+    else setenv("BRAWL_ONLINE_BOOT_FILE", bootFile.c_str(), 1);
+#endif
+    s_musicPatch.store(-1, std::memory_order_relaxed);
+    if (card && *card) File::SetUserPath(F_WIISDCARDIMAGE_IDX, card);
+    // What the core knows of the build that ran: forgotten, as at a boot (Dolphin's Online/GameSwitch.cpp).
+    Online::GameBuild::OnBoot(bootFile);
+    Online::GameBridge::OnGameSwitched();
+    Online::SpecialAssets::Reset();
+    INFO_LOG_FMT(BRAWLBACK, "game switch: card {}, boot {}", card ? card : "", bootFile);
 }
 
 void CoreShutdown() {
