@@ -145,6 +145,9 @@ final class LauncherBridge {
                     Log.w(LauncherActivity.TAG, "cannot open " + argument, e);
                 }
             });
+        } else if ("openPath".equals(action) || "showItemInFolder".equals(action)) {
+            // A folder of the app's files (a game's, the cards'): the Files app on them (AppFilesProvider).
+            activity.runOnUiThread(() -> AppFilesProvider.open(activity, argument));
         } else {
             Log.i(LauncherActivity.TAG, "shell." + action + " has no Android counterpart: " + argument);
         }
@@ -199,6 +202,7 @@ final class LauncherBridge {
         b.put("isMac", false);
         b.put("isLinux", false);
         b.put("isWindows", false);
+        b.put("isAndroid", true);
         b.put("arch", "arm64");
         b.put("locale", Locale.getDefault().toLanguageTag());
         b.put("launcherUpdateMode", "download");
