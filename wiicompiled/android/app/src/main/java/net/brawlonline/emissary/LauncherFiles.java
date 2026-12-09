@@ -188,7 +188,11 @@ final class LauncherFiles {
 
     private static File inside(Context context, String path) throws IOException {
         final File file = new File(path).getCanonicalFile();
-        for (File root : new File[] {context.getFilesDir(), context.getCacheDir()}) {
+        // The external ones too: GameActivity.dataDir (the game's User folder, join-room.json, the chat key) is the
+        // external files folder unless internal files/data exists (a phone set up by device.ps1).
+        for (File root : new File[] {context.getFilesDir(), context.getCacheDir(),
+                context.getExternalFilesDir(null), context.getExternalCacheDir()}) {
+            if (root == null) continue;  // external storage unavailable
             final String r = root.getCanonicalPath() + File.separator;
             if ((file.getPath() + File.separator).startsWith(r)) return file;
         }
