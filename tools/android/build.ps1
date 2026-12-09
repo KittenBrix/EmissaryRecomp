@@ -73,11 +73,16 @@ param(
     [switch]$Release,
     # The app's version: versionName (default: VERSION) and versionCode (default 1; must grow for an update to install).
     [string]$VersionName = '',
-    [int]$VersionCode = 0
+    [int]$VersionCode = 0,
+    # The Brawl Online release the core says it is (matchmaking's appVersion; Dolphin's too): default brawl_online.lock's.
+    # brawlonline.net's android.yml passes its android.lock's, the launcher release its APK matches.
+    [string]$AppVersion = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+if (-not $AppVersion) { $AppVersion = (Get-Content (Join-Path $root 'brawl_online.lock') -Raw | ConvertFrom-Json).appVersion }
+if ($AppVersion -notmatch '^\d+\.\d+\.\d+$') { throw "AppVersion must be major.minor.patch, not $AppVersion" }
 $toolchain = Join-Path $root 'toolchain'
 $build = Join-Path $root 'build'
 $androidBuild = Join-Path $build $(if ($BuildName) { $BuildName } elseif ($Abi -eq 'x86_64') { 'android-x86_64' } else { 'android-arm64' })
@@ -197,7 +202,7 @@ if (-not $SkipNative) {
             '-DCMAKE_POLICY_DEFAULT_CMP0168=NEW',
             "-DPython3_EXECUTABLE=$(CMakePath (Join-Path $pythonDir 'python.exe'))",
             "-DMKW_TRANSLATED_COMPILE_JOBS=$Jobs",
-            "-DBRAWL_ONLINE_ROOT=$(CMakePath $core)", "-DBRAWL_ONLINE_APP_VERSION=$($lock.appVersion)",
+            "-DBRAWL_ONLINE_ROOT=$(CMakePath $core)", "-DBRAWL_ONLINE_APP_VERSION=$AppVersion",
             '-DMKW_RELEASE_VERSION=',
             # Lean memory (one masked window, inline dirty marks, no write traps), as upstream's default; stated so a
             # build folder configured before that default (flat memory) changes too. On a Pixel 7 it made rollback
@@ -313,7 +318,7 @@ New-Item -ItemType Directory -Force (Join-Path $packDir 'lib') | Out-Null
 Copy-Item (Join-Path $libDir 'libmain.so') (Join-Path $packDir 'lib')
 Copy-Item $assets (Join-Path $packDir 'runtime') -Recurse
 $packBytes = (Get-ChildItem -LiteralPath $packDir -Recurse -File | Measure-Object -Sum Length).Sum
-$packManifest = [ordered]@{ version = $packVersion; brawlOnline = $packLock.appVersion; protocol = $packLock.protocol;
+$packManifest = [ordered]@{ version = $packVersion; brawlOnline = $AppVersion; protocol = $packLock.protocol;
     packFormat = 1; abi = $Abi; unpackedBytes = [long]$packBytes } | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $packDir 'manifest.json'), $packManifest)
 New-Item -ItemType Directory -Force (Join-Path $build 'apk') | Out-Null
@@ -371,9 +376,8 @@ if (-not $NoDolphin) {
     if (-not $dolphinAndroid -or -not (Test-Path (Join-Path $dolphinAndroid 'app\library.gradle.kts'))) {
         throw "no Brawl Online Dolphin to build in ('$Dolphin'): pass -Dolphin <brawlonline.net checkout>, or -NoDolphin"
     }
-    $appVersion = (Get-Content (Join-Path $root 'brawl_online.lock') -Raw | ConvertFrom-Json).appVersion
-    $gradleArgs += " -PbrawlOnlineDolphin=`"$($dolphinAndroid.Replace('\', '/'))`" -PbrawlOnlineVersion=$appVersion"
-    "Dolphin: $dolphinAndroid (appVersion $appVersion)"
+    $gradleArgs += " -PbrawlOnlineDolphin=`"$($dolphinAndroid.Replace('\', '/'))`" -PbrawlOnlineVersion=$AppVersion"
+    "Dolphin: $dolphinAndroid (appVersion $AppVersion)"
 } else {
     'Dolphin: not in this build (-NoDolphin)'
 }
