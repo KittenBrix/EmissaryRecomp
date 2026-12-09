@@ -124,7 +124,7 @@ def fetch_submodule(dest: Path, path: str):
 
 def stamp_app_version(dest: Path, version: str):
     user_h = dest / USER_H
-    text = user_h.read_text(encoding='utf-8')
+    text = user_h.read_bytes().decode('utf-8')  # keeps CRLF, as the patch expects
     text, n = re.subn(r'(?m)^(constexpr char APP_VERSION\[\] = )"[^"]*";', rf'\1"{version}";', text)
     if n != 1:
         raise RuntimeError(f'could not stamp APP_VERSION in {user_h}')

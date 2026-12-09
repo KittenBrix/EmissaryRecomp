@@ -170,6 +170,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      # The badges are not in git (their license forbids publishing the files). Without RANK_BADGES_TOKEN the
+      # script writes blank placeholders; it refuses to in CI, hence the empty CI.
+      - name: Rank badges
+        working-directory: client
+        env:
+          CI: ''
+          RANK_BADGES_TOKEN: ${{ secrets.RANK_BADGES_TOKEN }}
+        run: bash tools/rank-badges/fetch_badges.sh
       - name: Launcher bundle
         working-directory: client/launcher
         env:
@@ -413,7 +421,7 @@ jobs:
           See docs/android.md.
           EOF
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --title "EmissaryRecomp $VERSION_NAME (Android)" \
-            --notes-file notes.md --latest=false *.apk SHA256SUMS
+            --notes-file notes.md --latest=false *.apk *.zip manifest-android.json SHA256SUMS
           # The pack also goes on EmissaryRecomp's release of this VERSION (release.yml's v<VERSION>), where BrawlOnline
           # and matchmaking look for it beside the desktop's downloads, with its own sums (the desktop's SHA256SUMS
           # stays as release.yml made it).
