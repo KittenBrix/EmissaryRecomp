@@ -69,11 +69,13 @@ it as the GitHub release `android-v<VERSION>` (or `android-v<VERSION>-<n>` for a
 with `EmissaryRecomp-<tag>-Android-arm64.apk` and `SHA256SUMS`. It is never marked latest: `/releases/latest` stays
 the desktop release Brawl Online's launcher installs.
 
-**Starting one:** Actions > Android > Run workflow, on the Android branch (`android-release-setup`, or the repository
-variable `ANDROID_BRANCH`), with a build number (0 the first time for a `VERSION`, then 1, 2, ...) and "Publish"
-ticked. Unticked, the APK is kept as the run's `apk` artifact for 7 days. Pushing a tag `android-v<VERSION>[-<n>]`
-does the same, but a tag run cannot use the Android branch's build cache, so it builds from scratch. The app's
-`versionCode` is `major*1000000 + minor*10000 + patch*100 + n`, so every release installs over the one before.
+**Starting one:** Actions > Android > Run workflow, on `master`, with a build number (0 the first time for a
+`VERSION`, then 1, 2, ...) and "Publish" ticked. Unticked, the APK is kept as the run's `apk` artifact for 7 days;
+every push to `master` builds one that way by itself (the next free build number), never published. `VERSION` is the
+recomp's release, kept as upstream's (kalomaze/EmissaryRecomp), so `android-v0.7.14` is the Android build of v0.7.14
+and its Brawl Online core is the one that release pins (`brawl_online.lock`). Pushing a tag `android-v<VERSION>[-<n>]`
+does the same, but a tag run cannot use `master`'s build cache, so it builds from scratch. The app's `versionCode` is
+`major*1000000 + minor*10000 + patch*100 + n`, so every release installs over the one before.
 
 **What it builds from:** the game's code is decrypted from the private repository as for the desktop releases
 (`docs/releases.md`, "CI"). Project+'s code variants come from the same repository:
