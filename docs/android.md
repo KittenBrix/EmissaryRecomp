@@ -214,7 +214,7 @@ setup screen.
 - `GameActivity` runs in its own process (`:game`): quitting the game from its menu ends it and the launcher is
   shown again, which the launcher hears as the game closing.
 - The launcher's settings are `files/launcher-settings.json` (what was changed), its sessions
-  `files/launcher/sessions.json`; the game's `[Online]` settings follow them (input delay defaults to 3 frames).
+  `files/launcher/sessions.json`; the game's `[Online]` settings follow them (input delay included: the launcher's Settings > Game > Input Delay).
 - "Emissary setup" (the setup screen) imports the disc and downloads Project+ (or imports a card); without a disc the
   launcher opens it, and its Done goes back to the launcher.
 - Endpoints the app does not answer yet are logged to `files/launcher-unhandled.txt` (and logcat, tag
@@ -280,8 +280,7 @@ loaded into heaps. Without variants, P+'s patched functions run in the interpret
 (`BRAWL_SNAPSHOT_TIMING=1` splits it). Skipping re-run frames' draws in aurora did not shorten that wait.
 
 An online Direct on the final build (Pixel 7 vs Dolphin on the same LAN, 23 ms round trip, input delay 1): 59.9-60 fps,
-rollbacks on 0.2-1.3% of frames (depth 1, now and then 2), ~15 ms a rollback, no desync. Android's online input delay
-defaults to 3 frames, which makes them rarer still.
+rollbacks on 0.2-1.3% of frames (depth 1, now and then 2), ~15 ms a rollback, no desync.
 
 What the build does:
 

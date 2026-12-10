@@ -253,9 +253,6 @@ final class Online {
             writeText(ini, "[Online]\n"
                     + "ReplayDir = " + new File(user, "Replays").getAbsolutePath() + "\n"
                     + "SaveReplays = True\n"
-                    // A phone adds frames of its own (touch, Bluetooth, a slower CPU): 3 frames of delay keeps
-                    // rollbacks rare against a PC; the player can still change it.
-                    + "InputDelay = 3\n"
                     + "Music = True\n"
                     + "StreamGames = True\n"
                     + "DisableChat = False\n"
