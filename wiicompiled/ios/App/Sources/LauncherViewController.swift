@@ -77,6 +77,15 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
             dolphinSettingsButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             dolphinSettingsButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
         ])
+
+        // Debug-only: lets `xcrun simctl launch <udid> net.brawlonline.emissary -AutoShowDolphinSettings` open
+        // the sheet without a tap - the Simulator here has no Accessibility permission granted for XCUITest/
+        // System Events to drive real touches, so this is the only way to screenshot it without a human.
+        if ProcessInfo.processInfo.arguments.contains("-AutoShowDolphinSettings") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.presentDolphinSettings()
+            }
+        }
     }
 
     /// Opens DolphinSettingsView (docs/ios.md: config screens read/write through the bridge, not through
