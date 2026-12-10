@@ -406,7 +406,12 @@ final class LauncherGame {
             if (ini.isFile()) add(zip, "emissary-recomp/Config/Dolphin.ini", redactIni(readText(ini)).getBytes(StandardCharsets.UTF_8));
             final File config = new File(GameActivity.dataDir(c), "Config.toml");
             if (config.isFile()) add(zip, "emissary-recomp/Config.toml", tail(config));
-            add(zip, "logcat.txt", logcat());
+            // Android's records of how the app's processes ended, after the logcat: a crash's own report (a native
+            // crash's tombstone, an ANR's stacks) stays there after logcat's ring buffer has moved on (CrashRecords).
+            final ByteArrayOutputStream log = new ByteArrayOutputStream();
+            log.write(logcat());
+            log.write(CrashRecords.text(c).getBytes(StandardCharsets.UTF_8));
+            add(zip, "logcat.txt", log.toByteArray());
         }
         return bytes.toByteArray();
     }
@@ -418,7 +423,8 @@ final class LauncherGame {
         return "App: " + versionName(c) + "\n"
                 + "Platform: " + platform() + "\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + " (" + Build.DEVICE + ")\n"
-                + "Hardware: " + Build.HARDWARE + " / " + Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL + "\n"
+                // Build.SOC_* are API 31's: on Android 11 reading them throws NoSuchFieldError.
+                + "Hardware: " + Build.HARDWARE + (Build.VERSION.SDK_INT >= 31 ? " / " + Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL : "") + "\n"
                 + "Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\n"
                 + "Memory: " + (mem.totalMem >> 20) + " MB total, " + (mem.availMem >> 20) + " MB available\n"
                 + "Online card: " + Online.hasOnlineCard(c) + "\n"
