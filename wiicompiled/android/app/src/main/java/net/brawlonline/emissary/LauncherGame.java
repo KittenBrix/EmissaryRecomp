@@ -243,6 +243,19 @@ final class LauncherGame {
         // --- desktop-only features: answered as "not here" so their screens stay quiet ----------------------------
         // Video renders (the desktop's render Dolphin) and Other Games (Dolphin's Brawl Mods rooms).
         bridge.handle("getRenderJobs", p -> new JSONObject().put("jobs", new JSONArray()));
+        // No render jobs run here, so there is none to cancel.
+        bridge.handle("cancelRender", p -> success());
+        bridge.handle("runNetworkDiagnostics", p -> NetworkDiagnostics.run(c));
+        // main/util.ts clearTempFolder: the launcher's temp folder (a playback's comm files: kept while it plays).
+        bridge.handle("clearTempFolder", p -> {
+            final File temp = new File(c.getFilesDir(), "launcher/temp");
+            if (!gameRunning(c)) {
+                Online.deleteRecursively(temp);
+                //noinspection ResultOfMethodCallIgnored
+                temp.mkdirs();
+            }
+            return success();
+        });
         bridge.handle("mods_getState", p -> new JSONObject()
                 .put("builds", new JSONArray()).put("running", false).put("status", JSONObject.NULL)
                 .put("lastError", JSONObject.NULL).put("controller", "gc")
