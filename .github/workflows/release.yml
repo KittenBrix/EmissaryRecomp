@@ -31,6 +31,14 @@ on:
         description: 'Publish the GitHub release (off: keep the files as a workflow artifact for 7 days)'
         type: boolean
         default: false
+      macos:
+        description: 'Build and publish the macOS program (off: the release has Windows, Linux and the Android pack)'
+        type: boolean
+        default: true
+      artifacts_from:
+        description: 'Package the builds of this earlier run of the same commit (its run id) instead of building again'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -69,7 +77,7 @@ jobs:
   # running another job of this repository counts as there. The variable MAC_RUNNER (JSON labels) skips the question.
   mac-runner:
     needs: check
-    if: needs.check.outputs.published != 'true'
+    if: needs.check.outputs.published != 'true' && inputs.artifacts_from == '' && inputs.macos != false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -117,7 +125,10 @@ jobs:
 
   build:
     needs: [check, mac-runner]
-    if: needs.check.outputs.published != 'true'
+    # mac-runner is skipped without the macOS build (macos off): the other builds still run.
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.check.outputs.published != 'true' &&
+      inputs.artifacts_from == '' && (needs.mac-runner.result == 'success' || needs.mac-runner.result == 'skipped')
     name: build (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -132,6 +143,8 @@ jobs:
             old-cpu: true
           - name: macos
             os: macos-15  # Apple silicon (arm64), what the macOS build is for; mac-runner picks the runner
+        exclude:
+          - name: ${{ inputs.macos == false && 'macos' || 'none' }}
     runs-on: ${{ matrix.name == 'macos' && fromJSON(needs.mac-runner.outputs.runs_on) || matrix.os }}
     timeout-minutes: 355
     defaults:
@@ -372,7 +385,7 @@ jobs:
   # tools/android/brawl-online-core-android.patch; published in this release beside the desktop downloads.
   android-pack:
     needs: check
-    if: needs.check.outputs.published != 'true'
+    if: needs.check.outputs.published != 'true' && inputs.artifacts_from == ''
     runs-on: windows-2025
     timeout-minutes: 355
     defaults:
@@ -503,10 +516,15 @@ jobs:
           if-no-files-found: error
 
   package:
-    needs: [build, android-pack]
+    needs: [check, build, android-pack]
+    # Built here, or (artifacts_from) by an earlier run whose builds are downloaded.
+    if: >-
+      !cancelled() && needs.check.result == 'success' && needs.check.outputs.published != 'true' &&
+      (inputs.artifacts_from != '' || (needs.build.result == 'success' && needs.android-pack.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write  # gh release create
+      actions: read  # artifacts_from: another run's artifacts
     steps:
       - uses: actions/checkout@v4
         with:
@@ -517,30 +535,42 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows
+          run-id: ${{ inputs.artifacts_from || github.run_id }}
+          github-token: ${{ github.token }}
           path: .
       - uses: actions/download-artifact@v4
         with:
           name: windows-v2
+          run-id: ${{ inputs.artifacts_from || github.run_id }}
+          github-token: ${{ github.token }}
           path: build/release-v2/native
       - uses: actions/download-artifact@v4
         with:
           name: linux
+          run-id: ${{ inputs.artifacts_from || github.run_id }}
+          github-token: ${{ github.token }}
           path: dist/release/linux-native
       - uses: actions/download-artifact@v4
+        if: inputs.macos != false
         with:
           name: macos
+          run-id: ${{ inputs.artifacts_from || github.run_id }}
+          github-token: ${{ github.token }}
           path: dist/release/macos-native
       - uses: actions/download-artifact@v4
         with:
           name: android-pack
+          run-id: ${{ inputs.artifacts_from || github.run_id }}
+          github-token: ${{ github.token }}
           path: dist/android
       - name: Package (and publish)
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ inputs.prerelease }}
           PUBLISH: ${{ github.ref_type == 'tag' || inputs.publish }}
+          PLATFORMS: ${{ inputs.macos == false && 'windows,linux' || 'windows,linux,macos' }}
         run: |
-          release=(tools/release.py --skip-build --platforms windows,linux,macos --out dist/release)
+          release=(tools/release.py --skip-build --platforms "$PLATFORMS" --out dist/release)
           # The Android pack (android-pack) goes in the same release and its SHA256SUMS.
           for f in dist/android/*.zip dist/android/manifest-android.json; do release+=(--extra "$f"); done
           if [[ $GITHUB_REF_TYPE == tag ]]; then release+=(--tag "$GITHUB_REF_NAME")
