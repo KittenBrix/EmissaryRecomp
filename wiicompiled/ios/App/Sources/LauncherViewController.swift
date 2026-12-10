@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import WebKit
 
@@ -70,24 +71,34 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
 
         let url = URL(string: "\(LauncherSchemeHandler.origin)/index.html")!
         webView.load(URLRequest(url: url))
+
+        view.addSubview(dolphinSettingsButton)
+        NSLayoutConstraint.activate([
+            dolphinSettingsButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            dolphinSettingsButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+        ])
     }
 
-    private var didShowDolphinBridgeTest = false
+    /// Opens DolphinSettingsView (docs/ios.md: config screens read/write through the bridge, not through
+    /// Dolphin's own DolphinQt, which isn't built for iOS). A floating button over the launcher page rather than
+    /// something the page itself can reach yet - there's no JS bridge call wired up for it.
+    private lazy var dolphinSettingsButton: UIButton = {
+        var config = UIButton.Configuration.filled()
+        config.title = "Dolphin Settings"
+        config.image = UIImage(systemName: "gearshape.fill")
+        config.imagePadding = 6
+        config.cornerStyle = .capsule
+        let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+            self?.presentDolphinSettings()
+        })
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.accessibilityIdentifier = "DolphinSettingsButton"
+        return button
+    }()
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-
-        // Temporary: prove the Dolphin bridge (libdolphinbridge.dylib) actually links and runs on-device. A
-        // UIAlertController presented from viewDidLoad can fail silently (the view isn't in the window hierarchy
-        // yet) - viewDidAppear is the point this is guaranteed to work. Remove once a real config screen
-        // exercises DolphinBridge_* instead of this alert.
-        guard !didShowDolphinBridgeTest else { return }
-        didShowDolphinBridgeTest = true
-        let bridgeResult = DolphinBridgeTest.run()
-        NSLog("[DolphinBridge] %@", bridgeResult)
-        let alert = UIAlertController(title: "Dolphin Bridge Test", message: bridgeResult, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
-        present(alert, animated: true)
+    private func presentDolphinSettings() {
+        let hosting = UIHostingController(rootView: DolphinSettingsView())
+        present(hosting, animated: true)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

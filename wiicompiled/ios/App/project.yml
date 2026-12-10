@@ -59,3 +59,25 @@ targets:
       - framework: DolphinBridge/libdolphinbridge.dylib
         embed: true
         codeSignOnCopy: true
+  # Not product UI tests - a throwaway harness so screenshots of the Dolphin settings screen can be captured
+  # without a human tapping the Simulator (XCUITest's automation session, unlike System Events UI scripting,
+  # needs no Accessibility permission grant). See UITests/DolphinSettingsUITests.swift.
+  BrawlOnlineLauncherUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+    dependencies:
+      - target: BrawlOnlineLauncher
+schemes:
+  BrawlOnlineLauncher:
+    build:
+      targets:
+        BrawlOnlineLauncher: all
+        BrawlOnlineLauncherUITests: [test]
+    test:
+      targets:
+        - BrawlOnlineLauncherUITests
