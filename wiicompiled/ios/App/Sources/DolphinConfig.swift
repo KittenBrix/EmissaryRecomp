@@ -5,8 +5,10 @@ import Foundation
 /// else touching Dolphin's config can just call DolphinConfig.* without worrying about ordering.
 enum DolphinConfig {
     /// Config::LayerType numbering from DolphinBridge.h - base is what a settings screen reads/writes (persists
-    /// to the Dolphin/GFX/etc. ini files under the user directory); CurrentRun is in-memory only.
+    /// to the Dolphin/GFX/etc. ini files under the user directory); CurrentRun is in-memory only. LocalGame is
+    /// the per-game override layer, only meaningful between loadGameInis/unloadGameInis.
     static let layerBase: Int32 = 1
+    static let layerLocalGame: Int32 = 2
     static let layerCurrentRun: Int32 = 4
 
     private static var didInit = false
@@ -53,6 +55,29 @@ enum DolphinConfig {
             }
         }
         DolphinBridge_Save(layer)
+    }
+
+    static func isOverridden(file: String, section: String, key: String) -> Bool {
+        withCStrings(file, section, key) { file, section, key in
+            DolphinBridge_IsOverridden(file, section, key) != 0
+        }
+    }
+
+    /// The video backends actually compiled into this build (Config::MAIN_GFX_BACKEND's valid values) - see
+    /// DolphinBridge_GetAvailableBackends's doc comment for why a plain split is safe.
+    static func availableBackends() -> [String] {
+        guard let cResult = DolphinBridge_GetAvailableBackends() else { return [] }
+        return String(cString: cResult).split(separator: ",").map(String.init)
+    }
+
+    /// Loads `gameID`/`revision`'s GlobalGame/LocalGame config layers (its game INI), so layerLocalGame reads/
+    /// writes land in that game's own settings instead of the base layer - call unloadGameInis when done with it.
+    static func loadGameInis(gameID: String, revision: Int32) {
+        withCString(gameID) { DolphinBridge_LoadGameInis($0, revision) }
+    }
+
+    static func unloadGameInis() {
+        DolphinBridge_UnloadGameInis()
     }
 
     private static func withCString<R>(_ s: String, _ body: (UnsafePointer<CChar>) -> R) -> R {
