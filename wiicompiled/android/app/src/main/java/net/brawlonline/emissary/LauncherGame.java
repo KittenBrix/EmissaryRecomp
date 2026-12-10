@@ -189,6 +189,8 @@ final class LauncherGame {
             }
             // Dolphin's process idle since Configure or its last game: its memory goes back before EmissaryRecomp's.
             if (DolphinEngine.available(c) && !DolphinEngine.gameRunning(c)) DolphinEngine.close(c);
+            // A newer pack first (bug report #581: v0.7.16 crashed at start; v0.7.17 fixed it).
+            EmissaryPack.ensureCurrent(c, progress);
             if (!EmissaryPack.available(c)) {
                 throw new IOException("EmissaryRecomp isn't downloaded yet: get it in Settings > Add-ons, or pick Dolphin in "
                         + "Settings > Game.");
@@ -204,6 +206,7 @@ final class LauncherGame {
             if (!comm.getPath().startsWith(c.getFilesDir().getCanonicalPath() + File.separator)) {
                 throw new SecurityException("the comm file is outside the app's files");
             }
+            EmissaryPack.ensureCurrent(c, progress);
             if (!EmissaryPack.available(c)) {
                 throw new IOException("Replays and spectating play in EmissaryRecomp on a phone: get it in Settings > Add-ons.");
             }

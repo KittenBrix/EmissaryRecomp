@@ -62,6 +62,31 @@ final class EmissaryPack {
         String manifestUrl;
         JSONObject manifest;
         String page;
+
+        /**
+         * The pack's EmissaryRecomp version (manifest-android.json `version`, "v0.7.17"). The release's tag is the
+         * app's ("android-v0.2.42"), whose numbers are not EmissaryRecomp's: compared with them, v0.7.16 looked newer
+         * than android-v0.2.42, and no phone took the pack that fixed bug report #581.
+         */
+        String version() {
+            return manifest != null && !manifest.optString("version").isEmpty() ? manifest.optString("version") : tag;
+        }
+
+        /** The Brawl Online core it was built against (manifest-android.json `brawlOnline`), or null. */
+        String brawlOnline() {
+            return manifest == null || manifest.optString("brawlOnline").isEmpty() ? null : manifest.optString("brawlOnline");
+        }
+    }
+
+    /**
+     * Whether the pack installed (its manifest.json's `version` and `brawlOnline`) is at least the release's: a newer
+     * EmissaryRecomp, or the same one built against a newer core, is an update.
+     */
+    static boolean atLeast(String installedVersion, String installedCore, Release r) {
+        final int byVersion = compare(installedVersion, r.version());
+        if (byVersion != 0) return byVersion > 0;
+        final String core = r.brawlOnline();
+        return core == null || installedCore == null || compare(installedCore, core) >= 0;
     }
 
     private static Release latest;
@@ -165,7 +190,7 @@ final class EmissaryPack {
                     .put("brawlOnline", manifest == null ? JSONObject.NULL : manifest.optString("brawlOnline", null));
         }
         final boolean upToDate = bundled || latest == null || installedVersion == null
-                || compare(installedVersion, latest.tag) >= 0;
+                || atLeast(installedVersion, manifest == null ? null : manifest.optString("brawlOnline", null), latest);
         final String status;
         if (LauncherGame.emissaryRunning(c)) status = "running";
         else if (job != null) status = "downloading";
@@ -199,7 +224,7 @@ final class EmissaryPack {
                 .put("url", r.url)
                 .put("size", r.size)
                 .put("sha256", r.sha256 == null ? JSONObject.NULL : r.sha256)
-                .put("version", r.tag)
+                .put("version", r.version())
                 .put("oldCpu", JSONObject.NULL)
                 .put("manifestUrl", r.manifestUrl == null ? JSONObject.NULL : r.manifestUrl)
                 .put("manifest", r.manifest == null ? JSONObject.NULL : r.manifest);
@@ -311,8 +336,9 @@ final class EmissaryPack {
             // Android 14 loads downloaded code only from a file that cannot be written.
             if (!lib.setReadOnly()) throw new IOException("cannot make " + lib + " read-only");
             if (!new File(unpacked, "manifest.json").isFile()) {
-                Files.write(new File(unpacked, "manifest.json").toPath(), new JSONObject().put("version", r.tag)
-                        .toString().getBytes(StandardCharsets.UTF_8));
+                final JSONObject written = new JSONObject().put("version", r.version());
+                if (r.brawlOnline() != null) written.put("brawlOnline", r.brawlOnline());
+                Files.write(new File(unpacked, "manifest.json").toPath(), written.toString().getBytes(StandardCharsets.UTF_8));
             }
             final File dir = new File(root, r.tag);
             Online.deleteRecursively(dir);
@@ -335,6 +361,32 @@ final class EmissaryPack {
                 job = null;
             }
             progress.changed();
+        }
+    }
+
+    /**
+     * Play's check before EmissaryRecomp starts: a newer pack than the one installed is put in place first (one
+     * downloading already is waited for), so an old pack with a bug a release fixed never runs while the fix is out.
+     * A pack that can't be had (no network) leaves the installed one to play.
+     */
+    static void ensureCurrent(Context c, Progress progress) throws JSONException {
+        if (bundled(c)) return;
+        while (true) {
+            synchronized (EmissaryPack.class) {
+                if (job == null) break;
+            }
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        if (!"updateAvailable".equals(state(c, true).optString("status"))) return;
+        try {
+            install(c, progress);
+        } catch (IOException e) {
+            Log.w(TAG, "EmissaryRecomp update before Play: " + e.getMessage() + "; the installed one plays");
         }
     }
 
