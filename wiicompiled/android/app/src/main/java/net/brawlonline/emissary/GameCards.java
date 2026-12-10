@@ -45,6 +45,9 @@ import java.util.zip.Inflater;
  * or from the makers' plain card file ({@code plain}); what the file already holds right is kept.</li>
  * <li>{@code android:cardAssembleFiles}: card_files.ts assembleFromFiles. The card from its list of files
  * (card.files): pieces kept, copied from the cards here (an older release), or fetched.</li>
+ * <li>{@code android:cardFromZip}: games.ts fromSource. The launcher file and the card out of the makers' zip, by
+ * Range requests (only those two entries are downloaded); the card's packed bytes go to {@code <card>.packed} first,
+ * which a later try goes on from, then are unpacked, and the card is checked chunk by chunk against the index.</li>
  * <li>{@code android:copyFile}, {@code android:freeBytes}, and {@code android:onlinePlugin} (the APK's plugin, as
  * files the page's sd_card.ts loadPlugin reads).</li>
  * </ul>
@@ -79,6 +82,14 @@ final class GameCards {
             final Job job = new Job(bridge, p.getString("job"));
             try {
                 return assembleFromFiles(c, p, job);
+            } finally {
+                cancels.remove(job.id);
+            }
+        });
+        bridge.handle("android:cardFromZip", p -> {
+            final Job job = new Job(bridge, p.getString("job"));
+            try {
+                return cardFromZip(c, p, job);
             } finally {
                 cancels.remove(job.id);
             }
@@ -314,6 +325,329 @@ final class GameCards {
             return new JSONObject().put("fetchedBytes", totalBytes).put("keptChunks", kept)
                     .put("writtenChunks", wanted.size() + zeros.size());
         }
+    }
+
+    // --- games.ts fromSource: the makers' zip --------------------------------------------------------------------
+
+    private static final class ZipItem {
+        String name;
+        int method;
+        long compressed, size, offset;
+    }
+
+    private static int u16(byte[] b, int at) {
+        return (b[at] & 0xff) | (b[at + 1] & 0xff) << 8;
+    }
+
+    private static long u32(byte[] b, int at) {
+        return u16(b, at) | (long) u16(b, at + 2) << 16;
+    }
+
+    private static long u64(byte[] b, int at) {
+        return u32(b, at) | u32(b, at + 4) << 32;
+    }
+
+    /** remote_zip.ts openRemoteZip: the zip's entries, from its end record and file list (zip64 too). */
+    private static Map<String, ZipItem> zipEntries(Job job, String url, long total, String where) throws IOException {
+        final String damaged = "The download at " + where + " is not a zip this app reads.";
+        final int tailBytes = (int) Math.min(total, 22 + 65535 + 20);
+        final byte[] tail = fetch(job, url, total - tailBytes, total - 1);
+        int end = -1;
+        for (int i = tail.length - 22; i >= 0; i--) {
+            if (u32(tail, i) == 0x06054b50L) {
+                end = i;
+                break;
+            }
+        }
+        if (end < 0) throw new IOException(damaged);
+        long count = u16(tail, end + 10);
+        long dirBytes = u32(tail, end + 12);
+        long dirOffset = u32(tail, end + 16);
+        if (count == 0xffff || dirBytes == 0xffff_ffffL || dirOffset == 0xffff_ffffL) {
+            if (end < 20 || u32(tail, end - 20) != 0x07064b50L) throw new IOException(damaged);
+            final long at = u64(tail, end - 20 + 8);
+            final byte[] end64 = fetch(job, url, at, at + 55);
+            if (u32(end64, 0) != 0x06064b50L) throw new IOException(damaged);
+            count = u64(end64, 32);
+            dirBytes = u64(end64, 40);
+            dirOffset = u64(end64, 48);
+        }
+        if (dirBytes > 64L * 1024 * 1024 || dirOffset + dirBytes > total) throw new IOException(damaged);
+        final byte[] dir = fetch(job, url, dirOffset, dirOffset + dirBytes - 1);
+        final Map<String, ZipItem> items = new HashMap<>();
+        int at = 0;
+        for (long i = 0; i < count; i++) {
+            if (at + 46 > dir.length || u32(dir, at) != 0x02014b50L) throw new IOException(damaged);
+            final ZipItem e = new ZipItem();
+            e.method = u16(dir, at + 10);
+            e.compressed = u32(dir, at + 20);
+            e.size = u32(dir, at + 24);
+            final int nameLength = u16(dir, at + 28), extraLength = u16(dir, at + 30), commentLength = u16(dir, at + 32);
+            e.offset = u32(dir, at + 42);
+            if (at + 46 + nameLength + extraLength + commentLength > dir.length) throw new IOException(damaged);
+            e.name = new String(dir, at + 46, nameLength, StandardCharsets.UTF_8);
+            // zip64: the sizes and offset that did not fit, in this order.
+            for (int x = at + 46 + nameLength; x + 4 <= at + 46 + nameLength + extraLength; ) {
+                final int id = u16(dir, x), length = u16(dir, x + 2);
+                if (id == 1) {
+                    int field = x + 4;
+                    final int fieldsEnd = x + 4 + length;
+                    if (e.size == 0xffff_ffffL && field + 8 <= fieldsEnd) { e.size = u64(dir, field); field += 8; }
+                    if (e.compressed == 0xffff_ffffL && field + 8 <= fieldsEnd) { e.compressed = u64(dir, field); field += 8; }
+                    if (e.offset == 0xffff_ffffL && field + 8 <= fieldsEnd) e.offset = u64(dir, field);
+                    break;
+                }
+                x += 4 + length;
+            }
+            items.put(e.name, e);
+            at += 46 + nameLength + extraLength + commentLength;
+        }
+        return items;
+    }
+
+    /** Where an entry's packed bytes start: past its local header. */
+    private static long zipDataStart(Job job, String url, ZipItem e, String where) throws IOException {
+        final byte[] header = fetch(job, url, e.offset, e.offset + 29);
+        if (u32(header, 0) != 0x04034b50L) throw new IOException("The download at " + where + " is damaged at " + e.name + ".");
+        return e.offset + 30 + u16(header, 26) + u16(header, 28);
+    }
+
+    /** The whole length of the file at url, from a one-byte request's Content-Range. */
+    private static long remoteLength(Job job, String url) throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            job.check();
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(STALL_MS);
+                conn.setReadTimeout(STALL_MS);
+                conn.setRequestProperty("Range", "bytes=0-0");
+                conn.setRequestProperty("User-Agent", "BrawlOnline-Android");
+                conn.setRequestProperty("Accept-Encoding", "identity");
+                final int status = conn.getResponseCode();
+                if (status != 206) throw new IOException("The download server answered " + status + ".");
+                final String range = conn.getHeaderField("Content-Range");
+                final int slash = range == null ? -1 : range.lastIndexOf('/');
+                if (slash < 0) throw new IOException("The download server did not say how long the file is.");
+                return Long.parseLong(range.substring(slash + 1).trim());
+            } catch (IOException | NumberFormatException e) {
+                if (job.stopped()) throw new InterruptedIOException("cancelled");
+                if (attempt >= 5) throw e instanceof IOException ? (IOException) e : new IOException(e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            try {
+                Thread.sleep(Math.min(15_000L, 500L << attempt));
+            } catch (InterruptedException e) {
+                throw new InterruptedIOException("cancelled");
+            }
+        }
+    }
+
+    /**
+     * Bytes first..last of url appended to `out`, from where `out` ends (remote_zip.ts extractLargeEntry's first
+     * step). A request that stops is asked again from there, as long as each try gets further.
+     */
+    private static void downloadTo(Job job, String url, long first, long last, File out) throws IOException {
+        final long want = last - first + 1;
+        IOException lastError = null;
+        for (int failures = 0; failures < 8; ) {
+            job.check();
+            final long have = out.length();
+            if (have >= want) return;
+            job.progress("download", have, want);
+            HttpURLConnection conn = null;
+            long got = 0;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(STALL_MS);
+                conn.setReadTimeout(STALL_MS);
+                conn.setRequestProperty("Range", "bytes=" + (first + have) + "-" + last);
+                conn.setRequestProperty("User-Agent", "BrawlOnline-Android");
+                conn.setRequestProperty("Accept-Encoding", "identity");
+                final int status = conn.getResponseCode();
+                if (status != 206) throw new IOException("The download server answered " + status + ".");
+                final String range = conn.getHeaderField("Content-Range");
+                if (range == null || !range.startsWith("bytes " + (first + have) + "-")) {
+                    throw new IOException("The download server sent another part of the file.");
+                }
+                final byte[] buf = new byte[1 << 18];
+                try (InputStream in = conn.getInputStream();
+                     java.io.FileOutputStream o = new java.io.FileOutputStream(out, true)) {
+                    for (int n; have + got < want && (n = in.read(buf, 0, (int) Math.min(buf.length, want - have - got))) > 0; ) {
+                        o.write(buf, 0, n);
+                        got += n;
+                        job.progress("download", have + got, want);
+                        if (job.stopped()) throw new InterruptedIOException("cancelled");
+                    }
+                }
+                if (have + got < want) throw new IOException("The download stopped on the way.");
+                return;
+            } catch (InterruptedIOException e) {
+                if (job.stopped()) throw e;
+                lastError = new IOException("The download server sent nothing for " + STALL_MS / 1000 + " s.");
+            } catch (IOException e) {
+                if (job.stopped()) throw new InterruptedIOException("cancelled");
+                lastError = e;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            // A try that got further starts the count again.
+            failures = got > 0 ? 0 : failures + 1;
+            Log.w(TAG, "download of " + url + " stopped at " + out.length() + " of " + want + ": " + lastError);
+            try {
+                Thread.sleep(Math.min(15_000L, 500L << failures));
+            } catch (InterruptedException e) {
+                throw new InterruptedIOException("cancelled");
+            }
+        }
+        throw lastError;
+    }
+
+    /** The chunks of `file` that are not the index's (cardMatches: nothing is fetched). */
+    private static int cardMismatches(Index x, File file, Job job) throws IOException {
+        if (!file.isFile() || file.length() != x.cardBytes) return x.chunks;
+        int bad = 0;
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r"); FileChannel ch = raf.getChannel()) {
+            final byte[] buffer = new byte[64 * CHUNK];
+            final MessageDigest md = sha256();
+            for (int i = 0; i < x.chunks; i += 64) {
+                job.check();
+                final int count = Math.min(64, x.chunks - i);
+                readFully(ch, buffer, (int) Math.min(buffer.length, x.cardBytes - (long) i * CHUNK), (long) i * CHUNK);
+                for (int k = 0; k < count; k++) {
+                    final int n = i + k;
+                    if (!Arrays.equals(chunkHash(md, buffer, k * CHUNK, x.size(n)), Arrays.copyOfRange(x.hashes, n * HASH, n * HASH + HASH))) bad++;
+                }
+                job.progress("check", Math.min(x.cardBytes, (long) (i + count) * CHUNK), x.cardBytes);
+            }
+        }
+        return bad;
+    }
+
+    private static String sha256File(File f) throws IOException {
+        if (!f.isFile()) return null;
+        final MessageDigest md = sha256();
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            final byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
+        }
+        return hex(md.digest());
+    }
+
+    private static JSONObject cardFromZip(Context c, JSONObject p, Job job) throws Exception {
+        final String zipUrl = url(p.getString("url"));
+        final String where = new URL(zipUrl).getHost();
+        final String notIt = "The download at " + where + " is not the one the list of games names.";
+        final File card = LauncherFiles.inside(c, p.getString("file"));
+        final File packed = new File(card.getPath() + ".packed");
+        final File launcher = LauncherFiles.inside(c, p.getString("launcherFile"));
+        final long cardBytes = p.getLong("cardBytes");
+        final JSONObject indexRef = p.getJSONObject("index");
+        final byte[] indexFile = fetch(job, url(indexRef.getString("url")), 0, indexRef.getLong("bytes") - 1);
+        if (!sha256Hex(indexFile).equals(indexRef.getString("sha256"))) {
+            throw new IOException("The game's file list is not what the list of games says.");
+        }
+        final Index x = parseIndex(indexFile);
+        if (x.cardBytes != cardBytes) throw new IOException("The game's file list is not what the list of games says.");
+
+        if (remoteLength(job, zipUrl) != p.getLong("zipBytes")) {
+            throw new IOException("The download at " + where + " has changed since the list of games was written.");
+        }
+        final Map<String, ZipItem> items = zipEntries(job, zipUrl, p.getLong("zipBytes"), where);
+        final ZipItem le = items.get(p.getString("launcherEntry"));
+        final ZipItem ce = items.get(p.getString("cardEntry"));
+        if (le == null || ce == null || le.size != p.getLong("launcherBytes") || ce.size != cardBytes) {
+            throw new IOException(notIt);
+        }
+        for (ZipItem e : new ZipItem[] {le, ce}) {
+            if (e.method != 0 && e.method != 8) {
+                throw new IOException(e.name + " is packed in a way this app can't read (method " + e.method + ").");
+            }
+        }
+        long fetched = 0;
+        final String launcherSha = p.getString("launcherSha256");
+        if (!launcherSha.equals(sha256File(launcher))) {
+            final long start = zipDataStart(job, zipUrl, le, where);
+            final byte[] data = le.compressed == 0 ? new byte[0] : fetch(job, zipUrl, start, start + le.compressed - 1);
+            final byte[] file = le.method == 0 ? data : inflate(Arrays.copyOf(data, data.length + 1), true, le.size);
+            if (file.length != le.size || !sha256Hex(file).equals(launcherSha)) {
+                throw new IOException("The game's launcher file is not what the list of games says.");
+            }
+            //noinspection ResultOfMethodCallIgnored
+            launcher.getParentFile().mkdirs();
+            java.nio.file.Files.write(launcher.toPath(), file);
+            fetched += le.compressed;
+        }
+        // The card of an install of this release that stopped after the card was whole.
+        if (p.optBoolean("sameRelease") && card.length() == cardBytes && cardMismatches(x, card, job) == 0) {
+            //noinspection ResultOfMethodCallIgnored
+            packed.delete();
+            return new JSONObject().put("fetchedBytes", fetched);
+        }
+        if (packed.length() > ce.compressed) {
+            //noinspection ResultOfMethodCallIgnored
+            packed.delete();
+        }
+        // The packed card and the card it unpacks to are both on the disk for a while.
+        final long need = ce.compressed - packed.length() + cardBytes + 64L * 1024 * 1024;
+        File dir = card.getParentFile();
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        final long free = new StatFs(dir.getPath()).getAvailableBytes();
+        if (free < need) {
+            throw new IOException(String.format(java.util.Locale.ROOT, "Not enough disk space for %s: it needs %.1f GB, %.1f GB are free.",
+                    p.optString("name", "the game"), need / 1073741824.0, free / 1073741824.0));
+        }
+        final long before = packed.length();
+        final long start = zipDataStart(job, zipUrl, ce, where);
+        downloadTo(job, zipUrl, start, start + ce.compressed - 1, packed);
+        fetched += ce.compressed - before;
+
+        // Unpacked beside the card, then put in its place.
+        final File part = new File(card.getPath() + ".part");
+        long written = 0;
+        final Inflater inflater = new Inflater(true);
+        try (InputStream raw = new java.io.BufferedInputStream(new java.io.FileInputStream(packed), 1 << 18);
+             // nowrap wants one byte past the stream.
+             InputStream padded = new java.io.SequenceInputStream(raw, new java.io.ByteArrayInputStream(new byte[1]));
+             InputStream in = ce.method == 0 ? raw : new java.util.zip.InflaterInputStream(padded, inflater, 1 << 18);
+             java.io.OutputStream out = new java.io.BufferedOutputStream(new java.io.FileOutputStream(part), 1 << 20)) {
+            final byte[] buf = new byte[1 << 18];
+            for (int n; (n = in.read(buf)) > 0; ) {
+                written += n;
+                if (written > cardBytes) break;
+                out.write(buf, 0, n);
+                job.progress("unpack", written, cardBytes);
+                job.check();
+            }
+        } catch (java.util.zip.ZipException e) {
+            //noinspection ResultOfMethodCallIgnored
+            packed.delete();
+            throw new IOException("The download at " + where + " is damaged: " + e.getMessage());
+        } finally {
+            inflater.end();
+        }
+        if (written != cardBytes) {
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+            //noinspection ResultOfMethodCallIgnored
+            packed.delete();
+            throw new IOException(notIt);
+        }
+        if (cardMismatches(x, part, job) != 0) {
+            //noinspection ResultOfMethodCallIgnored
+            part.delete();
+            //noinspection ResultOfMethodCallIgnored
+            packed.delete();
+            throw new IOException(notIt);
+        }
+        //noinspection ResultOfMethodCallIgnored
+        card.delete();
+        if (!part.renameTo(card)) throw new IOException("The game's SD card could not be put in place.");
+        //noinspection ResultOfMethodCallIgnored
+        packed.delete();
+        return new JSONObject().put("fetchedBytes", fetched);
     }
 
     /** Bytes first..last of the pack, which is its parts one after another. */
