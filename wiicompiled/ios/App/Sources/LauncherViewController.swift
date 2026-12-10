@@ -72,6 +72,24 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
         webView.load(URLRequest(url: url))
     }
 
+    private var didShowDolphinBridgeTest = false
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+
+        // Temporary: prove the Dolphin bridge (libdolphinbridge.dylib) actually links and runs on-device. A
+        // UIAlertController presented from viewDidLoad can fail silently (the view isn't in the window hierarchy
+        // yet) - viewDidAppear is the point this is guaranteed to work. Remove once a real config screen
+        // exercises DolphinBridge_* instead of this alert.
+        guard !didShowDolphinBridgeTest else { return }
+        didShowDolphinBridgeTest = true
+        let bridgeResult = DolphinBridgeTest.run()
+        NSLog("[DolphinBridge] %@", bridgeResult)
+        let alert = UIAlertController(title: "Dolphin Bridge Test", message: bridgeResult, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "nativeConsole" else { return }
         NSLog("[page] %@", String(describing: message.body))

@@ -39,6 +39,10 @@ AGENTS.md
 # `npm run build:ios` output, copied in by the same script - neither is source.
 /wiicompiled/ios/App/*.xcodeproj/
 /wiicompiled/ios/App/Resources/launcher/
+# libdolphinbridge.dylib: a Dolphin build artifact (brawlonline.net/dolphin), copied in by hand/by a build script
+# per wiicompiled/ios/App/DolphinBridge/README.md - not source, and has to match whatever Dolphin commit the app
+# is linked against, so it isn't tracked here either.
+/wiicompiled/ios/App/DolphinBridge/*.dylib
 /wiicompiled/Launcher/**/bin/
 /wiicompiled/Launcher/**/obj/
 /launcher/bin/

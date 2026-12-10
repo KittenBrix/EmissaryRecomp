@@ -18,7 +18,7 @@ settings:
     # (LauncherHttp.shared, LauncherFiles' handle tables) as Sendable violations. Worth revisiting once the bridge
     # settles; not a correctness issue today (access is already serialized through NSLock/DispatchQueue).
     SWIFT_VERSION: '5.0'
-    DEVELOPMENT_TEAM: ''
+    DEVELOPMENT_TEAM: 'G3246VHLZD'
     CODE_SIGN_STYLE: Automatic
 targets:
   BrawlOnlineLauncher:
@@ -42,3 +42,20 @@ targets:
         # hand-written one (it did, the first time - lost UILaunchScreen, orientations, UIFileSharingEnabled).
         INFOPLIST_FILE: Resources/Info.plist
         GENERATE_INFOPLIST_FILE: false
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/DolphinBridge-Bridging-Header.h
+        # DolphinBridge.h lives in the brawlonline.net repo (checked out as a sibling of this one), not copied
+        # in here - see DolphinBridge/README in this directory for why.
+        HEADER_SEARCH_PATHS:
+          - '$(SRCROOT)/../../../../brawlonline.net/dolphin/Source/iOS/bridge'
+        # XcodeGen's `framework:` dependency type adds FRAMEWORK_SEARCH_PATHS for libdolphinbridge.dylib, but
+        # it's a plain dylib (not a .framework bundle) - the linker still emits a -l flag for it, which needs
+        # LIBRARY_SEARCH_PATHS to resolve, not FRAMEWORK_SEARCH_PATHS.
+        LIBRARY_SEARCH_PATHS:
+          - '$(SRCROOT)/DolphinBridge'
+        LD_RUNPATH_SEARCH_PATHS:
+          - '$(inherited)'
+          - '@executable_path/Frameworks'
+    dependencies:
+      - framework: DolphinBridge/libdolphinbridge.dylib
+        embed: true
+        codeSignOnCopy: true
