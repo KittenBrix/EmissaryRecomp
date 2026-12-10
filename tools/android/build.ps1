@@ -322,8 +322,13 @@ New-Item -ItemType Directory -Force (Join-Path $packDir 'lib') | Out-Null
 Copy-Item (Join-Path $libDir 'libmain.so') (Join-Path $packDir 'lib')
 Copy-Item $assets (Join-Path $packDir 'runtime') -Recurse
 $packBytes = (Get-ChildItem -LiteralPath $packDir -Recurse -File | Measure-Object -Sum Length).Sum
+# The EmissaryRecomp commit it is built from: a runtime change between versions keeps the version, and the app takes a
+# pack of the same version and core from another commit as an update (EmissaryPack.atLeast). None outside a checkout.
+$packCommit = $null
+try { $packCommit = (& git -C $root rev-parse HEAD 2>$null | Select-Object -First 1) } catch { }
+if ($packCommit -notmatch '^[0-9a-f]{40}$') { $packCommit = $null }
 $packManifest = [ordered]@{ version = $packVersion; brawlOnline = $AppVersion; protocol = $packLock.protocol;
-    packFormat = 1; abi = $Abi; unpackedBytes = [long]$packBytes } | ConvertTo-Json
+    packFormat = 1; abi = $Abi; unpackedBytes = [long]$packBytes; commit = $packCommit } | ConvertTo-Json
 [IO.File]::WriteAllText((Join-Path $packDir 'manifest.json'), $packManifest)
 New-Item -ItemType Directory -Force (Join-Path $build 'apk') | Out-Null
 $packZip = Join-Path $build "apk\EmissaryRecomp-$packVersion-Android-$packAbi.zip"

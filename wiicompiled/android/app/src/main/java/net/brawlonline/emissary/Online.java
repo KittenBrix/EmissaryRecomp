@@ -136,14 +136,47 @@ final class Online {
     // --- each start ------------------------------------------------------------------------------
 
     /**
-     * Sets up files/ for this start, online or not, and the launch environment (Os.setenv, and launch.env for
-     * a runtime under a native bridge, which Os.setenv does not reach: runtime/src/main.cpp).
+     * A mod of Project+ played online (the launcher's mods.ts, LauncherGame android:playMod): its card (with the online
+     * plugin on it), the file Dolphin would boot for it (P+'s Netplay Launcher, or the mod's own: REX's, vBrawl's), its
+     * folder on the card, whose netplay codeset the runtime installs, and its name. The desktop's _launchEmissary with
+     * a mod's card (launcher/src/dolphin/manager.ts).
      */
+    static final class Mod {
+        final File card, boot;
+        final String folder, name;
+
+        Mod(File card, File boot, String folder, String name) {
+            this.card = card;
+            this.boot = boot;
+            this.folder = folder;
+            this.name = name;
+        }
+    }
+
     static void prepareLaunch(Context c, String replayComm) throws IOException {
-        final boolean online = active(c);
+        prepareLaunch(c, replayComm, null);
+    }
+
+    /**
+     * Sets up files/ for this start, online or not, and the launch environment (Os.setenv, and launch.env for
+     * a runtime under a native bridge, which Os.setenv does not reach: runtime/src/main.cpp). `mod`: a mod of
+     * Project+ played online, on its own card (BRAWL_SD_IMAGE) with its folder's codes and its boot file.
+     */
+    static void prepareLaunch(Context c, String replayComm, Mod mod) throws IOException {
+        // A mod plays online only (the launcher checked the account): its card is not P+'s, which `active` asks for.
+        final boolean online = mod != null ? enabled(c) && hasNetplaySave(c) && signedIn(c) : active(c);
+        if (mod != null && !online) {
+            throw new IOException(mod.name + " plays online only: "
+                    + (!signedIn(c) ? "sign in first" : !hasNetplaySave(c) ? "Project+'s netplay save is missing (the setup screen gets it)"
+                            : "online play is off in the app's setup"));
+        }
         final boolean playback = online && replayComm != null && !replayComm.isEmpty();
         final File data = GameActivity.dataDir(c);
-        installCodes(c, online);
+        // The file the netplay Dolphin would boot, which the core names the game's build by (BRAWL_ONLINE_BOOT_FILE): the
+        // mod's, or online P+'s Netplay Launcher, as the desktop gives both (manager.ts launchNetplay, _launchEmissary).
+        final File boot = mod != null ? mod.boot
+                : online && DolphinEngine.netplayLauncher(c).isFile() ? DolphinEngine.netplayLauncher(c) : null;
+        installCodes(c, online, mod, boot);
         swapNand(c, online);
         final StringBuilder env = new StringBuilder("# written by the app at each start (Online.java)\n");
         if (online) {
@@ -155,6 +188,10 @@ final class Online {
             env.append("BRAWL_ONLINE_SYS_DIR=").append(sysDir(c).getAbsolutePath()).append('\n');
             // The launcher's playback (a spectated game, a replay), as the desktop's starts EmissaryRecomp.
             if (playback) env.append("BRAWL_ONLINE_REPLAY_COMM=").append(replayComm).append('\n');
+            if (boot != null) env.append("BRAWL_ONLINE_BOOT_FILE=").append(boot.getAbsolutePath()).append('\n');
+            // The mod's card in place of files/sd.raw (runtime/src/hle/storage/sd_card.cpp): the desktop links it as
+            // UserData/sd.raw, which Android's shared storage can't.
+            if (mod != null) env.append("BRAWL_SD_IMAGE=").append(mod.card.getAbsolutePath()).append('\n');
         }
         // A developer's own variables (AURORA_GFX_FLAGS, NSMBW_LOG_FPS, ...): files/data/debug.env, NAME=value lines, kept
         // across starts (adb: run-as ... to write it). launch.env is rewritten each start; SDL_main reads it.
@@ -171,11 +208,17 @@ final class Online {
                 Os.setenv("BRAWL_ONLINE_SYS_DIR", sysDir(c).getAbsolutePath(), true);
                 if (playback) Os.setenv("BRAWL_ONLINE_REPLAY_COMM", replayComm, true);
                 else Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
+                if (boot != null) Os.setenv("BRAWL_ONLINE_BOOT_FILE", boot.getAbsolutePath(), true);
+                else Os.unsetenv("BRAWL_ONLINE_BOOT_FILE");
+                if (mod != null) Os.setenv("BRAWL_SD_IMAGE", mod.card.getAbsolutePath(), true);
+                else Os.unsetenv("BRAWL_SD_IMAGE");
             } else {
                 Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
                 Os.unsetenv("BRAWL_ONLINE_CORE");
                 Os.unsetenv("BRAWL_SD_VOLATILE_WRITES");
                 Os.unsetenv("BRAWL_ONLINE_SYS_DIR");
+                Os.unsetenv("BRAWL_ONLINE_BOOT_FILE");
+                Os.unsetenv("BRAWL_SD_IMAGE");
             }
             // debug.env's values win over the app's own (above): a developer's BRAWL_ONLINE_CORE, say (the
             // performance runs give the core a User folder without the account, so it plays as the harness's do).
@@ -191,20 +234,39 @@ final class Online {
             throw new IOException("cannot set the launch environment: " + e.getMessage());
         }
         Log.i(TAG, playback ? "starting a playback of " + replayComm
-                 : online ? "starting online (Brawl Online core, " + userDir(c) + ")"
+                 : mod != null ? "starting " + mod.name + " online (card " + mod.card + ", boot " + mod.boot + ")"
+                 : online ? "starting online (Brawl Online core, " + userDir(c) + ", boot " + boot + ")"
                           : "starting offline" + (enabled(c) ? " (online needs " + missing(c) + ")" : ""));
     }
 
-    /** files/Codes from the card: the netplay codeset online, P+'s own offline. */
-    private static void installCodes(Context c, boolean online) throws IOException {
-        if (!card(c).isFile()) return;
+    /**
+     * files/Codes from the card: the netplay codeset online (a mod's: its folder's, from its card), P+'s own offline;
+     * gc.txt, where the code list goes, as the game's launcher finds it ({@link #geckoConfigOf}). The desktop's
+     * prepareEmissaryLaunch (launcher/src/dolphin/emissary/launch.ts).
+     */
+    private static void installCodes(Context c, boolean online, Mod mod, File boot) throws IOException {
+        final File image = mod != null ? mod.card : card(c);
+        if (!image.isFile()) {
+            if (mod != null) throw new IOException(mod.name + "'s SD card is missing: " + image);
+            return;
+        }
+        final String folder = mod != null ? mod.folder : "Project+";
+        final String codeset = online ? "/" + folder + "/NETPLAY.GCT" : OFFLINE_CODESET;
         final File codes = new File(GameActivity.dataDir(c), "Codes");
         final byte[] gct, gc;
-        try (Fat32Image image = new Fat32Image(card(c))) {
-            gct = image.readFile(online ? NETPLAY_CODESET : OFFLINE_CODESET);
-            gc = image.readFile(GECKO_CONFIG);
+        try (Fat32Image card = new Fat32Image(image)) {
+            gct = card.readFile(codeset);
+            gc = online ? geckoConfigOf(card, folder, boot) : card.readFile(GECKO_CONFIG);
         }
-        if (gct == null) return;  // a card without that codeset: leave what is there
+        if (gct == null) {
+            // P+'s card without that codeset: leave what is there. A mod's can't play without its codes.
+            if (mod != null) throw new IOException(mod.name + "'s card has no " + codeset);
+            return;
+        }
+        if (mod != null && gc == null) {
+            throw new IOException(mod.name + "'s codes can't be loaded in EmissaryRecomp: the card has no /" + folder
+                    + "/gc.txt or " + CARD_GAME_CONFIG + ", and " + mod.boot.getName() + " names no code list.");
+        }
         //noinspection ResultOfMethodCallIgnored
         codes.mkdirs();
         write(new File(codes, "RSBE01.gct"), gct);
@@ -212,6 +274,32 @@ final class Online {
         if (gc != null) write(gcTxt, gc);
         else //noinspection ResultOfMethodCallIgnored
             gcTxt.delete();
+    }
+
+    /** The card-wide Gecko loader settings a loader reads when its folder has none (vBrawl's). */
+    static final String CARD_GAME_CONFIG = "/gameconfig.txt";
+    /** USB Loader GX's built-in gameconfig.txt text in a boot file: launch.ts bootFileGameConfig. */
+    private static final Pattern BUILT_IN_GAME_CONFIG =
+            Pattern.compile("RSB[A-Z?][0-9?]{2}:\\r?\\ncodeliststart\\s*=\\s*[0-9A-Fa-f]{8}[\\r\\n\\x20-\\x7e]*");
+
+    /**
+     * The Gecko loader settings for the folder's codeset, as the game's own launcher finds them: the folder's gc.txt
+     * (P+, its mods, REX), else the card's /gameconfig.txt, else the boot file's built-in text (vBrawl V4's launchers);
+     * null when none has them. launch.ts netplayGeckoConfigOf.
+     */
+    static byte[] geckoConfigOf(Fat32Image card, String folder, File boot) throws IOException {
+        for (String file : new String[] {"/" + folder + "/gc.txt", CARD_GAME_CONFIG}) {
+            final byte[] bytes = card.readFile(file);
+            if (bytes != null) return bytes;
+        }
+        return boot != null && boot.isFile() ? bootFileGameConfig(java.nio.file.Files.readAllBytes(boot.toPath())) : null;
+    }
+
+    /** A boot file's built-in loader settings, as the text they are, ending in CRLF; null when it has none. */
+    static byte[] bootFileGameConfig(byte[] boot) {
+        final Matcher m = BUILT_IN_GAME_CONFIG.matcher(new String(boot, StandardCharsets.ISO_8859_1));
+        if (!m.find()) return null;
+        return (m.group().replaceAll("\\s+$", "") + "\r\n").getBytes(StandardCharsets.ISO_8859_1);
     }
 
     /**

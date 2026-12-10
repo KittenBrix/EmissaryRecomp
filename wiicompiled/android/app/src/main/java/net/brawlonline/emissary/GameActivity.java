@@ -46,6 +46,9 @@ public final class GameActivity extends SDLActivity {
     private static final String TAG = "Emissary";
     /** A playback (the launcher's spectate or replays): the comm file the core plays (BRAWL_ONLINE_REPLAY_COMM). */
     static final String EXTRA_REPLAY_COMM = "replayComm";
+    /** A mod of Project+ played online (LauncherGame android:playMod): its card, boot file, folder and name. */
+    static final String EXTRA_MOD_CARD = "modCard", EXTRA_MOD_BOOT = "modBoot", EXTRA_MOD_FOLDER = "modFolder",
+            EXTRA_MOD_NAME = "modName";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -57,6 +60,10 @@ public final class GameActivity extends SDLActivity {
             finish();
             return;
         }
+        final String modCard = getIntent().getStringExtra(EXTRA_MOD_CARD);
+        final Online.Mod mod = modCard == null ? null : new Online.Mod(new File(modCard),
+                new File(getIntent().getStringExtra(EXTRA_MOD_BOOT)), getIntent().getStringExtra(EXTRA_MOD_FOLDER),
+                getIntent().getStringExtra(EXTRA_MOD_NAME));
         try {
             prepareRuntime(this);
             writeConfig(this);
@@ -64,10 +71,16 @@ public final class GameActivity extends SDLActivity {
             Os.setenv("WIICOMPILED_RUNTIME_DIR", runtimeDir(this).getAbsolutePath(), true);
             Os.setenv("WIICOMPILED_DATA_DIR", dataDir(this).getAbsolutePath(), true);
             // Brawl Online: the online card's codes, the netplay save, the core's User folder (or none, offline).
-            Online.prepareLaunch(this, getIntent().getStringExtra(EXTRA_REPLAY_COMM));
+            Online.prepareLaunch(this, getIntent().getStringExtra(EXTRA_REPLAY_COMM), mod);
         } catch (Exception e) {
             Log.e(TAG, "could not prepare the game's files", e);
             Toast.makeText(this, "Could not prepare the game's files: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            if (mod != null) {
+                // Not a mod on P+'s card and codes: no game.
+                super.onCreate(savedInstanceState);
+                finish();
+                return;
+            }
         }
         if (!new File(gameDir(this), "sys/main.dol").isFile()) {
             Toast.makeText(this, "No extracted Brawl disc in " + gameDir(this), Toast.LENGTH_LONG).show();

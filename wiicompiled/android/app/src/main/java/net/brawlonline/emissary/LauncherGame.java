@@ -206,33 +206,63 @@ final class LauncherGame {
             if (!DolphinEngine.netplayLauncher(c).isFile()) ProjectPlusDownload.launcherDols(Online.dolphinLaunchers(c));
             return DolphinEngine.netplayLauncher(c).getAbsolutePath();
         });
-        // A built-in game that plays online in Project+'s flow (Cobalt X, REX; launcher/src/android/mods.ts, the
-        // desktop's _launchPlusFamilyDolphin): its card with the online plugin, its boot file, on the netplay User
-        // folder and Project+'s save, in Dolphin.
+        // A built-in game that plays online in Project+'s flow (Cobalt X, REX, vBrawl; launcher/src/android/mods.ts, the
+        // desktop's _launchPlusFamilyDolphin): its card with the online plugin, its boot file, on the netplay User folder
+        // and Project+'s save. "Play Project+ with: EmissaryRecomp": the mod plays there too, on its card with its
+        // folder's codes and its boot file's name for its build (Online.Mod); when EmissaryRecomp can't, Dolphin does.
         bridge.handle("android:playMod", p -> {
             final File card = LauncherFiles.inside(c, p.getString("card"));
             final File boot = LauncherFiles.inside(c, p.getString("boot"));
+            final String name = p.optString("name", "The game");
+            final String folder = p.optString("folder", "");
             if (!card.isFile() || !boot.isFile()) throw new IOException("The game's files are missing: download it again in Settings > Mod Versions.");
             if (!Online.hasNetplaySave(c)) {
                 bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
                         new Intent(c, SetupActivity.class).putExtra("setup", true)));
                 throw new IOException("Project+ is not set up on this phone yet: the setup screen can download it.");
             }
-            if (!DolphinEngine.available(c)) {
-                throw new IOException("Mods play in Dolphin on a phone, and this build of the app has none.");
-            }
+            String fallback = null;
             if (!playsWithDolphin(bridge)) {
-                // As the desktop when EmissaryRecomp can't play a game: Dolphin does.
-                Log.i(LauncherActivity.TAG, p.optString("name") + " plays in Dolphin (EmissaryRecomp on Android plays Project+ only)");
+                if (!folder.matches("[A-Za-z0-9 ._+-]+")) {
+                    fallback = "the launcher named no folder for its codes";
+                } else {
+                    // Dolphin's process idle since its last game: its memory goes back before EmissaryRecomp's.
+                    if (DolphinEngine.available(c) && !DolphinEngine.gameRunning(c)) DolphinEngine.close(c);
+                    EmissaryPack.ensureCurrent(c, progress);
+                    if (!EmissaryPack.available(c)) {
+                        fallback = "EmissaryRecomp isn't downloaded";
+                    } else if (!EmissaryPack.playsMods(c)) {
+                        fallback = "this EmissaryRecomp plays Project+'s card only (an update plays mods)";
+                    } else {
+                        if (!Online.signedIn(c)) throw new IOException("Sign in to play " + name + " online.");
+                        gameKind = "netplay";
+                        gameStarted = true;
+                        closeChecks = 0;
+                        final Intent intent = new Intent(c, GameActivity.class)
+                                .putExtra(GameActivity.EXTRA_MOD_CARD, card.getAbsolutePath())
+                                .putExtra(GameActivity.EXTRA_MOD_BOOT, boot.getAbsolutePath())
+                                .putExtra(GameActivity.EXTRA_MOD_FOLDER, folder)
+                                .putExtra(GameActivity.EXTRA_MOD_NAME, name);
+                        Log.i(LauncherActivity.TAG, "starting " + name + " in EmissaryRecomp: " + boot + " with " + card
+                                + " (codes /" + folder + "/NETPLAY.GCT)");
+                        bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+                        return new JSONObject().put("status", "started");
+                    }
+                }
             }
+            if (!DolphinEngine.available(c)) {
+                throw new IOException(fallback != null ? name + " can't play in EmissaryRecomp (" + fallback + "), and this build of the app has no Dolphin."
+                        : "This build of the app has no Dolphin: pick EmissaryRecomp in Settings > Game.");
+            }
+            if (fallback != null) Log.w(LauncherActivity.TAG, name + " plays in Dolphin, not EmissaryRecomp: " + fallback);
             final JSONObject settings = p.optJSONObject("gameSettings");
             if (settings != null) {
-                final String name = settings.getString("file");
-                if (!name.matches("GameSettings/[A-Za-z0-9 ._+-]+\\.ini")) throw new IOException("not a game settings file: " + name);
-                final File file = new File(Online.userDir(c), name);
+                final String file = settings.getString("file");
+                if (!file.matches("GameSettings/[A-Za-z0-9 ._+-]+\\.ini")) throw new IOException("not a game settings file: " + file);
+                final File out = new File(Online.userDir(c), file);
                 //noinspection ResultOfMethodCallIgnored
-                file.getParentFile().mkdirs();
-                java.nio.file.Files.write(file.toPath(), settings.getString("text").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.getParentFile().mkdirs();
+                java.nio.file.Files.write(out.toPath(), settings.getString("text").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             DolphinEngine.prepare(c);
             gameKind = "netplay";
@@ -241,7 +271,7 @@ final class LauncherGame {
             final Intent intent = DolphinEngine.playIntent(c)
                     .putExtra(DolphinEngine.EXTRA_BOOT, boot.getAbsolutePath())
                     .putExtra(DolphinEngine.EXTRA_CARD, card.getAbsolutePath());
-            Log.i(LauncherActivity.TAG, "starting " + p.optString("name") + ": " + boot + " with " + card);
+            Log.i(LauncherActivity.TAG, "starting " + name + " in Dolphin: " + boot + " with " + card);
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
             return new JSONObject().put("status", "started");
         });
