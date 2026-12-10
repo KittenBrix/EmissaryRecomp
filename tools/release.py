@@ -315,6 +315,8 @@ def main():
     parser.add_argument('--publish-existing', action='store_true',
                         help='publish the files already in the output folder (built and tested before), unchanged')
     parser.add_argument('--repo', default=os.environ.get('GITHUB_REPOSITORY', REPO))
+    parser.add_argument('--extra', type=Path, action='append', default=[],
+                        help='another file for the release and its SHA256SUMS, as it is (the Android pack)')
     args = parser.parse_args()
     if args.prerelease and args.tag:
         parser.error('--tag or --prerelease, not both')
@@ -396,6 +398,10 @@ def main():
     # LF on every system (Python on Windows writes CRLF by default, and `sha256sum -c` reads the CR as part of the name).
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8', newline='\n')
     assets.append(out / 'manifest.json')
+    for extra in args.extra:
+        if not extra.is_file():
+            raise RuntimeError(f'no {extra}')
+        assets.append(extra)
     write_sums(out, assets)
     assets.append(out / 'SHA256SUMS')
     for a in assets:

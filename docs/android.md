@@ -71,6 +71,13 @@ The BrawlOnline app is released from **KittenBrix/brawlonline.net**, not from he
 launcher release the APK matches (`android.lock`'s `appVersion`), passed to `build.ps1 -AppVersion`. See that
 repository's `docs/android-releases.md` for starting a release and the secrets it needs.
 
+This repository's own release (`.github/workflows/release.yml`, `v<VERSION>`) carries the app's EmissaryRecomp pack
+too: its `android-pack` job runs `build.ps1 -PackOnly` (against `brawl_online.lock`'s core with
+`brawl-online-core-android.patch`, no launcher, Dolphin or APK) and the release gets
+`EmissaryRecomp-v<VERSION>-Android-arm64.zip` and `manifest-android.json` beside the desktop downloads, in the same
+`SHA256SUMS`. When the lock moves to a core whose files the patch no longer applies to, regenerate it from
+brawlonline.net's fork: `git diff <lock commit> main -- <the patch's files>`.
+
 An Android change here reaches a release when brawlonline.net's `android.lock` names a commit that has it. The
 releases `android-v0.7.13` to `android-v0.7.15` were published from this repository with the recomp's version; the
 app's versionCode (`major*1000000 + minor*10000 + patch*100 + n` of the tag) is lower for `android-v0.2.x`, so phones

@@ -53,6 +53,10 @@ param(
     # (app/EmissaryPack.java): for development, no pack to publish and download. Without it they are left out of
     # the APK and go into build\apk\EmissaryRecomp-v<VERSION>-Android-<abi>.zip, the pack a release carries.
     [switch]$EmissaryInApk,
+    # Only EmissaryRecomp's Android pack (build\apk\EmissaryRecomp-v<VERSION>-Android-<abi>.zip and
+    # manifest-android.json): no launcher, plugin, Dolphin or APK. What EmissaryRecomp's own release carries
+    # (.github/workflows/release.yml, android-pack) for the BrawlOnline app to download.
+    [switch]$PackOnly,
     # The native build's folder under build\ (default android-arm64 / android-x86_64): another one keeps a differently
     # configured build (an experiment's) from rebuilding this one from scratch.
     [string]$BuildName = '',
@@ -341,6 +345,10 @@ try {
 }
 [IO.File]::WriteAllText((Join-Path $build 'apk\manifest-android.json'), $packManifest)
 '{0:N1} MB pack: {1}' -f ((Get-Item $packZip).Length / 1MB), $packZip
+if ($PackOnly) {
+    'PackOnly: no APK'
+    return
+}
 if (-not $EmissaryInApk) {
     # Out of the APK: every ABI's staged program (an earlier build's too) and the runtime's files.
     Get-ChildItem (Join-Path $native 'jniLibs') -Recurse -Filter 'libmain.so' | Remove-Item -Force

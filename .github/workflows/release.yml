@@ -366,8 +366,144 @@ jobs:
           path: build/release-v2/native/engine_usa_v2.dll
           retention-days: 3
 
+  # EmissaryRecomp's Android pack (tools/android/build.ps1 -PackOnly): EmissaryRecomp-<tag>-Android-arm64.zip and
+  # manifest-android.json, what the BrawlOnline Android app (KittenBrix/brawlonline.net's android.yml builds it)
+  # downloads to play EmissaryRecomp (EmissaryPack.java). Built against the core brawl_online.lock pins, with
+  # tools/android/brawl-online-core-android.patch; published in this release beside the desktop downloads.
+  android-pack:
+    needs: check
+    if: needs.check.outputs.published != 'true'
+    runs-on: windows-2025
+    timeout-minutes: 355
+    defaults:
+      run:
+        shell: bash
+    env:
+      NDK_VERSION: '29.0.14206865'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The game's code: decrypted into the runner's temporary folder for this job, deleted at its end.
+      - name: The game's code
+        env:
+          DEPLOY_KEY: ${{ secrets.EMISSARY_GAME_DEPLOY_KEY }}
+          EMISSARY_GAME_KEY: ${{ secrets.EMISSARY_GAME_KEY }}
+          GAME_REPO: ${{ vars.EMISSARY_GAME_REPO }}
+        run: |
+          ssh_dir="$RUNNER_TEMP/game-ssh"
+          mkdir -p "$ssh_dir"
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key" && chmod 600 "$ssh_dir/key"
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
+          GIT_SSH_COMMAND="ssh -i '$ssh_dir/key' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$ssh_dir/known_hosts'" \
+            git clone -q --depth 1 "git@github.com:$GAME_REPO.git" "$RUNNER_TEMP/encrypted"
+          python tools/ci/game_code.py unpack --in "$RUNNER_TEMP/encrypted/game-code.tar.gz.gpg" --out "$RUNNER_TEMP/game/DATA"
+          # Project+'s code variants: the phone's spec when there (docs/android.md), else the desktop's.
+          for v in pplus-variants-android pplus-variants; do
+            if [[ -f "$RUNNER_TEMP/encrypted/$v.tar.gz.gpg" ]]; then
+              python tools/ci/game_code.py unpack-variants --in "$RUNNER_TEMP/encrypted/$v.tar.gz.gpg" --out "$RUNNER_TEMP/game/variants"
+              echo "EMISSARY_CODE_VARIANTS=$(cygpath -w "$RUNNER_TEMP/game/variants/spec.txt")" >> "$GITHUB_ENV"
+              echo "code variants: $v"
+              break
+            fi
+          done
+          [[ -d "$RUNNER_TEMP/game/variants" ]] || echo "::notice::no P+ code variants in the game-data repository"
+          python -c "import os, shutil; [shutil.rmtree(os.path.join(os.environ['RUNNER_TEMP'], d), ignore_errors=True) for d in ('encrypted', 'game-ssh')]"
+          echo "EMISSARY_GAME=$(cygpath -w "$RUNNER_TEMP/game/DATA")" >> "$GITHUB_ENV"
+
+      # Incremental between runs: the last build folder, encrypted (it is the game's code too).
+      - name: Runner image
+        id: image
+        run: echo "id=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Restore the build cache
+        id: cache
+        if: vars.EMISSARY_BUILD_CACHE != 'off'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cache/build-android-pack-arm64.tar.gz.gpg
+          key: build-android-pack-arm64-${{ steps.image.outputs.id }}-${{ github.run_id }}
+          restore-keys: build-android-pack-arm64-${{ steps.image.outputs.id }}-
+      - name: Unpack the build cache
+        if: steps.cache.outputs.cache-matched-key != ''
+        env:
+          EMISSARY_GAME_KEY: ${{ secrets.EMISSARY_GAME_KEY }}
+        run: |
+          python tools/ci/game_code.py cache-restore --in "$RUNNER_TEMP/cache/build-android-pack-arm64.tar.gz.gpg" --dir build
+          rm -f "$RUNNER_TEMP/cache/build-android-pack-arm64.tar.gz.gpg"
+
+      - name: Windows toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            toolchain
+            wiicompiled/Dependencies
+          key: toolchain-${{ hashFiles('wiicompiled/Launcher/Prepare-PortableTools.ps1', 'wiicompiled/Launcher/Prepare-Dependencies.ps1') }}
+
+      - name: Android NDK
+        shell: pwsh
+        run: |
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
+          "y`n" * 20 | & $sdkmanager --install "ndk;$env:NDK_VERSION" 'platforms;android-35' 'build-tools;35.0.0' | Select-Object -Last 3
+          if (-not (Test-Path (Join-Path $env:ANDROID_HOME "ndk\$env:NDK_VERSION\build\cmake\android.toolchain.cmake"))) { throw 'NDK not installed' }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/android/build.ps1 -Abi arm64-v8a -PackOnly `
+            -Jobs 4 -Game $env:EMISSARY_GAME -Sdk $env:ANDROID_HOME -Jdk $env:JAVA_HOME
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item build/apk/EmissaryRecomp-v*-Android-arm64.zip, build/apk/manifest-android.json out/
+      - name: Build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-pack-logs
+          path: build/logs/
+          retention-days: 7
+
+      - name: Remove the game's code
+        if: always()
+        run: python -c "import os, shutil; shutil.rmtree(os.path.join(os.environ['RUNNER_TEMP'], 'game'), ignore_errors=True)"
+
+      - name: Save the build cache
+        if: success() && vars.EMISSARY_BUILD_CACHE != 'off' && github.ref_type == 'branch'
+        continue-on-error: true
+        env:
+          EMISSARY_GAME_KEY: ${{ secrets.EMISSARY_GAME_KEY }}
+        run: |
+          skip=()
+          while IFS= read -r d; do skip+=(--skip "${d#build/}"); done < <(find build -maxdepth 3 -type d \
+            \( -name dotnet -o -name downloads -o -name nuget -o -name dotnet-home -o -name apk -o -name logs \) -prune)
+          mkdir -p "$RUNNER_TEMP/cache"
+          python tools/ci/game_code.py cache-save --dir build --out "$RUNNER_TEMP/cache/build-android-pack-arm64.tar.gz.gpg" "${skip[@]}"
+      - name: Upload the build cache
+        if: success() && vars.EMISSARY_BUILD_CACHE != 'off' && github.ref_type == 'branch'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/cache/build-android-pack-arm64.tar.gz.gpg
+          key: build-android-pack-arm64-${{ steps.image.outputs.id }}-${{ github.run_id }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-pack
+          path: |
+            out/*.zip
+            out/manifest-android.json
+          retention-days: 7
+          if-no-files-found: error
+
   package:
-    needs: build
+    needs: [build, android-pack]
     runs-on: ubuntu-24.04
     permissions:
       contents: write  # gh release create
@@ -394,6 +530,10 @@ jobs:
         with:
           name: macos
           path: dist/release/macos-native
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-pack
+          path: dist/android
       - name: Package (and publish)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -401,6 +541,8 @@ jobs:
           PUBLISH: ${{ github.ref_type == 'tag' || inputs.publish }}
         run: |
           release=(tools/release.py --skip-build --platforms windows,linux,macos --out dist/release)
+          # The Android pack (android-pack) goes in the same release and its SHA256SUMS.
+          for f in dist/android/*.zip dist/android/manifest-android.json; do release+=(--extra "$f"); done
           if [[ $GITHUB_REF_TYPE == tag ]]; then release+=(--tag "$GITHUB_REF_NAME")
           elif [[ -n $PRERELEASE ]]; then release+=(--prerelease "$PRERELEASE"); fi
           [[ $PUBLISH != true ]] || release+=(--publish)
@@ -414,6 +556,7 @@ jobs:
             dist/release/*.zip
             dist/release/*.tar.gz
             dist/release/manifest.json
+            dist/android/*
             dist/release/SHA256SUMS
           if-no-files-found: ignore
           retention-days: 7
