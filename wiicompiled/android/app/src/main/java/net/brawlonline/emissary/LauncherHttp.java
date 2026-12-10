@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * The launcher page's requests to Brawl Online's servers (launcher/src/android/electron_shim.ts's fetch): the
  * accounts server sends no CORS headers, as the desktop's requests come from Electron's main process, so the page's
- * go through here. Only https://*.brawlonline.net.
+ * go through here. Only https://*.brawlonline.net, and GETs of GitHub's (Project Punch's release and its download,
+ * dolphin/project_punch: GitHub's release downloads send no CORS headers either).
  */
 final class LauncherHttp {
     private LauncherHttp() {}
@@ -86,7 +87,10 @@ final class LauncherHttp {
     private static HttpURLConnection connect(JSONObject req) throws Exception {
         final URL url = new URL(req.getString("url"));
         final String host = url.getHost().toLowerCase();
-        if (!"https".equals(url.getProtocol()) || !(host.equals("brawlonline.net") || host.endsWith(".brawlonline.net"))) {
+        final boolean github = (host.equals("github.com") || host.equals("api.github.com"))
+                && "GET".equalsIgnoreCase(req.optString("method", "GET"));
+        if (!"https".equals(url.getProtocol())
+                || !(host.equals("brawlonline.net") || host.endsWith(".brawlonline.net") || github)) {
             throw new SecurityException("not a Brawl Online server: " + url);
         }
         final HttpURLConnection conn = (HttpURLConnection) url.openConnection();

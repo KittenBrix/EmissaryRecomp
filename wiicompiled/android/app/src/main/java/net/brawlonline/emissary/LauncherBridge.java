@@ -113,6 +113,8 @@ final class LauncherBridge {
                     paths.put("launcher", new File(activity.getFilesDir(), "launcher").getAbsolutePath());
                     paths.put("cache", activity.getCacheDir().getAbsolutePath());
                     paths.put("online", new File(Online.userDir(activity), "Online").getAbsolutePath());
+                    paths.put("pplusRelease", ProjectPlusDownload.RELEASE);
+                    paths.put("card", Online.card(activity).getAbsolutePath());
                     final File disc = GameActivity.gameDir(activity);
                     paths.put("disc", new File(disc, "sys/main.dol").isFile() ? disc.getAbsolutePath() : "");
                     return paths.toString();

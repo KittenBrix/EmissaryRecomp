@@ -245,6 +245,25 @@ final class LauncherGame {
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
             return new JSONObject().put("status", "started");
         });
+        // Project Punch (launcher/src/android/project_punch.ts, the desktop's launchProjectPunchDolphin): Training-mode
+        // tools on a card of its own, booted by P+'s Offline Launcher in Dolphin. Offline only.
+        bridge.handle("android:playProjectPunch", p -> {
+            final File card = LauncherFiles.inside(c, p.getString("card"));
+            if (!card.isFile()) throw new IOException("Project Punch's SD card is missing: install it again in Settings > Add-ons.");
+            if (!DolphinEngine.available(c)) throw new IOException("Project Punch plays in Dolphin, and this build of the app has none.");
+            DolphinEngine.prepare(c);
+            final File offline = new File(Online.dolphinLaunchers(c), "Project+ Offline Launcher.dol");
+            if (!offline.isFile()) ProjectPlusDownload.launcherDols(Online.dolphinLaunchers(c));
+            gameKind = "netplay";
+            gameStarted = true;
+            closeChecks = 0;
+            final Intent intent = DolphinEngine.playIntent(c)
+                    .putExtra(DolphinEngine.EXTRA_BOOT, offline.getAbsolutePath())
+                    .putExtra(DolphinEngine.EXTRA_CARD, card.getAbsolutePath());
+            Log.i(LauncherActivity.TAG, "starting Project Punch: " + offline + " with " + card);
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+            return new JSONObject().put("success", true);
+        });
         // A playback (launcher/src/android/game.ts): the game plays what the comm file says (BRAWL_ONLINE_REPLAY_COMM).
         bridge.handle("android:playback", p -> {
             final File comm = new File(p.getString("comm")).getCanonicalFile();
