@@ -32,6 +32,17 @@ endif()
 
 if(WIN32 AND MINGW AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
     set(MKW_PLATFORM_WINDOWS TRUE)
+elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|arm64|ARM64)$")
+    # Cross-built with Xcode's iOS SDK (-DCMAKE_SYSTEM_NAME=iOS): this check must come before the macOS one below,
+    # since CMAKE_SYSTEM_PROCESSOR for an iOS build is "arm64" the same as a macOS Apple-silicon build (CMake does
+    # not tell device/Simulator apart by processor; -DCMAKE_OSX_SYSROOT=iphonesimulator does, docs/ios.md). x86_64
+    # is the Simulator on an Intel Mac host (arm64 is both the device and the Simulator on Apple silicon).
+    set(MKW_PLATFORM_IOS TRUE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+        set(MKW_PLATFORM_IOS_X86_64 TRUE)
+    else()
+        set(MKW_PLATFORM_IOS_ARM64 TRUE)
+    endif()
 elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|arm64|ARM64)$")
     set(MKW_PLATFORM_MACOS TRUE)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
@@ -52,7 +63,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(
 else()
     message(FATAL_ERROR
         "WiiCompiled supports 64-bit LLVM-MinGW Clang on Windows, native Linux x86_64/aarch64, "
-        "Apple Clang on macOS x86_64/arm64, or the NDK for Android arm64-v8a/x86_64")
+        "Apple Clang on macOS x86_64/arm64 or iOS arm64/x86_64 (Simulator), or the NDK for Android arm64-v8a/x86_64")
 endif()
 
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
@@ -225,8 +236,11 @@ set_target_properties(mkw_fatfs PROPERTIES UNITY_BUILD OFF)
 # Vendored from upstream (higan-emu/libco @ e18e09d, 2019-10-16, ISC license; valgrind.h is
 # separately BSD-style licensed, see third_party/libco/LICENSE). Windows keeps native Fibers;
 # AArch64 uses the shared assembly backend, avoiding executable data mappings.
-# Android x86_64 (the emulator) takes the same libco path as Linux x86_64.
-if((MKW_PLATFORM_LINUX AND NOT MKW_TARGET_ARM64) OR MKW_PLATFORM_MACOS_X86_64 OR
+# Android x86_64 (the emulator) takes the same libco path as Linux x86_64; so does the iOS Simulator on an Intel Mac
+# (MKW_PLATFORM_IOS_X86_64) - it runs as a regular macOS process, same as MKW_PLATFORM_MACOS_X86_64 here. Real
+# devices and the Simulator on Apple silicon are arm64 (MKW_PLATFORM_IOS_ARM64) and take the AArch64 path below;
+# docs/ios.md still flags that path's stacks as unchecked against iOS's W^X enforcement on a real device.
+if((MKW_PLATFORM_LINUX AND NOT MKW_TARGET_ARM64) OR MKW_PLATFORM_MACOS_X86_64 OR MKW_PLATFORM_IOS_X86_64 OR
    (MKW_PLATFORM_ANDROID AND NOT MKW_TARGET_ARM64))
     add_library(mkw_libco STATIC third_party/libco/libco.c)
     add_library(mkw::libco ALIAS mkw_libco)
@@ -386,7 +400,9 @@ else()
         set(DAWN_ENABLE_VULKAN ON CACHE BOOL "" FORCE)
         set(DAWN_ENABLE_METAL OFF CACHE BOOL "" FORCE)
         set(TINT_BUILD_HLSL_WRITER ON CACHE BOOL "" FORCE)
-    elseif(MKW_PLATFORM_MACOS)
+    elseif(MKW_PLATFORM_MACOS OR MKW_PLATFORM_IOS)
+        # iOS allows neither Vulkan nor D3D12 (no JIT either, but that is the translator's problem, not Dawn's);
+        # Metal is the only GPU backend available, same as macOS (docs/ios.md: "aurora already draws through Metal").
         set(DAWN_ENABLE_D3D12 OFF CACHE BOOL "" FORCE)
         set(DAWN_ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
         set(DAWN_ENABLE_METAL ON CACHE BOOL "" FORCE)
