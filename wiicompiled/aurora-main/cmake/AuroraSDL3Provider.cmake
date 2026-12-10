@@ -133,7 +133,11 @@ elseif (_aurora_sdl3_provider STREQUAL "vendor")
     if (WIN32)
       set(SDL_LIBC ON CACHE BOOL "Use the system C library" FORCE)
     endif ()
-    if ((WIN32 OR APPLE) AND AURORA_SDL3_LIBUSB)
+    # Windows and macOS only (AURORA_SDL3_LIBUSB's own description): the official GameCube adapter is a USB
+    # peripheral, not something an iOS app can reach this way, and libusb's Darwin backend does not build for iOS
+    # in the first place (os/darwin_usb.c needs IOKit/IOCFBundle.h, a macOS-only IOKit header). `APPLE` alone also
+    # matches iOS, which is what let this through.
+    if ((WIN32 OR (APPLE AND NOT (CMAKE_SYSTEM_NAME STREQUAL "iOS"))) AND AURORA_SDL3_LIBUSB)
       include("${CMAKE_CURRENT_LIST_DIR}/AuroraLibUSB.cmake")
     endif ()
 

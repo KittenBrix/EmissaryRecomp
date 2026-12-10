@@ -58,6 +58,11 @@
 #include <sys/resource.h>
 #endif
 #if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && !TARGET_OS_IOS
+// CoreVideo's CVDisplayLink (display_timing_macos.cpp) is macOS-only; iOS uses CADisplayLink (a UIKit/QuartzCore
+// API, not reachable from here) and falls through to the generic "no display timing" branch below instead.
 #include "display_timing_macos.h"
 #endif
 
@@ -265,7 +270,7 @@ void RefreshDisplayLockLocked(Clock::time_point now) {
                 d.valid ? (std::string("game clock locked at ") + std::to_string(k) + " refresh(es) per frame").c_str()
                         : "no whole fraction near 60 Hz; the game keeps its own clock");
     }
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && !TARGET_OS_IOS
     // The main display's refresh from a CoreVideo display link (display_timing_macos.cpp), as DWM's above.
     int64_t periodNanos = 0, vblankNanos = 0;
     if (!DisplayTimingMac::Read(&periodNanos, &vblankNanos)) {
