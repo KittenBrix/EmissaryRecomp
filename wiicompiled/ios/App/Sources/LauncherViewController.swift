@@ -1,0 +1,128 @@
+import UIKit
+import WebKit
+
+/// Brawl Online's launcher, the desktop one's own UI (brawlonline.net launcher/, built with `npm run build:ios`
+/// into this app's Resources/launcher by tools/ios/build.sh), in a WKWebView - the iOS twin of Android's
+/// LauncherActivity.java. Unlike Android there is no separate native setup screen yet (docs/ios.md's disc-import
+/// flow, Fat32Image/WiiDisc, is not ported): the launcher always loads, and its own quick-start screens (no disc,
+/// no sign-in) are what a fresh install shows first.
+final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private var webView: WKWebView!
+    private var bridge: LauncherBridge!
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+
+        let filesDir = LauncherPaths.filesDir()
+        bridge = LauncherBridge(filesDir: filesDir)
+
+        guard let bundleRoot = LauncherViewController.launcherBundleRoot() else {
+            showMissingBundleNotice()
+            return
+        }
+
+        let configuration = WKWebViewConfiguration()
+        let schemeHandler = LauncherSchemeHandler(bridge: bridge, bundleRoot: bundleRoot)
+        configuration.setURLSchemeHandler(schemeHandler, forURLScheme: LauncherSchemeHandler.scheme)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: LauncherSchemeHandler.bridgeScript(precomputedJSON: LauncherViewController.precomputedSyncAnswers(bridge).toJSON()),
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // Debug-only: console.* -> NSLog, visible with `xcrun simctl spawn <udid> log stream` (no Safari Web
+        // Inspector attach needed). Safe to drop once the launcher boots reliably; isInspectable covers it then.
+        configuration.userContentController.add(self, name: "nativeConsole")
+        configuration.userContentController.addUserScript(WKUserScript(source: """
+        (function () {
+          ['log', 'warn', 'error', 'info'].forEach(function (level) {
+            var orig = console[level];
+            console[level] = function () {
+              try {
+                window.webkit.messageHandlers.nativeConsole.postMessage(level + ': ' + Array.prototype.slice.call(arguments).map(String).join(' '));
+              } catch (e) {}
+              orig.apply(console, arguments);
+            };
+          });
+          window.onerror = function (message, source, lineno, colno) {
+            window.webkit.messageHandlers.nativeConsole.postMessage('onerror: ' + message + ' @ ' + source + ':' + lineno + ':' + colno);
+          };
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.mediaTypesRequiringUserActionForPlayback = []
+
+        let webView = WKWebView(frame: view.bounds, configuration: configuration)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.backgroundColor = .black
+        webView.scrollView.bounces = false
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        if #available(iOS 16.4, *) { webView.isInspectable = true }  // Safari > Develop > Simulator (docs/ios.md)
+        self.webView = webView
+        bridge.webView = webView
+
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+
+        let url = URL(string: "\(LauncherSchemeHandler.origin)/index.html")!
+        webView.load(URLRequest(url: url))
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "nativeConsole" else { return }
+        NSLog("[page] %@", String(describing: message.body))
+    }
+
+    /// Links out of the launcher open in Safari, as the desktop's open in the system's (LauncherActivity.java).
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else { decisionHandler(.allow); return }
+        if url.scheme == LauncherSchemeHandler.scheme {
+            decisionHandler(.allow)
+            return
+        }
+        if navigationAction.navigationType == .linkActivated {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    /// Every `ipcRenderer.sendSync` name the launcher's startup path actually calls (launcher/src/mobile: entry.ts,
+    /// main/preload.ts, game_settings.ts, game.ts, highlights.ts, settings/api.ts) - each a synchronous, cheap
+    /// Swift call, so these can be computed once up front and handed to the page as a JS literal (see
+    /// `LauncherSchemeHandler.bridgeScript`'s doc comment for why `sendSync` cannot be a live call on iOS).
+    private static func precomputedSyncAnswers(_ bridge: LauncherBridge) -> JSONValue {
+        var answers: [String: JSONValue] = [:]
+        for name in ["getAppBootstrapSync", "getAppSettingsSync", "takeLegacyLocalStorage", "android:paths", "android:gameRunning"] {
+            answers[name] = (try? bridge.dispatch(name, .null)) ?? .null
+        }
+        return .object(answers)
+    }
+
+    private static func launcherBundleRoot() -> URL? {
+        guard let resourceURL = Bundle.main.resourceURL else { return nil }
+        let root = resourceURL.appendingPathComponent("launcher")
+        return FileManager.default.fileExists(atPath: root.appendingPathComponent("index.html").path) ? root : nil
+    }
+
+    private func showMissingBundleNotice() {
+        let label = UILabel()
+        label.text = "No launcher bundle.\nRun tools/ios/build.sh with -LauncherBundle pointing at\nbrawlonline.net launcher/release/ios."
+        label.textColor = .white
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+        ])
+    }
+}

@@ -1,0 +1,44 @@
+# Brawl Online's iOS app shell (docs/ios.md): the launcher in a WKWebView, the iOS twin of
+# wiicompiled/android/app's LauncherActivity/LauncherBridge. No game engine linked in yet (that is EmissaryRecomp's
+# WiiCompiled executable, built separately by build.cmake/build.py; this target is launcher-only for now).
+#
+# Generated with XcodeGen (not committed as a .xcodeproj - generate it with `xcodegen generate` from this
+# directory, or via tools/ios/build.sh). Resources/launcher/ is populated by tools/ios/build.sh from
+# brawlonline.net launcher's `npm run build:ios` output before the Xcode build runs.
+name: BrawlOnlineLauncher
+options:
+  bundleIdPrefix: net.brawlonline
+  deploymentTarget:
+    iOS: '17.0'
+settings:
+  base:
+    MARKETING_VERSION: '0.1.0'
+    CURRENT_PROJECT_VERSION: '1'
+    # Swift 5 language mode: Swift 6's strict concurrency checking flags this scaffolding's static mutable state
+    # (LauncherHttp.shared, LauncherFiles' handle tables) as Sendable violations. Worth revisiting once the bridge
+    # settles; not a correctness issue today (access is already serialized through NSLock/DispatchQueue).
+    SWIFT_VERSION: '5.0'
+    DEVELOPMENT_TEAM: ''
+    CODE_SIGN_STYLE: Automatic
+targets:
+  BrawlOnlineLauncher:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      # XcodeGen has no separate `resources:` key - a folder of bundle resources is a `sources` entry with
+      # `type: folder` (one folder reference, not flattened: Bundle.main.resourceURL + "launcher" stays a real
+      # subdirectory) and `buildPhase: resources` (copied into the app, not compiled).
+      - path: Resources/launcher
+        type: folder
+        buildPhase: resources
+        optional: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.brawlonline.emissary
+        PRODUCT_NAME: BrawlOnlineLauncher
+        TARGETED_DEVICE_FAMILY: '1,2'  # iPhone and iPad
+        # A plain build setting, not XcodeGen's `info:` key: that generates its own plist and overwrites this
+        # hand-written one (it did, the first time - lost UILaunchScreen, orientations, UIFileSharingEnabled).
+        INFOPLIST_FILE: Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: false
