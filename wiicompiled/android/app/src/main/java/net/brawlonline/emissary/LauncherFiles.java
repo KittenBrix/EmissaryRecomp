@@ -37,8 +37,29 @@ final class LauncherFiles {
             switch (op) {
                 case "hwrite": {
                     final FileOutputStream out = handles.get(request.getInt("handle"));
-                    if (out == null) return fail(answer, "EBADF", "no such file handle");
-                    out.write(bytes(request));
+                    if (out != null) {
+                        out.write(bytes(request));
+                        return ok(answer);
+                    }
+                    // A file opened for reading and writing (r+, a+, w+): at `position`, or where the last ended.
+                    final RandomAccessFile file = readers.get(request.getInt("handle"));
+                    if (file == null) return fail(answer, "EBADF", "no such file handle");
+                    final long position = request.optLong("position", -1);
+                    if (position >= 0) file.seek(position);
+                    file.write(bytes(request));
+                    return ok(answer);
+                }
+                case "htruncate": {
+                    final RandomAccessFile file = readers.get(request.getInt("handle"));
+                    if (file == null) return fail(answer, "EBADF", "no such file handle");
+                    file.setLength(request.optLong("length", 0));
+                    return ok(answer);
+                }
+                case "hsync": {
+                    final RandomAccessFile file = readers.get(request.getInt("handle"));
+                    if (file != null) file.getFD().sync();
+                    final FileOutputStream out = handles.get(request.getInt("handle"));
+                    if (out != null) out.getFD().sync();
                     return ok(answer);
                 }
                 case "hclose": {
@@ -149,9 +170,16 @@ final class LauncherFiles {
                     final String flags = request.optString("flags", "r");
                     if (flags.contains("x") && file.exists()) return fail(answer, "EEXIST", "exists: " + file);
                     final int id = nextHandle.getAndIncrement();
-                    if (flags.startsWith("r")) {
+                    if (flags.equals("r")) {
                         if (!file.isFile()) return fail(answer, "ENOENT", "no such file: " + file);
                         readers.put(id, new RandomAccessFile(file, "r"));
+                    } else if (flags.contains("+")) {
+                        // Read and write: the SD cards' FAT (brawl_assets/fat32_writer.ts) and the games' files.
+                        if (flags.startsWith("r") && !file.isFile()) return fail(answer, "ENOENT", "no such file: " + file);
+                        final RandomAccessFile raf = new RandomAccessFile(file, "rw");
+                        if (flags.startsWith("w")) raf.setLength(0);
+                        if (flags.startsWith("a")) raf.seek(raf.length());
+                        readers.put(id, raf);
                     } else {
                         handles.put(id, new FileOutputStream(file, flags.startsWith("a")));
                     }
@@ -186,7 +214,7 @@ final class LauncherFiles {
         return answer;
     }
 
-    private static File inside(Context context, String path) throws IOException {
+    static File inside(Context context, String path) throws IOException {
         final File file = new File(path).getCanonicalFile();
         // The external ones too: GameActivity.dataDir (the game's User folder, join-room.json, the chat key) is the
         // external files folder unless internal files/data exists (a phone set up by device.ps1).

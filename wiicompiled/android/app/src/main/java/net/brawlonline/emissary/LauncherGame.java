@@ -200,6 +200,51 @@ final class LauncherGame {
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(new Intent(c, GameActivity.class)));
             return new JSONObject().put("status", "started");
         });
+        // Project+'s Netplay Launcher, which a mod of P+ without launcher files of its own boots (Cobalt): the page
+        // identifies the mod's card by it (launcher/src/android/mods.ts, plus_family.ts identifyPlusFamilyCard).
+        bridge.handle("android:modBoot", p -> {
+            if (!DolphinEngine.netplayLauncher(c).isFile()) ProjectPlusDownload.launcherDols(Online.dolphinLaunchers(c));
+            return DolphinEngine.netplayLauncher(c).getAbsolutePath();
+        });
+        // A built-in game that plays online in Project+'s flow (Cobalt X, REX; launcher/src/android/mods.ts, the
+        // desktop's _launchPlusFamilyDolphin): its card with the online plugin, its boot file, on the netplay User
+        // folder and Project+'s save, in Dolphin.
+        bridge.handle("android:playMod", p -> {
+            final File card = LauncherFiles.inside(c, p.getString("card"));
+            final File boot = LauncherFiles.inside(c, p.getString("boot"));
+            if (!card.isFile() || !boot.isFile()) throw new IOException("The game's files are missing: download it again in Settings > Mod Versions.");
+            if (!Online.hasNetplaySave(c)) {
+                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
+                        new Intent(c, SetupActivity.class).putExtra("setup", true)));
+                throw new IOException("Project+ is not set up on this phone yet: the setup screen can download it.");
+            }
+            if (!DolphinEngine.available(c)) {
+                throw new IOException("Mods play in Dolphin on a phone, and this build of the app has none.");
+            }
+            if (!playsWithDolphin(bridge)) {
+                // As the desktop when EmissaryRecomp can't play a game: Dolphin does.
+                Log.i(LauncherActivity.TAG, p.optString("name") + " plays in Dolphin (EmissaryRecomp on Android plays Project+ only)");
+            }
+            final JSONObject settings = p.optJSONObject("gameSettings");
+            if (settings != null) {
+                final String name = settings.getString("file");
+                if (!name.matches("GameSettings/[A-Za-z0-9 ._+-]+\\.ini")) throw new IOException("not a game settings file: " + name);
+                final File file = new File(Online.userDir(c), name);
+                //noinspection ResultOfMethodCallIgnored
+                file.getParentFile().mkdirs();
+                java.nio.file.Files.write(file.toPath(), settings.getString("text").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            DolphinEngine.prepare(c);
+            gameKind = "netplay";
+            gameStarted = true;
+            closeChecks = 0;
+            final Intent intent = DolphinEngine.playIntent(c)
+                    .putExtra(DolphinEngine.EXTRA_BOOT, boot.getAbsolutePath())
+                    .putExtra(DolphinEngine.EXTRA_CARD, card.getAbsolutePath());
+            Log.i(LauncherActivity.TAG, "starting " + p.optString("name") + ": " + boot + " with " + card);
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+            return new JSONObject().put("status", "started");
+        });
         // A playback (launcher/src/android/game.ts): the game plays what the comm file says (BRAWL_ONLINE_REPLAY_COMM).
         bridge.handle("android:playback", p -> {
             final File comm = new File(p.getString("comm")).getCanonicalFile();
