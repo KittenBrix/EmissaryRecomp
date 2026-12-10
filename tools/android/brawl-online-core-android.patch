@@ -247,10 +247,10 @@ index b49bc263c..8d103f7f4 100644
    const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
    request["engine"] = picojson::value(engine.name);
 diff --git a/core/src/Online/RoomMessages.cpp b/core/src/Online/RoomMessages.cpp
-index 49783d7ba..81812177f 100644
+index bb84d7566..e4a002963 100644
 --- a/core/src/Online/RoomMessages.cpp
 +++ b/core/src/Online/RoomMessages.cpp
-@@ -860,7 +860,8 @@ Message Parse(const std::string& packet)
+@@ -861,7 +861,8 @@ Message Parse(const std::string& packet)
  std::string HelloJson(const std::string& uid, const std::string& play_key,
                        const std::string& app_version, const std::string& platform,
                        const std::string& chat_key, const std::string& engine,
@@ -260,7 +260,7 @@ index 49783d7ba..81812177f 100644
  {
    picojson::object user;
    user["uid"] = picojson::value(uid);
-@@ -881,6 +882,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
+@@ -882,6 +883,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
    // The build of the game it runs (Online/GameBuild.h); none: P+, as before the field.
    if (!game.empty())
      o["game"] = picojson::value(game);
