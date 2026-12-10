@@ -696,7 +696,7 @@ final class GameCards {
 
     // --- copies, the plugin ------------------------------------------------------------------------------------------
 
-    private static JSONObject copyFile(File from, File to, Job job) throws IOException {
+    private static JSONObject copyFile(File from, File to, Job job) throws IOException, JSONException {
         if (!from.isFile()) throw new IOException("no such file: " + from);
         //noinspection ResultOfMethodCallIgnored
         to.getParentFile().mkdirs();
