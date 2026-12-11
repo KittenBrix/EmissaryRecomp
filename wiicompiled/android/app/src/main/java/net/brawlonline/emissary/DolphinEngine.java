@@ -24,6 +24,8 @@ final class DolphinEngine {
 
     /** dolphin-host's Play screen: sets the game's settings in Dolphin's process, then boots Project+'s launcher. */
     static final String PLAY_ACTIVITY = "net.brawlonline.emissary.dolphin.DolphinPlayActivity";
+    /** dolphin-host's controller setup: the controller found set up, then Dolphin's settings for it. */
+    static final String CONTROLLERS_ACTIVITY = "net.brawlonline.emissary.dolphin.DolphinControllersActivity";
     /** Dolphin's main screen (its settings, tools and game list). */
     static final String MAIN_ACTIVITY = "org.dolphinemu.dolphinemu.ui.main.MainActivity";
     /** Dolphin's User data screen (its folder, import and export). */
