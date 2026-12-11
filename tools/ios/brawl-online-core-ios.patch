@@ -1,0 +1,355 @@
+diff --git a/core/compat/src/Compat.cpp b/core/compat/src/Compat.cpp
+index 85145822a..dc45a0d1d 100644
+--- a/core/compat/src/Compat.cpp
++++ b/core/compat/src/Compat.cpp
+@@ -10,6 +10,10 @@
+ #include <memory>
+ #include <utility>
+ 
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++
+ #include "BrawlOnline/Compat.h"
+ #include "BrawlOnline/Host.h"
+ #include "BrawlOnline/Online/GameBuild.h"
+@@ -113,6 +117,14 @@ private:
+ 
+ void InitCompat(const std::string& user_dir)
+ {
++#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
++  // Dolphin's Common finds Sys/ (Rollback's data, the UI's fonts and art) beside the executable
++  // everywhere but on Android and iOS, where an app bundle has no "beside the executable" the same
++  // way. EmissaryRecomp's app unpacks (Android) or ships (iOS, in its bundle's Resources) Sys/ and
++  // names it in BRAWL_ONLINE_SYS_DIR.
++  if (const char* sys = std::getenv("BRAWL_ONLINE_SYS_DIR"); sys && *sys)
++    File::SetSysDirectory(sys);
++#endif
+   File::SetUserPath(D_USER_IDX, user_dir);
+   File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
+   File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
+diff --git a/core/include/BrawlOnline/Config/OnlineSettings.h b/core/include/BrawlOnline/Config/OnlineSettings.h
+index b3adc25d3..fa7c359c9 100644
+--- a/core/include/BrawlOnline/Config/OnlineSettings.h
++++ b/core/include/BrawlOnline/Config/OnlineSettings.h
+@@ -60,6 +60,12 @@ extern const Info<int> ONLINE_INPUT_DELAY;
+ // online games. Never while anything online runs (Gprb::OfflineInputDelayFrames).
+ extern const Info<int> ONLINE_OFFLINE_INPUT_DELAY;
+ 
++// "Match with mobile players" (the launcher's setting, on by default): off, this player's Unranked,
++// Ranked and 2v2 matches have no phones or tablets in them (the ticket's `matchMobile`;
++// server/crates/common/src/client_device.rs). Direct and rooms pair anyone. The launcher changes a
++// running game's through matchmaking-settings.json (Online::Rooms' file poll).
++extern const Info<bool> ONLINE_MATCH_MOBILE;
++
+ // The game's music (the launcher's setting). Off applies P+'s "[P+] Music Off" patch, which
+ // zeroes the music volume every frame (docs/gameplay-rollback-status.md, Phase 20).
+ extern const Info<bool> ONLINE_MUSIC;
+diff --git a/core/include/BrawlOnline/Online/Chat.h b/core/include/BrawlOnline/Online/Chat.h
+index 901187055..444e7e92e 100644
+--- a/core/include/BrawlOnline/Online/Chat.h
++++ b/core/include/BrawlOnline/Online/Chat.h
+@@ -68,6 +68,7 @@ struct Member
+   bool is_me = false;
+   bool has_key = false;  // can read what is sent (its group key checked out)
+   bool hidden = false;   // ignored: their lines are covered
++  bool mobile = false;   // plays on a phone or tablet (mm's `mobile`): a phone by their name
+   int color = 0;  // 0-3, by joining order
+ };
+ 
+diff --git a/core/include/BrawlOnline/Online/RoomMessages.h b/core/include/BrawlOnline/Online/RoomMessages.h
+index 122a3d8ba..ceece1ba2 100644
+--- a/core/include/BrawlOnline/Online/RoomMessages.h
++++ b/core/include/BrawlOnline/Online/RoomMessages.h
+@@ -286,7 +286,8 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
+ std::string HelloJson(const std::string& uid, const std::string& play_key,
+                       const std::string& app_version, const std::string& platform,
+                       const std::string& chat_key = {}, const std::string& engine = {},
+-                      const std::string& engine_version = {}, const std::string& game = {});
++                      const std::string& engine_version = {}, const std::string& game = {},
++                      const std::string& device = {});
+ enum class Op : u8
+ {
+   Poll = 0,
+diff --git a/core/include/BrawlOnline/Online/User.h b/core/include/BrawlOnline/Online/User.h
+index fa10bf283..192d10af1 100644
+--- a/core/include/BrawlOnline/Online/User.h
++++ b/core/include/BrawlOnline/Online/User.h
+@@ -40,17 +40,36 @@ constexpr char APP_VERSION[] = "0.1.0";
+ 
+ // The platform this build is published for, sent as `platform` with APP_VERSION: the mm server
+ // holds each platform to its own update feed's newest build (the macOS one goes live later, and
+-// so can the arm64 Linux one: its own build and feed, latest-linux-arm64.yml).
++// so can the arm64 Linux one: its own build and feed, latest-linux-arm64.yml). Android is
++// EmissaryRecomp's app only (no Dolphin of ours runs there): mm holds it to the recomp release that
++// has an Android download (server/crates/mm/src/versions.rs).
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
+ #if defined(_WIN32)
+ constexpr char APP_PLATFORM[] = "win";
++#elif defined(__APPLE__) && TARGET_OS_IPHONE
++constexpr char APP_PLATFORM[] = "ios";
+ #elif defined(__APPLE__)
+ constexpr char APP_PLATFORM[] = "mac";
++#elif defined(__ANDROID__)
++constexpr char APP_PLATFORM[] = "android";
+ #elif defined(__aarch64__)
+ constexpr char APP_PLATFORM[] = "linux-arm64";
+ #else
+ constexpr char APP_PLATFORM[] = "linux";
+ #endif
+ 
++// The kind of device this build runs on, sent as `device` in mm's hello and tickets
++// (server/crates/common/src/client_device.rs): a player who turned off "Match with mobile players"
++// gets no mobile player in the queues (Unranked, Ranked, 2v2), and chat shows a phone by a mobile
++// player's name. Direct and rooms pair anyone.
++#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
++constexpr char APP_DEVICE[] = "mobile";
++#else
++constexpr char APP_DEVICE[] = "desktop";
++#endif
++
+ // Compares two "major.minor.patch[-pre]" versions like Slippi's semver check: -1, 0 or 1.
+ // Missing or non-numeric parts count as 0; a pre-release sorts before the release.
+ int CompareVersions(const std::string& a, const std::string& b);
+diff --git a/core/src/Config/OnlineSettings.cpp b/core/src/Config/OnlineSettings.cpp
+index dbf994b34..0ed9e01a8 100644
+--- a/core/src/Config/OnlineSettings.cpp
++++ b/core/src/Config/OnlineSettings.cpp
+@@ -47,6 +47,7 @@ const Info<std::string> ONLINE_MM_HOST6{{System::Main, "Online", "MatchmakingHos
+ const Info<std::string> ONLINE_SESSION_BACKEND{{System::Main, "Online", "SessionBackend"},
+                                                "gameplay"};
+ const Info<int> ONLINE_INPUT_DELAY{{System::Main, "Online", "InputDelay"}, 0};
++const Info<bool> ONLINE_MATCH_MOBILE{{System::Main, "Online", "MatchMobile"}, true};
+ const Info<int> ONLINE_OFFLINE_INPUT_DELAY{{System::Main, "Online", "OfflineInputDelay"}, 0};
+ const Info<bool> ONLINE_MUSIC{{System::Main, "Online", "Music"}, true};
+ const Info<bool> ONLINE_POTATO_MODE{{System::Main, "Online", "PotatoMode"}, false};
+diff --git a/core/src/Online/Chat.cpp b/core/src/Online/Chat.cpp
+index a07df1afd..7853b84ed 100644
+--- a/core/src/Online/Chat.cpp
++++ b/core/src/Online/Chat.cpp
+@@ -83,6 +83,7 @@ struct MemberState
+   std::string uid;
+   std::string name;
+   std::string code;
++  bool mobile = false;  // mm says the member plays on a phone or tablet
+   CC::Key32 id_key{};
+   std::optional<CC::Key32> kx;    // verified against id_key
+   std::optional<CC::Key32> pair;  // the pair key with this member (others only)
+@@ -605,6 +606,7 @@ void QueueRejoinLocked(Clock::time_point now)
+ struct ParsedMember
+ {
+   std::string uid, name, code;
++  bool mobile = false;
+   CC::Key32 id_key{};
+   std::optional<CC::Key32> kx;
+   std::optional<CC::Sig64> kx_sig;
+@@ -657,6 +659,9 @@ std::optional<std::vector<ParsedMember>> ParseMembers(const picojson::value* v,
+     m.name = CleanOr(*name, ChatText::MAX_NAME_CODE_POINTS, "?");
+     m.code = CleanOr(*code, ChatText::MAX_NAME_CODE_POINTS, "");
+     m.id_key = *id;
++    // Only shown (a phone by the name): anything but true is a computer, as from mm before it.
++    const picojson::value* mobile = Get(mo, "mobile");
++    m.mobile = mobile && mobile->is<bool>() && mobile->get<bool>();
+     const picojson::value* kx = Get(mo, "kx");
+     const picojson::value* kx_sig = Get(mo, "kxSig");
+     if (kx && kx->is<std::string>() && kx_sig && kx_sig->is<std::string>())
+@@ -750,6 +755,7 @@ void OnGroup(const picojson::object& o, Clock::time_point now)
+     m.uid = p.uid;
+     m.name = p.name;
+     m.code = p.code;
++    m.mobile = p.mobile;
+     if (m.id_key != p.id_key)
+     {
+       m.kx.reset();
+@@ -1126,6 +1132,7 @@ std::optional<View> GetView(u64 known_serial)
+     out.is_me = m.uid == s.you;
+     out.has_key = m.kx.has_value();
+     out.hidden = s.hidden.contains(m.uid);
++    out.mobile = m.mobile;
+     out.color = static_cast<int>(i % MAX_MEMBERS);
+     v.members.push_back(std::move(out));
+   }
+diff --git a/core/src/Online/Matchmaking.cpp b/core/src/Online/Matchmaking.cpp
+index b49bc263c..8d103f7f4 100644
+--- a/core/src/Online/Matchmaking.cpp
++++ b/core/src/Online/Matchmaking.cpp
+@@ -945,6 +945,11 @@ void Matchmaking::StartMatchmaking()
+   request["search"] = picojson::value(std::move(search));
+   request["appVersion"] = picojson::value(APP_VERSION);
+   request["platform"] = picojson::value(APP_PLATFORM);
++  // Phone or computer (User.h, APP_DEVICE), and whether this player plays phones in the queues
++  // (the launcher's "Match with mobile players"; left out when on, as builds before it).
++  request["device"] = picojson::value(APP_DEVICE);
++  if (!Config::Get(Config::ONLINE_MATCH_MOBILE))
++    request["matchMobile"] = picojson::value(false);
+   // Which engine runs the game (Dolphin or EmissaryRecomp), for mm's logs and numbers.
+   const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
+   request["engine"] = picojson::value(engine.name);
+diff --git a/core/src/Online/RoomMessages.cpp b/core/src/Online/RoomMessages.cpp
+index bb84d7566..e4a002963 100644
+--- a/core/src/Online/RoomMessages.cpp
++++ b/core/src/Online/RoomMessages.cpp
+@@ -861,7 +861,8 @@ Message Parse(const std::string& packet)
+ std::string HelloJson(const std::string& uid, const std::string& play_key,
+                       const std::string& app_version, const std::string& platform,
+                       const std::string& chat_key, const std::string& engine,
+-                      const std::string& engine_version, const std::string& game)
++                      const std::string& engine_version, const std::string& game,
++                      const std::string& device)
+ {
+   picojson::object user;
+   user["uid"] = picojson::value(uid);
+@@ -882,6 +883,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
+   // The build of the game it runs (Online/GameBuild.h); none: P+, as before the field.
+   if (!game.empty())
+     o["game"] = picojson::value(game);
++  if (!device.empty())
++    o["device"] = picojson::value(device);
+   // This build sends `game-alive` while its emulation runs (Online/GameAlive.h).
+   o["gameAlive"] = picojson::value(true);
+   // ... and plays a 2v2 party's pair room (docs/design/2v2.md, "The pair room").
+diff --git a/core/src/Online/Rooms.cpp b/core/src/Online/Rooms.cpp
+index a23d35c75..97cb014d8 100644
+--- a/core/src/Online/Rooms.cpp
++++ b/core/src/Online/Rooms.cpp
+@@ -907,6 +907,38 @@ void PollJoinRequest()
+                   s.launch->id));
+ }
+ 
++// matchmaking-settings.json from the launcher ("Match with mobile players" changed while the game
++// runs): {"version": 1, "matchMobile": bool}. Taken into [Online] MatchMobile (Dolphin.ini, which
++// the launcher writes too) for the next search, and deleted.
++void PollMatchmakingSettings()
++{
++  const std::string path = OnlineDir() + "matchmaking-settings.json";
++  if (!File::Exists(path))
++    return;
++  std::string text;
++  const bool read = File::GetSize(path) <= MAX_REQUEST_FILE && File::ReadFileToString(path, text);
++  File::Delete(path, File::IfAbsentBehavior::NoConsoleWarning);
++  std::unique_lock lk(s_mutex);
++  picojson::value v;
++  if (!read || !picojson::parse(v, text).empty() || !v.is<picojson::object>())
++  {
++    Log("matchmaking-settings.json unreadable or not a JSON object: ignored");
++    return;
++  }
++  const auto& o = v.get<picojson::object>();
++  const auto version = o.find("version");
++  const auto match_mobile = o.find("matchMobile");
++  if (version == o.end() || !version->second.is<double>() || version->second.get<double>() != 1 ||
++      match_mobile == o.end() || !match_mobile->second.is<bool>())
++  {
++    Log("matchmaking-settings.json: not version 1 with matchMobile: ignored");
++    return;
++  }
++  const bool on = match_mobile->second.get<bool>();
++  Log(fmt::format("launcher: match with mobile players {}", on ? "on" : "off"));
++  Config::SetBaseOrCurrent(Config::ONLINE_MATCH_MOBILE, on);
++}
++
+ // input-delay.json (docs/rooms-protocol.md §5): the player changed the launcher's Input Delay
+ // while this Dolphin runs. The setting is Dolphin's from now on (Dolphin.ini, which the launcher
+ // writes too: Dolphin's own save of its settings keeps it), and a running game takes it from its
+@@ -1772,7 +1804,7 @@ void Thread()
+           const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
+           hello_game = GameBuild::Key();
+           Send(peer, HelloJson(info.uid, info.play_key, APP_VERSION, APP_PLATFORM, chat_key,
+-                               engine.name, engine.version, hello_game));
++                               engine.name, engine.version, hello_game, APP_DEVICE));
+           s.conn = Conn::Hello;
+           ++s.hellos;
+           conn_started = now;
+@@ -2063,6 +2095,7 @@ void Thread()
+       next_file = now + FILE_POLL;
+       PollJoinRequest();
+       PollInputDelayRequest();
++      PollMatchmakingSettings();
+       InputView::PollLauncherFile(OnlineDir());
+       Chat::PollLauncherFile(OnlineDir());
+       Ranked::PollLauncherFile(OnlineDir());
+diff --git a/core/ui/include/BrawlOnline/UI/OnlineChatUI.h b/core/ui/include/BrawlOnline/UI/OnlineChatUI.h
+index 5973bd3b0..ac02db9eb 100644
+--- a/core/ui/include/BrawlOnline/UI/OnlineChatUI.h
++++ b/core/ui/include/BrawlOnline/UI/OnlineChatUI.h
+@@ -78,6 +78,7 @@ struct TestFrame
+   int mouse_down = 0;  // bit 0 left, 1 right, 2 middle
+   bool shown = false;  // the window was drawn
+   std::vector<Name> names;  // the clickable names
++  std::vector<std::string> phones;  // whose names a phone was drawn by (mobile players), in order
+   // The lines' text the mouse can select, one piece per row drawn ("bob:", then the message's
+   // rows), what is selected (as Copy takes it), and the lines' right-click menu's Copy item.
+   struct Text
+diff --git a/core/ui/src/OnlineChatUI.cpp b/core/ui/src/OnlineChatUI.cpp
+index 469a53dda..5b9d7bbdb 100644
+--- a/core/ui/src/OnlineChatUI.cpp
++++ b/core/ui/src/OnlineChatUI.cpp
+@@ -478,6 +478,38 @@ void NameButton(std::string_view text, ImU32 color, const std::string& uid, bool
+   }
+ }
+ 
++// A phone drawn from shapes (no icon font) before a mobile player's name (Chat::Member::mobile), in
++// the name's colour, `y_offset` down as NameButton's; hovering it says what it means.
++void PhoneIcon(const std::string& uid, ImU32 color, float y_offset = 0.0f)
++{
++  const float h = ImGui::GetTextLineHeight();
++  const float w = 0.55f * h;
++  const ImVec2 item = ImGui::GetCursorScreenPos();
++  ImGui::InvisibleButton("##phone", ImVec2(w, h + y_offset));
++  if (ImGui::IsItemHovered())
++  {
++    ImGui::BeginTooltip();
++    ImGui::TextUnformatted("Playing on a mobile device.");
++    ImGui::EndTooltip();
++  }
++  if (s_recording)
++    s_frame.phones.push_back(uid);
++  const ImU32 col = ImGui::GetColorU32(color);
++  ImDrawList* draw = ImGui::GetWindowDrawList();
++  // The body (0.8 of the line, centred), its screen, and the button under it.
++  const float body_h = 0.8f * h;
++  const float x0 = std::round(item.x);
++  const float y0 = std::round(item.y + y_offset + 0.5f * (h - body_h));
++  const float x1 = x0 + std::round(w);
++  const float y1 = y0 + std::round(body_h);
++  const float thick = std::max(1.0f, std::round(0.08f * h));
++  draw->AddRect({x0, y0}, {x1, y1}, col, 0.18f * w, ImDrawFlags_None, thick);
++  draw->AddRectFilled({x0 + 2.0f * thick, y0 + 2.5f * thick}, {x1 - 2.0f * thick, y1 - 4.0f * thick},
++                      col, 0.0f);
++  draw->AddCircleFilled({0.5f * (x0 + x1), y1 - 2.2f * thick}, 0.7f * thick, col);
++}
++
++
+ // A line's text as it is copied: "bob: hello", "bob:" for an ignored player's hidden message, a
+ // system line's own text.
+ std::string CopyText(const Line& line)
+@@ -558,11 +590,16 @@ void DrawLine(const Line& line, size_t index, float scale)
+   }
+   ImGui::PushID(static_cast<int>(line.id));
+   const bool own = line.kind == Line::Kind::Own;
++  // A sender who has left the group is no member any more: ask Chat (rare).
++  const Online::Chat::Member* m = FindMember(line.uid);
++  if (m && m->mobile)
++  {
++    PhoneIcon(line.uid, ColorOf(line.color));
++    ImGui::SameLine(0.0f, 0.25f * ImGui::CalcTextSize(" ").x);
++  }
+   NameButton(line.name + ":", ColorOf(line.color), line.uid, !own, 0.0f, index);
+   ImGui::SameLine(0.0f, ImGui::CalcTextSize(" ").x);
+ 
+-  // A sender who has left the group is no member any more: ask Chat (rare).
+-  const Online::Chat::Member* m = FindMember(line.uid);
+   const bool ignored = !own && (m ? m->hidden : Online::Chat::IsHidden(line.uid)) &&
+                        !s.revealed.contains(line.id);
+   if (ignored)
+@@ -1169,6 +1206,8 @@ void DrawMenuBarPlayers(float scale)
+     anyone = true;
+     ImGui::PushID(m.uid.c_str());
+     // On the menu bar's text line (Options' label sits FramePadding.y below the item's top).
++    if (m.mobile)
++      PhoneIcon(m.uid, ColorOf(m.color), ImGui::GetStyle().FramePadding.y);
+     NameButton(m.name, ColorOf(m.color), m.uid, true, ImGui::GetStyle().FramePadding.y);
+     if (m.hidden || !m.has_key)
+     {
