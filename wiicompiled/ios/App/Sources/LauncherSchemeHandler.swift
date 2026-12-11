@@ -187,7 +187,7 @@ final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
       window.IOSLauncherBridge = {
         invoke: function (callId, name, payloadJson) {
           postAsync('invoke', { name: name, payload: JSON.parse(payloadJson || 'null') }, function (answer) {
-            if (answer.ok) window.__androidBridge.resolve(callId, JSON.stringify(answer.result === undefined ? null : answer.result));
+            if (answer.ok) window.__androidBridge.resolve(callId, JSON.stringify({ result: answer.result === undefined ? null : answer.result }));
             else window.__androidBridge.reject(callId, String(answer.error || 'invoke failed'));
           });
         },
