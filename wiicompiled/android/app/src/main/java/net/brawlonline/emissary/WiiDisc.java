@@ -10,6 +10,7 @@ import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -39,6 +40,21 @@ final class WiiDisc implements Closeable {
     private final long dataPartition;
     private long cachedCluster = -1;
     private byte[] cachedPlain = new byte[0];
+    /** The data partition's H3 table (one SHA-1 per 2 MiB group of clusters), checked against its TMD. */
+    private final byte[] h3;
+
+    /**
+     * NTSC-U Brawl's game data, Rev 1 and Rev 2 (launcher/src/dolphin/brawl_disc.ts BRAWL_NTSC_U_GAME_DATA): the SHA-1
+     * of "game-data-v1\n", the game ID, the data partition's offset (8 bytes, big endian) and its TMD, as the desktop
+     * launcher's DolphinTool gamedata has it (docs/design/disc-images.md). The H3 table matches the TMD, and every
+     * cluster this reads is checked against the H3 table (readData), so a disc whose game data is one of these and whose
+     * extraction finished is the retail disc, byte for byte, wherever it was read.
+     */
+    private static final String[] RETAIL_GAME_DATA = {
+            "0d79fc54ef81e223b65eb8d4b1854643fc677554", // NTSC-U Rev 1
+            "e6ae2404f96cff10be1c4dda8559001c3a7dfd34", // NTSC-U Rev 2
+    };
+    final String gameData;
 
     final String gameId;
     final int revision;
@@ -75,6 +91,21 @@ final class WiiDisc implements Closeable {
         titleKey = decryptCbc(COMMON_KEY, iv, ticket, 0x1BF, 16);
         dataBase = dataPartition + (u32(ticket, 0x2B8) << 2);
 
+        // The TMD's first content is the data, its hash the H3 table's SHA-1 (Dolphin's CheckH3TableIntegrity).
+        final long tmdSize = u32(ticket, 0x2A4), tmdOff = u32(ticket, 0x2A8) << 2;
+        if (tmdSize < 0x1F4 + 20 || tmdSize > 0x10000) throw new IOException("The disc's TMD is damaged.");
+        final byte[] tmd = disc.read(dataPartition + tmdOff, (int) tmdSize);
+        h3 = disc.read(dataPartition + (u32(ticket, 0x2B4) << 2), 0x18000);
+        if (!java.util.Arrays.equals(sha1(h3, 0, h3.length), java.util.Arrays.copyOfRange(tmd, 0x1F4, 0x1F4 + 20))) {
+            throw new IOException("The disc's hash table does not match its TMD: the image is damaged or modified.");
+        }
+        final MessageDigest gd = sha1();
+        gd.update("game-data-v1\n".getBytes(StandardCharsets.US_ASCII));
+        gd.update(gameId.getBytes(StandardCharsets.US_ASCII));
+        gd.update(java.nio.ByteBuffer.allocate(8).putLong(dataPartition).array());
+        gd.update(tmd);
+        gameData = toHex(gd.digest());
+
         final byte[] boot = readData(0, 0x20);
         if (!new String(boot, 0, 6, StandardCharsets.US_ASCII).equals(gameId) || u32(boot, 0x18) != 0x5D1C9EA3L) {
             throw new IOException("The partition did not decrypt correctly; the image is damaged or not a plain Wii disc.");
@@ -88,6 +119,10 @@ final class WiiDisc implements Closeable {
         }
         if (revision != 1 && revision != 2) {
             return "That is Super Smash Bros. Brawl USA revision " + revision + "; revisions 1 and 2 work.";
+        }
+        if (!java.util.Arrays.asList(RETAIL_GAME_DATA).contains(gameData)) {
+            return "That Brawl disc image is not an unmodified retail disc (game data " + gameData.substring(0, 8)
+                    + "): every player needs the same data for online play. Use a clean dump of your disc.";
         }
         return "";
     }
@@ -221,6 +256,7 @@ final class WiiDisc implements Closeable {
                 final byte[] iv = new byte[16];
                 System.arraycopy(raw, 0x3D0, iv, 0, 16);
                 cachedPlain = decryptCbc(titleKey, iv, raw, 0x400, CLUSTER_DATA);
+                checkCluster(ci, decryptCbc(titleKey, new byte[16], raw, 0, 0x400), cachedPlain);
                 cachedCluster = ci;
             }
             final int n = Math.min(count - written, CLUSTER_DATA - o);
@@ -228,6 +264,50 @@ final class WiiDisc implements Closeable {
             written += n;
         }
         return dst;
+    }
+
+    /**
+     * A cluster's data against its hashes, up to the H3 table: its 31 1 KiB blocks against its H0 table, the H0 table
+     * against its subgroup's H1 table, that against the group's H2 table, and that against the H3 table. The block
+     * checks of Dolphin's VolumeVerifier: a changed or unreadable byte anywhere in the game's data fails here.
+     */
+    private void checkCluster(long ci, byte[] hashes, byte[] plain) throws IOException {
+        boolean ok = true;
+        for (int b = 0; b < 31 && ok; b++) ok = same(sha1(plain, b * 0x400, 0x400), hashes, b * 20);
+        ok = ok && same(sha1(hashes, 0, 0x26C), hashes, 0x280 + (int) (ci % 8) * 20)
+                && same(sha1(hashes, 0x280, 0xA0), hashes, 0x340 + (int) (ci / 8 % 8) * 20);
+        final int group = (int) (ci / 64);
+        ok = ok && group * 20 + 20 <= h3.length && same(sha1(hashes, 0x340, 0xA0), h3, group * 20);
+        if (!ok) {
+            throw new IOException(String.format(java.util.Locale.US,
+                    "The disc image is damaged or modified at 0x%X: its data fails the disc's own hashes. Use a clean dump of your disc.",
+                    dataBase + ci * CLUSTER));
+        }
+    }
+
+    private static boolean same(byte[] digest, byte[] table, int at) {
+        for (int i = 0; i < 20; i++) if (digest[i] != table[at + i]) return false;
+        return true;
+    }
+
+    private static MessageDigest sha1() throws IOException {
+        try {
+            return MessageDigest.getInstance("SHA-1");
+        } catch (GeneralSecurityException e) {
+            throw new IOException("SHA-1: " + e.getMessage(), e);
+        }
+    }
+
+    private static byte[] sha1(byte[] data, int at, int length) throws IOException {
+        final MessageDigest d = sha1();
+        d.update(data, at, length);
+        return d.digest();
+    }
+
+    private static String toHex(byte[] bytes) {
+        final StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) out.append(String.format("%02x", b & 0xff));
+        return out.toString();
     }
 
     private static byte[] decryptCbc(byte[] key, byte[] iv, byte[] data, int offset, int length) throws IOException {
