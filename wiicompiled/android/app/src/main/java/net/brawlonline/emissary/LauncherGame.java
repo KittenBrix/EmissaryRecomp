@@ -49,8 +49,8 @@ final class LauncherGame {
     private static int closeChecks;
     /** What the last start was: "netplay" (Play) or "playback" (a spectated game, a replay). */
     private static volatile String gameKind = "netplay";
-    /** The game started is an Other Games room's (android:playRoom). */
-    private static volatile boolean roomGame = false;
+    /** The game started has a Dolphin process of its own (a room's, android:playRoom; a playback): it closes with it. */
+    private static volatile boolean ownDolphin = false;
 
     static void register(LauncherBridge bridge) {
         final Context c = bridge.context();
@@ -301,7 +301,7 @@ final class LauncherGame {
             // The killed process gone first, so the room's screen starts a new one.
             for (int i = 0; i < 40 && DolphinEngine.processUp(c); i++) Thread.sleep(50);
             gameKind = "mods";
-            roomGame = true;
+            ownDolphin = true;
             markStarted();
             closeChecks = 0;
             final Intent intent = DolphinEngine.playIntent(c)
@@ -332,14 +332,31 @@ final class LauncherGame {
             return new JSONObject().put("success", true);
         });
         // A playback (launcher/src/android/game.ts): the game plays what the comm file says (BRAWL_ONLINE_REPLAY_COMM).
+        // In the engine Settings > Game > "Play Project+ with" names, as the desktop's launchPlaybackDolphin.
         bridge.handle("android:playback", p -> {
             final File comm = new File(p.getString("comm")).getCanonicalFile();
             if (!comm.getPath().startsWith(c.getFilesDir().getCanonicalPath() + File.separator)) {
                 throw new SecurityException("the comm file is outside the app's files");
             }
+            if (playsWithDolphin(bridge) && DolphinEngine.available(c)) {
+                if (!Online.hasOnlineCard(c)) throw new IOException("Project+ is not set up on this phone yet.");
+                DolphinEngine.prepare(c);
+                // A new Dolphin process: the comm file is read once, before boot, and kept for the process's life.
+                DolphinEngine.close(c);
+                for (int i = 0; i < 40 && DolphinEngine.processUp(c); i++) Thread.sleep(50);
+                gameKind = "playback";
+                ownDolphin = true;
+                markStarted();
+                closeChecks = 0;
+                final Intent intent = DolphinEngine.playIntent(c).putExtra(DolphinEngine.EXTRA_REPLAY_COMM, comm.getPath());
+                Log.i(LauncherActivity.TAG, "starting a playback in Dolphin: " + comm);
+                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+                return success();
+            }
             EmissaryPack.ensureCurrent(c, progress);
             if (!EmissaryPack.available(c)) {
-                throw new IOException("Replays and spectating play in EmissaryRecomp on a phone: get it in Settings > Add-ons.");
+                throw new IOException("Replays play in EmissaryRecomp, which isn't downloaded yet: get it in Settings > Add-ons, or pick Dolphin "
+                        + "in Settings > Game.");
             }
             markStarted();
             closeChecks = 0;
@@ -430,8 +447,8 @@ final class LauncherGame {
         closeChecks = 0;
         gameStarted = false;
         // A room's Dolphin closes with its game, as the desktop's does: the next game reads its own room afresh.
-        if (roomGame) {
-            roomGame = false;
+        if (ownDolphin) {
+            ownDolphin = false;
             DolphinEngine.close(bridge.context());
         }
         try {

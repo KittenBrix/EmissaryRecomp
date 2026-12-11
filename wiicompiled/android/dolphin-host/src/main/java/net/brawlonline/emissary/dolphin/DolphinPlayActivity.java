@@ -36,6 +36,7 @@ public class DolphinPlayActivity extends FragmentActivity {
     private static final String EXTRA_DISC = "net.brawlonline.emissary.dolphin.DISC";
     private static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
     private static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
+    private static final String EXTRA_REPLAY_COMM = "net.brawlonline.emissary.dolphin.REPLAY_COMM";
 
     private static final String DOLPHIN = "Dolphin";
     private static final int BASE = NativeConfig.LAYER_BASE;
@@ -59,10 +60,24 @@ public class DolphinPlayActivity extends FragmentActivity {
         } catch (ErrnoException e) {
             Log.w(TAG, "PPR_MODS_ROOM", e);
         }
+        // A playback (the launcher's replays and spectating, Dolphin picked in Settings > Game): the comm file the
+        // desktop gives its playback Dolphin as -i, read before boot (MainAndroid.cpp Run); any other game: none.
+        final String replayComm = getIntent().getStringExtra(EXTRA_REPLAY_COMM);
+        try {
+            if (replayComm != null) Os.setenv("BRAWL_ONLINE_REPLAY_COMM", replayComm, true);
+            else Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
+        } catch (ErrnoException e) {
+            Log.w(TAG, "BRAWL_ONLINE_REPLAY_COMM", e);
+        }
         new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
             applySettings(disc, card);
             DolphinGamepad.setUp(this);
             NativeConfig.save(BASE);
+            // Nothing plays in a playback: no touch controls, for this run only (the current run's layer, cleared when
+            // the emulation ends), so the player's own setting stays.
+            if (replayComm != null) {
+                NativeConfig.setBoolean(NativeConfig.LAYER_CURRENT, DOLPHIN, "Android", "ShowInputOverlay", false);
+            }
             try {
                 if (!BrawlOnlineApplication.runningMarker(this).createNewFile()) Log.i(TAG, "game marker already there");
             } catch (IOException e) {
