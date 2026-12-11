@@ -36,6 +36,13 @@ final class LauncherGame {
     private LauncherGame() {}
 
     private static volatile boolean gameStarted;
+    /** When the running game started (System.currentTimeMillis): its process's crash records are the ones after it. */
+    private static volatile long gameStartedAt;
+
+    private static void markStarted() {
+        gameStartedAt = System.currentTimeMillis();
+        gameStarted = true;
+    }
     /** Configure Dolphin opened Dolphin's own screens: the launcher back in front means they closed. */
     private static volatile boolean configuring;
     /** Re-checks of a game that may just have closed (onLauncherShown). */
@@ -184,7 +191,7 @@ final class LauncherGame {
                     throw new IOException("This build of the app has no Dolphin: pick EmissaryRecomp in Settings > Game.");
                 }
                 DolphinEngine.prepare(c);
-                gameStarted = true;
+                markStarted();
                 closeChecks = 0;
                 bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(DolphinEngine.playIntent(c)));
                 return new JSONObject().put("status", "started");
@@ -197,7 +204,7 @@ final class LauncherGame {
                 throw new IOException("EmissaryRecomp isn't downloaded yet: get it in Settings > Add-ons, or pick Dolphin in "
                         + "Settings > Game.");
             }
-            gameStarted = true;
+            markStarted();
             closeChecks = 0;
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(new Intent(c, GameActivity.class)));
             return new JSONObject().put("status", "started");
@@ -238,7 +245,7 @@ final class LauncherGame {
                     } else {
                         if (!Online.signedIn(c)) throw new IOException("Sign in to play " + name + " online.");
                         gameKind = "netplay";
-                        gameStarted = true;
+                        markStarted();
                         closeChecks = 0;
                         final Intent intent = new Intent(c, GameActivity.class)
                                 .putExtra(GameActivity.EXTRA_MOD_CARD, card.getAbsolutePath())
@@ -268,7 +275,7 @@ final class LauncherGame {
             }
             DolphinEngine.prepare(c);
             gameKind = "netplay";
-            gameStarted = true;
+            markStarted();
             closeChecks = 0;
             final Intent intent = DolphinEngine.playIntent(c)
                     .putExtra(DolphinEngine.EXTRA_BOOT, boot.getAbsolutePath())
@@ -295,7 +302,7 @@ final class LauncherGame {
             for (int i = 0; i < 40 && DolphinEngine.processUp(c); i++) Thread.sleep(50);
             gameKind = "mods";
             roomGame = true;
-            gameStarted = true;
+            markStarted();
             closeChecks = 0;
             final Intent intent = DolphinEngine.playIntent(c)
                     .putExtra(DolphinEngine.EXTRA_BOOT, boot.getAbsolutePath())
@@ -315,7 +322,7 @@ final class LauncherGame {
             final File offline = new File(Online.dolphinLaunchers(c), "Project+ Offline Launcher.dol");
             if (!offline.isFile()) ProjectPlusDownload.launcherDols(Online.dolphinLaunchers(c));
             gameKind = "netplay";
-            gameStarted = true;
+            markStarted();
             closeChecks = 0;
             final Intent intent = DolphinEngine.playIntent(c)
                     .putExtra(DolphinEngine.EXTRA_BOOT, offline.getAbsolutePath())
@@ -334,7 +341,7 @@ final class LauncherGame {
             if (!EmissaryPack.available(c)) {
                 throw new IOException("Replays and spectating play in EmissaryRecomp on a phone: get it in Settings > Add-ons.");
             }
-            gameStarted = true;
+            markStarted();
             closeChecks = 0;
             gameKind = "playback";
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
@@ -432,7 +439,10 @@ final class LauncherGame {
             event.put("type", "CLOSED");
             event.put("dolphinType", gameKind);
             if (gameKind.equals("playback")) event.put("instanceId", "playback");
-            event.put("exitCode", 0);
+            // A game process that crashed or stopped responding (Android's record of it, CrashRecords.gameCrash) closes
+            // with an exit code, as a crashed desktop Dolphin does, so the launcher says so and points to Download
+            // logs (which has the crash record): handle_dolphin_exit_code.ts, ANDROID_GAME_CRASHED / _NOT_RESPONDING.
+            event.put("exitCode", CrashRecords.gameCrash(bridge.context(), gameStartedAt));
             bridge.emit("dolphin_dolphinEvent", event);
         } catch (JSONException ignored) {
         }
