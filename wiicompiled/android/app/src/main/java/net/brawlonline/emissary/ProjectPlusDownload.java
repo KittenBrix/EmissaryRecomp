@@ -36,7 +36,7 @@ import java.util.zip.Inflater;
  * <li>Brawl Online's game plugin (PPOnline.rel, shipped in the APK beside the launcher, checked against its
  * PPOnline.json) written onto the card at <code>/Project+/pf/plugins/PPOnline.rel</code>.</li>
  * </ol>
- * The card then is files/sd.raw, as an imported one is ({@link SetupActivity}).
+ * The card then is files/sd.raw (adoptCard).
  */
 final class ProjectPlusDownload {
     private static final String TAG = "Emissary";
@@ -400,7 +400,7 @@ final class ProjectPlusDownload {
         return u32(b, o) | (u32(b, o + 4) << 32);
     }
 
-    /** The card into place as files/sd.raw, its codes to files/Codes (SetupActivity's import, and the launcher's). */
+    /** The card into place as files/sd.raw, its codes to files/Codes (ProjectPlusSetup). */
     static String adoptCard(android.content.Context c, File partial) throws IOException {
         final File image = new File(GameActivity.dataDir(c), "sd.raw");
         final byte[] codes, gcTxt;
@@ -421,10 +421,16 @@ final class ProjectPlusDownload {
         if (codes == null) return "SD card imported. It has no Project+/RSBE01.GCT, so no codes are installed.";
         //noinspection ResultOfMethodCallIgnored
         codesDir.mkdirs();
-        SetupActivity.writeFile(new File(codesDir, "RSBE01.gct"), codes);
-        if (gcTxt != null) SetupActivity.writeFile(new File(codesDir, "gc.txt"), gcTxt);
+        writeFile(new File(codesDir, "RSBE01.gct"), codes);
+        if (gcTxt != null) writeFile(new File(codesDir, "gc.txt"), gcTxt);
         return online ? "Brawl Online's SD card imported (Project+ with the online plugin)."
                       : "SD card imported with Project+'s codes. It has no Brawl Online plugin, so it plays offline only.";
     }
 
+
+    private static void writeFile(File file, byte[] bytes) throws IOException {
+        try (java.io.OutputStream out = new java.io.FileOutputStream(file)) {
+            out.write(bytes);
+        }
+    }
 }

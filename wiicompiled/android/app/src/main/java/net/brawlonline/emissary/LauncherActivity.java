@@ -26,7 +26,7 @@ import java.util.Map;
  * Brawl Online's launcher, the desktop one's own UI (brawlonline.net launcher/, built with `npm run build:android`
  * into this APK's assets/launcher by tools/android/build.ps1), in a WebView. The desktop's Electron main process is
  * LauncherBridge; the game runs in its own process (GameActivity, android:process=":game"), so quitting it shows
- * this activity again. Without the launcher's files in the APK, or without the game's disc, it opens the setup screen.
+ * this activity again. Without the launcher's files in the APK, it starts the game directly.
  */
 public final class LauncherActivity extends Activity {
     /** Request code of pickFile's picker. */
@@ -79,11 +79,7 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (!new java.io.File(GameActivity.gameDir(this), "sys/main.dol").isFile()) {
-            startActivity(new Intent(this, SetupActivity.class).putExtra("setup", true));
-            finish();
-            return;
-        }
+        // (no disc yet: the launcher's quick start and Settings > Game ask for it, DiscImport)
         if (!hasLauncher()) {  // a build without the launcher's files: the game, as before there was a launcher
             startActivity(new Intent(this, GameActivity.class));
             finish();

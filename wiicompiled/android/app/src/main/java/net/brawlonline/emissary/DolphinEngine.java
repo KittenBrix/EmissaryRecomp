@@ -61,7 +61,7 @@ final class DolphinEngine {
         final File game = GameActivity.gameDir(c);
         if (!new File(game, "tmd.bin").isFile() || !new File(game, "ticket.bin").isFile()) {
             throw new IOException("Dolphin plays the disc this app imported, and needs its ticket and TMD, which an "
-                    + "import before this version didn't keep: import the disc again on the setup screen.");
+                    + "import before this version didn't keep: import the disc again in Settings > Game.");
         }
         final File save = new File(Online.userDir(c), "NetplaySave");
         if (!save.isDirectory() && Online.hasNetplaySave(c)) Online.copyTree(Online.netplaySave(c), save);

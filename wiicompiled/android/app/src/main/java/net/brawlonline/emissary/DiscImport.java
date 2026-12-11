@@ -14,7 +14,7 @@ import java.nio.channels.FileChannel;
  * partition's ticket, TMD and certificates), which EmissaryRecomp and the app's Dolphin both boot. Only an unmodified
  * NTSC-U Rev 1 or Rev 2 (WiiDisc.problem, and every cluster against its hashes while extracting). The disc already
  * there is replaced only once the new one is extracted in full. Used by the launcher's Settings > Game > Brawl Disc
- * Image (LauncherEndpoints: showOpenDialog, checkValidIso) and the setup screen.
+ * Image (LauncherGame: showOpenDialog, checkValidIso).
  */
 final class DiscImport {
     private DiscImport() {}

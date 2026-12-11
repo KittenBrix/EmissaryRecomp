@@ -29,7 +29,7 @@ import java.util.zip.ZipOutputStream;
 /**
  * The launcher's game side on Android (brawlonline.net launcher/src/dolphin, main/ipc.ts): on the desktop it installs
  * and starts Dolphin or EmissaryRecomp; here the game is this app (GameActivity, in its own process), already set up
- * by SetupActivity (the disc, the online card). Play starts it; quitting it brings the launcher back
+ * by the launcher (the disc: DiscImport; the online card: ProjectPlusSetup). Play starts it; quitting it brings the launcher back
  * (LauncherActivity.onResume -> {@link #onLauncherShown}), which the launcher hears as the game closing.
  */
 final class LauncherGame {
@@ -175,13 +175,11 @@ final class LauncherGame {
         bridge.handle("getChatKey", p -> new JSONObject().put("chatKey", JSONObject.NULL));
         bridge.handle("setChatKey", p -> new JSONObject().put("chatKey", JSONObject.NULL));
         // Configure Dolphin: Dolphin's own main screen, where all its menus are (settings, controllers, graphics,
-        // tools), as the desktop opens Dolphin's main window. A build without Dolphin: the app's setup screen (disc,
-        // card, driver).
+        // tools), as the desktop opens Dolphin's main window. A build without Dolphin has nothing to open.
         bridge.handle("configureDolphin", p -> {
-            final Intent screen = DolphinEngine.available(c)
-                    ? DolphinEngine.configureIntent(c)
-                    : new Intent(c, SetupActivity.class).putExtra("setup", true);
-            configuring = DolphinEngine.available(c);
+            if (!DolphinEngine.available(c)) throw new IOException("This build of the app has no Dolphin to configure.");
+            final Intent screen = DolphinEngine.configureIntent(c);
+            configuring = true;
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(screen));
             return success();
         });
@@ -233,6 +231,7 @@ final class LauncherGame {
         // --- Play ------------------------------------------------------------------------------------------------
         bridge.handle("launchNetplayDolphin", p -> {
             // Without Brawl Online's card (a new phone) the game would only play offline: the launcher downloads it.
+            if (!DiscImport.imported(c)) throw new IOException("Import your Brawl disc first: Settings > Game > Brawl Disc Image.");
             if (!ProjectPlusSetup.ready(c)) {
                 ProjectPlusSetup.start(bridge);
                 throw new IOException("Downloading Project+ first (" + (ProjectPlusDownload.DOWNLOAD_BYTES >> 20)
@@ -280,9 +279,8 @@ final class LauncherGame {
             final String folder = p.optString("folder", "");
             if (!card.isFile() || !boot.isFile()) throw new IOException("The game's files are missing: download it again in Settings > Mod Versions.");
             if (!Online.hasNetplaySave(c)) {
-                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
-                        new Intent(c, SetupActivity.class).putExtra("setup", true)));
-                throw new IOException("Project+ is not set up on this phone yet: the setup screen can download it.");
+                ProjectPlusSetup.start(bridge);
+                throw new IOException("Downloading Project+ first: its progress is on the Play button. Play again when it's done.");
             }
             String fallback = null;
             if (!playsWithDolphin(bridge)) {

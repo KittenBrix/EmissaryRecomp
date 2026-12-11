@@ -45,8 +45,7 @@
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
         </activity>
 
-        <!-- The app's start: Brawl Online's launcher (the desktop one's UI) in a WebView. Without the disc, or
-             without the launcher's files in the APK, it opens SetupActivity. -->
+        <!-- The app's start: Brawl Online's launcher (the desktop one's UI) in a WebView. -->
         <activity
             android:name=".LauncherActivity"
             android:exported="true"
@@ -58,26 +57,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- Imports the disc (and a Project+ SD card), then starts GameActivity. -->
-        <activity
-            android:name=".SetupActivity"
-            android:exported="true"
-            android:theme="@android:style/Theme.Material.NoActionBar"
-            android:screenOrientation="sensorLandscape">
-        </activity>
-
-        <!-- A second launcher icon that always opens the setup screen. -->
-        <activity-alias
-            android:name=".Setup"
-            android:targetActivity=".SetupActivity"
-            android:label="BrawlOnline setup"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
         <!-- AppUpdate: Android's answers to an update's install (no window): the confirmation it may need. -->
         <activity
