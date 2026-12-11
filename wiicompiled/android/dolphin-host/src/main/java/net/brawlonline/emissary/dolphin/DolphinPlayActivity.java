@@ -61,6 +61,8 @@ public class DolphinPlayActivity extends FragmentActivity {
         }
         new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
             applySettings(disc, card);
+            DolphinGamepad.setUp(this);
+            NativeConfig.save(BASE);
             try {
                 if (!BrawlOnlineApplication.runningMarker(this).createNewFile()) Log.i(TAG, "game marker already there");
             } catch (IOException e) {
