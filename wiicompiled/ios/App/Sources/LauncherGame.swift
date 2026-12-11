@@ -122,6 +122,20 @@ enum LauncherGame {
         // The launcher is in front while nothing runs, so nothing reaches a running game.
         bridge.handle("joinRoomInGame") { _ in .object(["outcome": .string("not-running")]) }
         bridge.handle("closeNetplayIfIdle") { _ in .object(["closed": .bool(false)]) }
+
+        // --- logs and bug reports (main.ts sends the report itself) ---------------------------------------------
+        bridge.handle("android:logsZip") { _ in
+            .object(["zipBase64": .string(LauncherGame.logsZip().base64EncodedString())])
+        }
+        bridge.handle("downloadLogs") { _ in
+            let dir = LauncherPaths.filesDir().appendingPathComponent("logs")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let file = dir.appendingPathComponent("brawl-online-logs-\(formatter.string(from: Date())).zip")
+            try LauncherGame.logsZip().write(to: file)
+            return .object(["path": .string(file.path)])
+        }
     }
 
     static func userJsonPath() -> URL {
@@ -154,5 +168,37 @@ enum LauncherGame {
             "latest": .null, "latestError": .null, "upToDate": .bool(true), "downloadBytes": .int(0),
             "diskBytes": .int(0), "staged": .null, "job": .null, "running": .bool(false), "error": .null,
         ])
+    }
+
+    // --- the logs zip, the iOS twin of Android's LauncherGame.logsZip --------------------------------------------
+
+    /// What a desktop report carries, from the phone (main/logs_archive.ts): system.txt and the crash records.
+    /// Android adds EmissaryRecomp's own Logs/Config.toml/Dolphin.ini here too; nothing to add yet (no game engine
+    /// linked into this launcher-only shell), but the shape matches so that's a one-line change once it is.
+    static func logsZip() -> Data {
+        var zip = ZipWriter()
+        zip.add("system.txt", Data(systemText().utf8))
+        zip.add("logcat.txt", Data(CrashRecords.text().utf8))
+        return zip.finalized()
+    }
+
+    private static func systemText() -> String {
+        let device = UIDevice.current
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "ios"
+        let totalMB = ProcessInfo.processInfo.physicalMemory >> 20
+        var text = "App: \(appVersion)\n"
+        text += "Platform: iOS \(device.systemVersion) (\(deviceModel())) arm64\n"
+        text += "Device: \(device.model) (\(device.name))\n"
+        text += "Memory: \(totalMB) MB total\n"
+        text += "Signed in: \((try? Data(contentsOf: userJsonPath())) != nil)\n"
+        return text
+    }
+
+    private static func deviceModel() -> String {
+        var sysinfo = utsname()
+        uname(&sysinfo)
+        return withUnsafePointer(to: &sysinfo.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
     }
 }
