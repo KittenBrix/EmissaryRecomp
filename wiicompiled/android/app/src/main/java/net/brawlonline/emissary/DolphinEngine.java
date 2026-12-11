@@ -136,16 +136,6 @@ final class DolphinEngine {
     }
 
     /** Ends Dolphin's process (the launcher's Close, as for EmissaryRecomp's). */
-    /** Dolphin's process (":dolphin") is up. */
-    static boolean processUp(Context c) {
-        final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
-        if (am == null || am.getRunningAppProcesses() == null) return false;
-        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
-            if (info.processName.endsWith(":dolphin")) return true;
-        }
-        return false;
-    }
-
     static void close(Context c) {
         final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
         if (am == null || am.getRunningAppProcesses() == null) return;
