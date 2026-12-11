@@ -261,29 +261,7 @@ public final class SetupActivity extends Activity {
 
     /** A card copied or made at partial becomes files/sd.raw, with its codes in files/Codes. */
     private String adoptCard(File partial) throws IOException {
-        final File image = new File(dataDir(), "sd.raw");
-        final byte[] codes, gcTxt;
-        try (Fat32Image card = new Fat32Image(partial)) {
-            codes = card.readFile("/Project+/RSBE01.GCT");
-            gcTxt = card.readFile("/Project+/GC.TXT");
-        } catch (IOException e) {
-            //noinspection ResultOfMethodCallIgnored
-            partial.delete();
-            throw e;
-        }
-        //noinspection ResultOfMethodCallIgnored
-        image.delete();
-        if (!partial.renameTo(image)) throw new IOException("cannot move the SD card into place");
-        final File codesDir = new File(dataDir(), "Codes");
-        deleteRecursively(codesDir);
-        final boolean online = Online.checkCard(this);
-        if (codes == null) return "SD card imported. It has no Project+/RSBE01.GCT, so no codes are installed.";
-        //noinspection ResultOfMethodCallIgnored
-        codesDir.mkdirs();
-        write(new File(codesDir, "RSBE01.gct"), codes);
-        if (gcTxt != null) write(new File(codesDir, "gc.txt"), gcTxt);
-        return online ? "Brawl Online's SD card imported (Project+ with the online plugin)."
-                      : "SD card imported with Project+'s codes. It has no Brawl Online plugin, so it plays offline only.";
+        return ProjectPlusDownload.adoptCard(this, partial);
     }
 
     private volatile boolean downloading;
@@ -434,6 +412,10 @@ public final class SetupActivity extends Activity {
             startActivity(new Intent(this, GameActivity.class));
         }
         finish();
+    }
+
+    static void writeFile(File file, byte[] bytes) throws IOException {
+        write(file, bytes);
     }
 
     private static void write(File file, byte[] bytes) throws IOException {

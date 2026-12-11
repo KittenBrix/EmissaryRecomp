@@ -51,12 +51,19 @@ final class LauncherGame {
     private static volatile String gameKind = "netplay";
     /** The game started has a Dolphin process of its own (a room's, android:playRoom; a playback): it closes with it. */
     private static volatile boolean ownDolphin = false;
+    /** The document checkValidIso last imported. */
+    private static volatile String lastImported;
 
     static void register(LauncherBridge bridge) {
         final Context c = bridge.context();
 
         // --- the "Dolphin" the launcher installs: here, always installed --------------------------------------------
         bridge.handle("downloadDolphin", p -> {
+            // Project+ (ProjectPlusSetup), as the desktop's start-up install: by itself only on an unmetered network.
+            if ("netplay".equals(p.optString("dolphinType", "netplay")) && !ProjectPlusSetup.ready(c)
+                    && ProjectPlusSetup.canDownload(c) && ProjectPlusSetup.automatic(c)) {
+                ProjectPlusSetup.ensure(bridge);
+            }
             final JSONObject event = new JSONObject();
             event.put("type", "DOWNLOAD_COMPLETE");
             event.put("dolphinType", p.optString("dolphinType", "netplay"));
@@ -69,6 +76,10 @@ final class LauncherGame {
                 .put("userFolder", Online.userDir(c).getAbsolutePath())
                 .put("playKeyFile", Online.userJson(c).getAbsolutePath())
                 .put("gameFilesFolder", GameActivity.dataDir(c).getAbsolutePath()));
+        bridge.handle("getProjectPlus", p -> {
+            ProjectPlusSetup.ensure(bridge);
+            return success();
+        });
         bridge.handle("getPPlusVersions", p -> new JSONObject().put("current", "").put("states", new JSONArray()));
         // EmissaryRecomp, the add-on BrawlOnline downloads beside its Dolphin (EmissaryPack), as the desktop's.
         final EmissaryPack.Progress progress = () -> {
@@ -121,6 +132,10 @@ final class LauncherGame {
         // disc there was, and says why.
         bridge.handle("checkValidIso", p -> {
             final String path = p.optString("path");
+            if (path.equals(lastImported) && DiscImport.imported(c)) {  // the quick start saves what it checked
+                setIsoPath(bridge, GameActivity.gameDir(c).getAbsolutePath());
+                return new JSONObject().put("path", path).put("valid", "VALID");
+            }
             if (!path.startsWith("content://")) {
                 return new JSONObject().put("path", path).put("valid", DiscImport.imported(c) ? "VALID" : "INVALID");
             }
@@ -134,10 +149,11 @@ final class LauncherGame {
                         } catch (JSONException ignored) {
                         }
                     });
+                    lastImported = path;
                     setIsoPath(bridge, GameActivity.gameDir(c).getAbsolutePath());
                     toast(bridge, "Brawl disc imported.");
                     return new JSONObject().put("path", path).put("valid", "VALID");
-                } catch (IOException e) {
+                } catch (Exception e) {  // (a picked document's permission is gone after a restart: SecurityException)
                     Log.w(LauncherActivity.TAG, "disc import", e);
                     toast(bridge, e.getMessage() != null ? e.getMessage() : "The disc could not be imported.");
                     setIsoPath(bridge, previous);
@@ -216,11 +232,11 @@ final class LauncherGame {
 
         // --- Play ------------------------------------------------------------------------------------------------
         bridge.handle("launchNetplayDolphin", p -> {
-            // Without Brawl Online's card (a new phone) the game would only play offline: the setup screen gets it.
-            if (!Online.hasOnlineCard(c) || !Online.hasNetplaySave(c)) {
-                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
-                        new Intent(c, SetupActivity.class).putExtra("setup", true)));
-                throw new IOException("Project+ is not set up on this phone yet: the setup screen can download it.");
+            // Without Brawl Online's card (a new phone) the game would only play offline: the launcher downloads it.
+            if (!ProjectPlusSetup.ready(c)) {
+                ProjectPlusSetup.start(bridge);
+                throw new IOException("Downloading Project+ first (" + (ProjectPlusDownload.DOWNLOAD_BYTES >> 20)
+                        + " MB): its progress is on the Play button. Play again when it's done.");
             }
             gameKind = "netplay";
             // Settings > Game > "Play Project+ with" (the desktop's playProjectPlusWith): Dolphin or EmissaryRecomp.

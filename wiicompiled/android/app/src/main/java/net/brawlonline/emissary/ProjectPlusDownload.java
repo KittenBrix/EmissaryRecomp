@@ -399,4 +399,32 @@ final class ProjectPlusDownload {
     private static long u64(byte[] b, int o) {
         return u32(b, o) | (u32(b, o + 4) << 32);
     }
+
+    /** The card into place as files/sd.raw, its codes to files/Codes (SetupActivity's import, and the launcher's). */
+    static String adoptCard(android.content.Context c, File partial) throws IOException {
+        final File image = new File(GameActivity.dataDir(c), "sd.raw");
+        final byte[] codes, gcTxt;
+        try (Fat32Image card = new Fat32Image(partial)) {
+            codes = card.readFile("/Project+/RSBE01.GCT");
+            gcTxt = card.readFile("/Project+/GC.TXT");
+        } catch (IOException e) {
+            //noinspection ResultOfMethodCallIgnored
+            partial.delete();
+            throw e;
+        }
+        //noinspection ResultOfMethodCallIgnored
+        image.delete();
+        if (!partial.renameTo(image)) throw new IOException("cannot move the SD card into place");
+        final File codesDir = new File(GameActivity.dataDir(c), "Codes");
+        Online.deleteRecursively(codesDir);
+        final boolean online = Online.checkCard(c);
+        if (codes == null) return "SD card imported. It has no Project+/RSBE01.GCT, so no codes are installed.";
+        //noinspection ResultOfMethodCallIgnored
+        codesDir.mkdirs();
+        SetupActivity.writeFile(new File(codesDir, "RSBE01.gct"), codes);
+        if (gcTxt != null) SetupActivity.writeFile(new File(codesDir, "gc.txt"), gcTxt);
+        return online ? "Brawl Online's SD card imported (Project+ with the online plugin)."
+                      : "SD card imported with Project+'s codes. It has no Brawl Online plugin, so it plays offline only.";
+    }
+
 }
