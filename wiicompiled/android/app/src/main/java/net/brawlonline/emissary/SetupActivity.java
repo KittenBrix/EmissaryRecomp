@@ -231,23 +231,8 @@ public final class SetupActivity extends Activity {
     }
 
     private String importDisc(Uri uri) throws IOException {
-        final File target = gameDir();
-        final File partial = new File(dataDir(), "game.partial");
-        deleteRecursively(partial);
-        try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(uri, "r")) {
-            if (fd == null) throw new IOException("cannot open the file");
-            try (FileInputStream in = new FileInputStream(fd.getFileDescriptor());
-                 FileChannel channel = in.getChannel();
-                 WiiDisc disc = new WiiDisc(channel)) {
-                final String problem = disc.problem();
-                if (!problem.isEmpty()) throw new IOException(problem);
-                disc.extract(partial, (done, total, path) ->
-                        show("Extracting " + disc.title + " (revision " + disc.revision + ")\n" + done + " / " + total + "  " + path, done, total));
-                disc.writePartitionFiles(partial);
-            }
-        }
-        deleteRecursively(target);
-        if (!partial.renameTo(target)) throw new IOException("cannot move the extracted disc into place");
+        DiscImport.run(this, uri, (title, revision, done, total, path) ->
+                show("Extracting " + title + " (revision " + revision + ")\n" + done + " / " + total + "  " + path, done, total));
         return "Disc imported.";
     }
 

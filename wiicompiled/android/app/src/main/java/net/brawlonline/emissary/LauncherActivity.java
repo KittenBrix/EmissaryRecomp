@@ -29,6 +29,44 @@ import java.util.Map;
  * this activity again. Without the launcher's files in the APK, or without the game's disc, it opens the setup screen.
  */
 public final class LauncherActivity extends Activity {
+    /** Request code of pickFile's picker. */
+    private static final int PICK_FILE = 0x51C;
+    private java.util.concurrent.CompletableFuture<Uri> pendingPick;
+
+    /**
+     * Android's file picker, for the page's showOpenDialog (LauncherEndpoints): the document chosen, or null when the
+     * player backed out. Blocks the calling (bridge) thread until then.
+     */
+    Uri pickFile() throws Exception {
+        final java.util.concurrent.CompletableFuture<Uri> pick = new java.util.concurrent.CompletableFuture<>();
+        synchronized (this) {
+            if (pendingPick != null) pendingPick.complete(null);
+            pendingPick = pick;
+        }
+        runOnUiThread(() -> {
+            final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            try {
+                startActivityForResult(intent, PICK_FILE);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "file picker", e);
+                pick.complete(null);
+            }
+        });
+        return pick.get();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_FILE) return;
+        final java.util.concurrent.CompletableFuture<Uri> pick;
+        synchronized (this) {
+            pick = pendingPick;
+            pendingPick = null;
+        }
+        if (pick != null) pick.complete(result == RESULT_OK && data != null ? data.getData() : null);
+    }
+
     static final String TAG = "BrawlOnlineLauncher";
     /** The page's origin: an https one, so the page has localStorage and a secure context. */
     static final String ORIGIN = "https://launcher.emissary.android";

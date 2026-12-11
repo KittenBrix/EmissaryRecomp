@@ -115,7 +115,45 @@ final class LauncherGame {
         bridge.handle("gameAssets_getState", p -> new JSONObject().put("status", "NONE").put("manifest", JSONObject.NULL));
         bridge.handle("checkForUpdate", p -> new JSONObject().put("updateAvailable", false));
         bridge.handle("requiredLauncherUpdate", p -> new JSONObject().put("version", JSONObject.NULL));
-        bridge.handle("checkValidIso", p -> new JSONObject().put("path", p.optString("path")).put("valid", "VALID"));
+        // Settings > Game > Brawl Disc Image (game_settings.tsx, install_settings_change_listeners.ts validateIsoFile).
+        // A document the picker gave (showOpenDialog: content://) is imported, its progress the launcher's "Verifying";
+        // then the setting names the extracted disc, which every later check finds at once. One that fails keeps the
+        // disc there was, and says why.
+        bridge.handle("checkValidIso", p -> {
+            final String path = p.optString("path");
+            if (!path.startsWith("content://")) {
+                return new JSONObject().put("path", path).put("valid", DiscImport.imported(c) ? "VALID" : "INVALID");
+            }
+            synchronized (DiscImport.class) {
+                final String previous = DiscImport.imported(c) ? GameActivity.gameDir(c).getAbsolutePath() : null;
+                try {
+                    DiscImport.run(c, android.net.Uri.parse(path), (title, revision, done, total, file) -> {
+                        try {
+                            bridge.emit("isoVerification_progress", new JSONObject()
+                                    .put("path", path).put("current", done).put("total", total));
+                        } catch (JSONException ignored) {
+                        }
+                    });
+                    setIsoPath(bridge, GameActivity.gameDir(c).getAbsolutePath());
+                    toast(bridge, "Brawl disc imported.");
+                    return new JSONObject().put("path", path).put("valid", "VALID");
+                } catch (IOException e) {
+                    Log.w(LauncherActivity.TAG, "disc import", e);
+                    toast(bridge, e.getMessage() != null ? e.getMessage() : "The disc could not be imported.");
+                    setIsoPath(bridge, previous);
+                    return new JSONObject().put("path", path).put("valid", "INVALID");
+                }
+            }
+        });
+        // The launcher's file pickers (PathInput): Android's, for Settings > Game's Brawl disc image only so far. The other
+        // pickers want a file path the page can read, which a picked document is not.
+        bridge.handle("showOpenDialog", p -> {
+            if (!p.toString().contains("Brawl disc image")) throw new IOException("Not available on Android yet (showOpenDialog)");
+            final android.net.Uri uri = bridge.activity().pickFile();
+            final org.json.JSONArray paths = new org.json.JSONArray();
+            if (uri != null) paths.put(uri.toString());
+            return new JSONObject().put("canceled", uri == null).put("filePaths", paths);
+        });
         bridge.handle("takeBrawlLinks", p -> new JSONObject().put("links", new JSONArray()));
         bridge.handle("listNetplayNetworks", p -> new JSONObject().put("networks", new JSONArray()));
         bridge.handle("getChatKey", p -> new JSONObject().put("chatKey", JSONObject.NULL));
@@ -463,6 +501,19 @@ final class LauncherGame {
             bridge.emit("dolphin_dolphinEvent", event);
         } catch (JSONException ignored) {
         }
+    }
+
+    /** The launcher's isoPath setting, as the page's updateSettings sets it (LauncherEndpoints), and told to the page. */
+    private static void setIsoPath(LauncherBridge bridge, String path) throws Exception {
+        final org.json.JSONArray updates = new org.json.JSONArray()
+                .put(new JSONObject().put("key", "isoPath").put("value", path == null ? JSONObject.NULL : path));
+        bridge.settings.update(updates);
+        bridge.emit("settings_settingChanged", new JSONObject().put("updates", updates));
+    }
+
+    private static void toast(LauncherBridge bridge, String text) {
+        bridge.activity().runOnUiThread(() ->
+                android.widget.Toast.makeText(bridge.activity(), text, android.widget.Toast.LENGTH_LONG).show());
     }
 
     private static void requireDolphin(Context c) throws IOException {
