@@ -43,9 +43,10 @@ Mirror `tools/android/build.ps1` as `tools/ios/build.sh`:
       `-DCMAKE_OSX_SYSROOT=iphonesimulator` (the Simulator on Apple silicon is arm64, so the same code runs there).
 - [ ] `AURORA_SDL3_PROVIDER=vendor` (SDL3 built for iOS from source), aurora's Metal backend only (no Vulkan/D3D12
       on iOS). Check `aurora-main/cmake/AuroraSDL3Patches.cmake` and `lib/window.cpp` for macOS-only assumptions.
-- [ ] Brawl Online's core built in, like Android: `BRAWL_ONLINE_ROOT` (the brawlonline.net checkout, after
-      `tools/android/brawl-online-core-android.patch`'s iOS sibling, see brawlonline.net `docs/ios.md`),
-      `BRAWL_ONLINE_APP_VERSION` from `brawl_online.lock`.
+- [ ] Brawl Online's core built in, like Android: `BRAWL_ONLINE_ROOT` (the brawlonline.net checkout, with
+      `tools/ios/brawl-online-core-ios.patch` applied, as `tools/android/build.ps1` applies
+      `brawl-online-core-android.patch` for Android — not yet wired into `tools/ios/build.sh`, which doesn't link
+      the core in at all yet), `BRAWL_ONLINE_APP_VERSION` from `brawl_online.lock`.
 - [ ] The translated game code is large: check the link time and binary size limits (no `-fPIC` dylibs needed; one
       static executable is the iOS way). Strip symbols for release; keep a dSYM.
 
