@@ -166,6 +166,13 @@ public final class GameActivity extends SDLActivity {
     protected void onResume() {
         super.onResume();
         hideSystemBars();
+        GamePerformance.onResume(this);
+    }
+
+    @Override
+    protected void onPause() {
+        GamePerformance.onPause(this);
+        super.onPause();
     }
 
     @Override
