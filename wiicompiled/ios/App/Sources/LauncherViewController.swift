@@ -10,7 +10,6 @@ import WebKit
 final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var webView: WKWebView!
     private var bridge: LauncherBridge!
-    private var syncServer: LauncherSyncServer!
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -18,11 +17,6 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
 
         let filesDir = LauncherPaths.filesDir()
         bridge = LauncherBridge(filesDir: filesDir)
-        guard let syncServer = LauncherSyncServer(bridge: bridge) else {
-            showMissingBundleNotice(message: "Could not start the launcher's local sync server.")
-            return
-        }
-        self.syncServer = syncServer
 
         guard let bundleRoot = LauncherViewController.launcherBundleRoot() else {
             showMissingBundleNotice(message: "No launcher bundle.\nRun tools/ios/build.sh with -LauncherBundle pointing at\nbrawlonline.net launcher/release/ios.")
@@ -33,8 +27,7 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
         let schemeHandler = LauncherSchemeHandler(bridge: bridge, bundleRoot: bundleRoot)
         configuration.setURLSchemeHandler(schemeHandler, forURLScheme: LauncherSchemeHandler.scheme)
         configuration.userContentController.addUserScript(WKUserScript(
-            source: LauncherSchemeHandler.bridgeScript(
-                precomputedJSON: LauncherViewController.precomputedSyncAnswers(bridge).toJSON(), syncPort: syncServer.port),
+            source: LauncherSchemeHandler.bridgeScript(precomputedJSON: LauncherViewController.precomputedSyncAnswers(bridge).toJSON()),
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Debug-only: console.* -> NSLog, visible with `xcrun simctl spawn <udid> log stream` (no Safari Web
         // Inspector attach needed). Safe to drop once the launcher boots reliably; isInspectable covers it then.
@@ -120,6 +113,23 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "nativeConsole" else { return }
         NSLog("[page] %@", String(describing: message.body))
+    }
+
+    /// `sendSync`'s real bridge (LauncherSchemeHandler.bridgeScript's doc comment): `window.prompt` is the one
+    /// call that genuinely blocks the page's JS until this answers, so a `sendSync` request rides inside one,
+    /// tagged with a prefix the page itself never sends - no dialog ever shows, this just answers immediately.
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        guard prompt.hasPrefix(LauncherSchemeHandler.syncPromptPrefix) else {
+            completionHandler(nil)  // a real window.prompt from the page: there is no UI for it, so behave as cancelled
+            return
+        }
+        let requestJSON = String(prompt.dropFirst(LauncherSchemeHandler.syncPromptPrefix.count))
+        let request = (try? JSONValue.parse(requestJSON)) ?? .object([:])
+        let name = request.optString("name")
+        let payload = request["payload"] ?? .null
+        let resultJSON = (try? bridge.dispatch(name, payload).toJSON()) ?? "null"
+        completionHandler(resultJSON)
     }
 
     /// Links out of the launcher open in Safari, as the desktop's open in the system's (LauncherActivity.java).

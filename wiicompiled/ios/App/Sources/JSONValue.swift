@@ -42,7 +42,13 @@ enum JSONValue {
     }
 
     func toJSON() -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: jsonObject, options: []) else { return "null" }
+        // .fragmentsAllowed: a bare scalar at the top level (android:pathExists's plain "true"/"false" string,
+        // android:gameRunning's plain bool) is otherwise not just an error JSONSerialization returns - it's an
+        // uncaught NSException ("Invalid top-level type in JSON write"), which crashes the app outright even
+        // through a `try?`, since it's raised before the throwing boundary Swift can catch.
+        guard let data = try? JSONSerialization.data(withJSONObject: jsonObject, options: [.fragmentsAllowed]) else {
+            return "null"
+        }
         return String(data: data, encoding: .utf8) ?? "null"
     }
 

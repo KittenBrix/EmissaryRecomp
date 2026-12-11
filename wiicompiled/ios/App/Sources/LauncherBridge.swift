@@ -37,8 +37,7 @@ final class LauncherBridge {
     /// A main-to-renderer event (Electron's webContents.send): `window.__androidBridge.emit`/`__appBridge.emit`
     /// (electron_shim.ts aliases both names to the same object).
     func emit(_ name: String, _ payload: JSONValue) {
-        let json = (try? JSONSerialization.data(withJSONObject: payload.jsonObject, options: [])) ?? Data("null".utf8)
-        let payloadJson = String(data: json, encoding: .utf8) ?? "null"
+        let payloadJson = payload.toJSON()
         let script = "window.__androidBridge&&window.__androidBridge.emit(\(LauncherBridge.jsString(name)),\(LauncherBridge.jsString(payloadJson)))"
         DispatchQueue.main.async { [weak webView] in
             webView?.evaluateJavaScript(script, completionHandler: nil)

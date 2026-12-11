@@ -14,6 +14,10 @@ import WebKit
 final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
     static let scheme = "brawlonline"
     static let origin = "\(scheme)://launcher"
+    /// Tags a `window.prompt` call as a `sendSync` bridge request rather than a real one from the page (which
+    /// never calls `window.prompt` itself): `LauncherViewController`'s `WKUIDelegate` method answers these without
+    /// ever showing a dialog, and falls back to behaving like a cancelled prompt for anything else.
+    static let syncPromptPrefix = "__iosSyncBridge__:"
 
     private let bridge: LauncherBridge
     private let bundleRoot: URL
@@ -151,21 +155,26 @@ final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
     /// Injected before the page's own scripts (`.atDocumentStart`): `window.IOSLauncherBridge`, the same four-method
     /// shape as Android's `AndroidLauncherBridge` (electron_shim.ts's `native()` picks whichever is present).
     ///
-    /// `sendSync` cannot be a real synchronous native call the way `invoke` is answered: WebKit flatly refuses a
-    /// synchronous XHR (`open(..., false)`) against a `WKURLSchemeHandler`-registered scheme (logged as
+    /// `sendSync` cannot be a real synchronous native call over the network: WebKit flatly refuses a synchronous
+    /// XHR (`open(..., false)`) against a `WKURLSchemeHandler`-registered scheme (logged as
     /// `WebLoaderStrategy::loadResourceSynchronously: failed calling tryLoadingSynchronouslyUsingURLSchemeHandler`),
-    /// unlike Android's real `@JavascriptInterface`. It accepts one against an ordinary HTTP server, though - even
-    /// a loopback one nothing outside this device can reach (`LauncherSyncServer`) - so most `sendSync` calls go
-    /// there and really do block the page's JS thread for a live native answer, same as Android.
+    /// and - a real device, not just the Simulator, is what showed this - a loopback HTTP server doesn't work
+    /// either: the WebContent process WKWebView runs page JS in is sandboxed separately from this app and refuses
+    /// a connection to 127.0.0.1 outright, for `fetch`/`XMLHttpRequest` alike, synchronous or not (confirmed with a
+    /// plain `URLSession` from this app's own process reaching the exact same loopback server with no trouble -
+    /// the server was never the problem). `window.prompt`, though, is a genuinely synchronous call from the page's
+    /// own JS: WebKit blocks that script until `WKUIDelegate.webView(_:runJavaScriptTextInputPanelWithPrompt:...)`
+    /// calls its completion handler (`LauncherViewController`'s), which this uses as the bridge instead of a
+    /// dialog - a well-worn trick predating WKWebView (UIWebView hybrid frameworks used the same one) for exactly
+    /// this gap, since no on-device JS dialog is ever actually shown.
     /// `precomputedJSON` still answers the handful of names the launcher calls before the page can even construct
     /// that request (getAppBootstrapSync, getAppSettingsSync, takeLegacyLocalStorage, android:paths,
     /// android:gameRunning - see launcher/src/mobile's startup sendSync call sites): those are computed natively
-    /// up front and embedded as a JS literal, cheaper than a loopback round trip for values known at launch anyway.
-    static func bridgeScript(precomputedJSON: String, syncPort: UInt16) -> String {
+    /// up front and embedded as a JS literal, cheaper than a prompt round trip for values known at launch anyway.
+    static func bridgeScript(precomputedJSON: String) -> String {
         """
     (function () {
       var precomputed = \(precomputedJSON);
-      var syncPort = \(syncPort);
       function postAsync(path, body, onDone) {
         var xhr = new XMLHttpRequest();
         xhr.open('POST', '\(origin)/__bridge/' + path, true);
@@ -193,11 +202,9 @@ final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
         send: function (name, payloadJson) { postAsync('send', { name: name, payload: JSON.parse(payloadJson || 'null') }); },
         sendSync: function (name, payloadJson) {
           if (Object.prototype.hasOwnProperty.call(precomputed, name)) return JSON.stringify(precomputed[name]);
-          var xhr = new XMLHttpRequest();
-          xhr.open('POST', 'http://127.0.0.1:' + syncPort + '/sync', false);
-          xhr.send(JSON.stringify({ name: name, payload: JSON.parse(payloadJson || 'null') }));
-          if (xhr.status !== 200) throw new Error('sendSync(' + name + ') failed: HTTP ' + xhr.status);
-          return xhr.responseText || 'null';
+          var answer = window.prompt('\(syncPromptPrefix)' + JSON.stringify({ name: name, payload: JSON.parse(payloadJson || 'null') }));
+          if (answer === null) throw new Error('sendSync(' + name + ') got no answer');
+          return answer;
         },
         shell: function (action, argument) { postAsync('shell', { action: action, argument: argument }); },
       };
