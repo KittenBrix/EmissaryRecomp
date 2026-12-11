@@ -1613,7 +1613,7 @@ void finalize_frame_interpolation() noexcept {
         ++runEnd;
       }
       // Where this matrix was last frame, per the draws that did match. Partners that
-      // disagree mean no single previous pose, so the coupled unit duplicates.
+      // disagree had different matrices last frame that are equal now (see below).
       const Mat3x4<float>* sourcePosition = nullptr;
       const Mat3x4<float>* sourceNormal = nullptr;
       size_t sourceEntry = kNoPreparedPair;
@@ -1643,7 +1643,36 @@ void finalize_frame_interpolation() noexcept {
           ambiguous = true;
         }
       }
-      if (ambiguous || sourcePosition == nullptr) {
+      if (ambiguous) {
+        // Two bones whose matrices differed last frame and are equal now (Lucas's face: two slots of one draw hold
+        // the same matrix this frame), so the matrix alone names no previous pose. Each slot of a draw that matched
+        // takes its own partner's matrix at the same slot instead, the palette address that pairs them; a draw with
+        // no partner of its own stays unresolved and its unit duplicates. Treating the run as unresolved duplicated
+        // Lucas's whole coupled unit (34 draws) at the frame's own pose while his other draws moved half way, and the
+        // pieces of his face slid apart in every inserted frame: a hole in his face, flickering as he moved (bug report
+        // #618).
+        for (size_t keyIndex = runStart; keyIndex < runEnd; ++keyIndex) {
+          const auto& key = paletteSlotKeys[keyIndex];
+          const uint32_t drawIndex = paletteDraws[key.palette];
+          const size_t previousIndex = currentToPrevious[drawIndex];
+          if (previousIndex >= s_previousFrameTransforms.size()) {
+            continue;
+          }
+          const auto& current = s_currentFrameTransforms[drawIndex].transform;
+          const auto& previous = s_previousFrameTransforms[previousIndex].transform;
+          if (!previous.indexedMatrices || previous.usedMatrixMask != current.usedMatrixMask) {
+            continue;
+          }
+          resolvedSlots[static_cast<size_t>(key.palette) * MaxPnMtx + key.slot] = {
+              &previous.indexedMatrices->position[key.slot], &previous.indexedMatrices->normal[key.slot]};
+          if (resolvedProjectionEntry[key.palette] == kNoPreparedPair) {
+            resolvedProjectionEntry[key.palette] = previousIndex;
+          }
+        }
+        runStart = runEnd;
+        continue;
+      }
+      if (sourcePosition == nullptr) {
         runStart = runEnd;
         continue;
       }
