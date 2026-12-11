@@ -31,6 +31,8 @@ final class DolphinEngine {
     static final String EXTRA_BOOT = "net.brawlonline.emissary.dolphin.BOOT";
     static final String EXTRA_DISC = "net.brawlonline.emissary.dolphin.DISC";
     static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
+    /** An Other Games room to open or join (PPR_MODS_ROOM's JSON, the desktop's --mods-room). */
+    static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
     /** dolphin-host keeps this file while a game it started runs (DolphinPlayActivity, BrawlOnlineApplication). */
     static final String RUNNING_MARKER = "dolphin-game-running";
 
@@ -134,6 +136,16 @@ final class DolphinEngine {
     }
 
     /** Ends Dolphin's process (the launcher's Close, as for EmissaryRecomp's). */
+    /** Dolphin's process (":dolphin") is up. */
+    static boolean processUp(Context c) {
+        final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null || am.getRunningAppProcesses() == null) return false;
+        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
+            if (info.processName.endsWith(":dolphin")) return true;
+        }
+        return false;
+    }
+
     static void close(Context c) {
         final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
         if (am == null || am.getRunningAppProcesses() == null) return;

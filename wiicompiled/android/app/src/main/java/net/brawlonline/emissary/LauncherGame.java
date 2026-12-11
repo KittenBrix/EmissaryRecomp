@@ -42,6 +42,8 @@ final class LauncherGame {
     private static int closeChecks;
     /** What the last start was: "netplay" (Play) or "playback" (a spectated game, a replay). */
     private static volatile String gameKind = "netplay";
+    /** The game started is an Other Games room's (android:playRoom). */
+    private static volatile boolean roomGame = false;
 
     static void register(LauncherBridge bridge) {
         final Context c = bridge.context();
@@ -275,6 +277,34 @@ final class LauncherGame {
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
             return new JSONObject().put("status", "started");
         });
+        // An Other Games room (launcher/src/android/rooms.ts, the desktop's ModsManager launch): the game's boot file
+        // and card in Dolphin, with the room to open or join, which Dolphin's room code reads (PPR_MODS_ROOM). Its
+        // process starts fresh, so it reads the room (it reads it once), and closes when the game ends.
+        bridge.handle("android:playRoom", p -> {
+            final File card = LauncherFiles.inside(c, p.getString("card"));
+            final File boot = LauncherFiles.inside(c, p.getString("boot"));
+            final String name = p.optString("name", "The game");
+            final String room = p.getJSONObject("room").toString();
+            if (!card.isFile() || !boot.isFile()) throw new IOException(name + "'s files are missing: download it again on the Games page.");
+            if (!DolphinEngine.available(c)) throw new IOException("Rooms play in Dolphin, and this build of the app has none.");
+            if (DolphinEngine.gameRunning(c)) throw new IOException("Dolphin is already open. Close it first.");
+            if (!Online.signedIn(c)) throw new IOException("Sign in to play " + name + " in a room.");
+            DolphinEngine.prepare(c);
+            DolphinEngine.close(c);
+            // The killed process gone first, so the room's screen starts a new one.
+            for (int i = 0; i < 40 && DolphinEngine.processUp(c); i++) Thread.sleep(50);
+            gameKind = "mods";
+            roomGame = true;
+            gameStarted = true;
+            closeChecks = 0;
+            final Intent intent = DolphinEngine.playIntent(c)
+                    .putExtra(DolphinEngine.EXTRA_BOOT, boot.getAbsolutePath())
+                    .putExtra(DolphinEngine.EXTRA_CARD, card.getAbsolutePath())
+                    .putExtra(DolphinEngine.EXTRA_ROOM, room);
+            Log.i(LauncherActivity.TAG, "starting " + name + " in Dolphin for a room: " + boot + " with " + card);
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+            return success();
+        });
         // Project Punch (launcher/src/android/project_punch.ts, the desktop's launchProjectPunchDolphin): Training-mode
         // tools on a card of its own, booted by P+'s Offline Launcher in Dolphin. Offline only.
         bridge.handle("android:playProjectPunch", p -> {
@@ -392,6 +422,11 @@ final class LauncherGame {
         }
         closeChecks = 0;
         gameStarted = false;
+        // A room's Dolphin closes with its game, as the desktop's does: the next game reads its own room afresh.
+        if (roomGame) {
+            roomGame = false;
+            DolphinEngine.close(bridge.context());
+        }
         try {
             final JSONObject event = new JSONObject();
             event.put("type", "CLOSED");
