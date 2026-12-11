@@ -151,6 +151,7 @@ final class LauncherGame {
                     });
                     lastImported = path;
                     setIsoPath(bridge, GameActivity.gameDir(c).getAbsolutePath());
+                    bridge.emit("emissary_state", EmissaryPack.state(c, false));  // "needs your disc" goes away at once
                     toast(bridge, "Brawl disc imported.");
                     return new JSONObject().put("path", path).put("valid", "VALID");
                 } catch (Exception e) {  // (a picked document's permission is gone after a restart: SecurityException)
