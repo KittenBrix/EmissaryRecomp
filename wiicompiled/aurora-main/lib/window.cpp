@@ -530,7 +530,8 @@ bool initialize() {
 #ifdef __APPLE__
   // Unseen (hidden_mode, Brawl Online's snapshot maker), Emissary.app is no app the player sees: no Dock icon, menu bar
   // or Cmd-Tab entry, and it never takes the focus. SDL leaves the activation policy alone with this hint; the app's
-  // bundle still makes it a regular one, so it is made an accessory as soon as SDL has made NSApp.
+  // bundle still makes it a regular one, so it is made an accessory as soon as SDL has made NSApp (it was a regular
+  // one for ~60 ms: Brawl Online's launcher gives its maker's copy of the app an Info.plist with LSUIElement).
   if (hidden_mode()) {
     TRY(SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1"), "Error setting {}: {}", SDL_HINT_MAC_BACKGROUND_APP,
         SDL_GetError());
