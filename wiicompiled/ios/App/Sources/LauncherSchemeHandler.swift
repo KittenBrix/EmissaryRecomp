@@ -151,22 +151,21 @@ final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
     /// Injected before the page's own scripts (`.atDocumentStart`): `window.IOSLauncherBridge`, the same four-method
     /// shape as Android's `AndroidLauncherBridge` (electron_shim.ts's `native()` picks whichever is present).
     ///
-    /// `sendSync` cannot be a real synchronous native call on iOS: WebKit flatly refuses a synchronous XHR
-    /// (`open(..., false)`) against a `WKURLSchemeHandler`-registered scheme (logged as
-    /// `WebLoaderStrategy::loadResourceSynchronously: failed calling tryLoadingSynchronouslyUsingURLSchemeHandler`)
-    /// - unlike Android's real `@JavascriptInterface`, there is no supported synchronous bridge call at all here.
-    /// `precomputedJSON` is the answer to every `sendSync` call the launcher actually makes at startup
-    /// (getAppBootstrapSync, getAppSettingsSync, takeLegacyLocalStorage, android:paths, android:gameRunning -
-    /// see launcher/src/mobile's sendSync call sites), computed natively (a plain Swift function call, genuinely
-    /// synchronous) and embedded as a JS literal before the page's own code runs, so these need no network call at
-    /// all. Anything else (android:fs, android:pathExists - arbitrary payloads, called at arbitrary times, so they
-    /// cannot be precomputed) has no synchronous answer yet; it throws rather than silently hanging. A real fix
-    /// needs a transport WKWebView's normal network stack (not a URLSchemeHandler) can load synchronously - a
-    /// loopback HTTP server in the app - tracked in docs/ios.md as follow-up, not implemented yet.
-    static func bridgeScript(precomputedJSON: String) -> String {
+    /// `sendSync` cannot be a real synchronous native call the way `invoke` is answered: WebKit flatly refuses a
+    /// synchronous XHR (`open(..., false)`) against a `WKURLSchemeHandler`-registered scheme (logged as
+    /// `WebLoaderStrategy::loadResourceSynchronously: failed calling tryLoadingSynchronouslyUsingURLSchemeHandler`),
+    /// unlike Android's real `@JavascriptInterface`. It accepts one against an ordinary HTTP server, though - even
+    /// a loopback one nothing outside this device can reach (`LauncherSyncServer`) - so most `sendSync` calls go
+    /// there and really do block the page's JS thread for a live native answer, same as Android.
+    /// `precomputedJSON` still answers the handful of names the launcher calls before the page can even construct
+    /// that request (getAppBootstrapSync, getAppSettingsSync, takeLegacyLocalStorage, android:paths,
+    /// android:gameRunning - see launcher/src/mobile's startup sendSync call sites): those are computed natively
+    /// up front and embedded as a JS literal, cheaper than a loopback round trip for values known at launch anyway.
+    static func bridgeScript(precomputedJSON: String, syncPort: UInt16) -> String {
         """
     (function () {
       var precomputed = \(precomputedJSON);
+      var syncPort = \(syncPort);
       function postAsync(path, body, onDone) {
         var xhr = new XMLHttpRequest();
         xhr.open('POST', '\(origin)/__bridge/' + path, true);
@@ -194,7 +193,11 @@ final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
         send: function (name, payloadJson) { postAsync('send', { name: name, payload: JSON.parse(payloadJson || 'null') }); },
         sendSync: function (name, payloadJson) {
           if (Object.prototype.hasOwnProperty.call(precomputed, name)) return JSON.stringify(precomputed[name]);
-          throw new Error('sendSync(' + name + ') has no synchronous answer on iOS yet (docs/ios.md)');
+          var xhr = new XMLHttpRequest();
+          xhr.open('POST', 'http://127.0.0.1:' + syncPort + '/sync', false);
+          xhr.send(JSON.stringify({ name: name, payload: JSON.parse(payloadJson || 'null') }));
+          if (xhr.status !== 200) throw new Error('sendSync(' + name + ') failed: HTTP ' + xhr.status);
+          return xhr.responseText || 'null';
         },
         shell: function (action, argument) { postAsync('shell', { action: action, argument: argument }); },
       };

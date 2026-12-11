@@ -10,6 +10,7 @@ import WebKit
 final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var webView: WKWebView!
     private var bridge: LauncherBridge!
+    private var syncServer: LauncherSyncServer!
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -17,9 +18,14 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
 
         let filesDir = LauncherPaths.filesDir()
         bridge = LauncherBridge(filesDir: filesDir)
+        guard let syncServer = LauncherSyncServer(bridge: bridge) else {
+            showMissingBundleNotice(message: "Could not start the launcher's local sync server.")
+            return
+        }
+        self.syncServer = syncServer
 
         guard let bundleRoot = LauncherViewController.launcherBundleRoot() else {
-            showMissingBundleNotice()
+            showMissingBundleNotice(message: "No launcher bundle.\nRun tools/ios/build.sh with -LauncherBundle pointing at\nbrawlonline.net launcher/release/ios.")
             return
         }
 
@@ -27,7 +33,8 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
         let schemeHandler = LauncherSchemeHandler(bridge: bridge, bundleRoot: bundleRoot)
         configuration.setURLSchemeHandler(schemeHandler, forURLScheme: LauncherSchemeHandler.scheme)
         configuration.userContentController.addUserScript(WKUserScript(
-            source: LauncherSchemeHandler.bridgeScript(precomputedJSON: LauncherViewController.precomputedSyncAnswers(bridge).toJSON()),
+            source: LauncherSchemeHandler.bridgeScript(
+                precomputedJSON: LauncherViewController.precomputedSyncAnswers(bridge).toJSON(), syncPort: syncServer.port),
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Debug-only: console.* -> NSLog, visible with `xcrun simctl spawn <udid> log stream` (no Safari Web
         // Inspector attach needed). Safe to drop once the launcher boots reliably; isInspectable covers it then.
@@ -148,9 +155,9 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
         return FileManager.default.fileExists(atPath: root.appendingPathComponent("index.html").path) ? root : nil
     }
 
-    private func showMissingBundleNotice() {
+    private func showMissingBundleNotice(message: String) {
         let label = UILabel()
-        label.text = "No launcher bundle.\nRun tools/ios/build.sh with -LauncherBundle pointing at\nbrawlonline.net launcher/release/ios."
+        label.text = message
         label.textColor = .white
         label.textAlignment = .center
         label.numberOfLines = 0
