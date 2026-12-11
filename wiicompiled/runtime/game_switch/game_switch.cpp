@@ -179,6 +179,15 @@ const std::string& ProgramIdentity() {
     return identity;
 }
 
+// Brawl Online's launcher starts a hidden snapshot maker of this program off Windows only when it finds this name in
+// it (its features scan, EmissaryFeatures.switchSnapshots): only a build that names itself (ProgramIdentity) on its
+// platform keeps snapshots. Windows' releases have kept them from the start.
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+constexpr char kSnapshotsHere[] = "BRAWL_ONLINE_SWITCH_SNAPSHOTS";
+#else
+constexpr char kSnapshotsHere[] = "";
+#endif
+
 // ---- A thread's place ----------------------------------------------------------------------------------------------
 // Where a thread is, as far as a snapshot can tell from either run: its host stack's depth (the program's frames
 // down to where it waits) and the guest's own frames (the back chain's saved LRs, from its registers). The host
@@ -766,8 +775,9 @@ bool Serve(Request& r, CpuContext& ctx, const char* mainSp) {
             return true;
         }
         r.timings.total_ms = Ms(r.asked, Clock::now());
-        RT_LOGF(RT_TAG_RUNTIME, "[game switch] snapshot %s: %zu bytes, %zu thread(s), scene %s, in %.0f ms\n", r.path.c_str(),
-                bytes.size(), s.threads.size(), s.scene.c_str(), Ms(reached, Clock::now()));
+        RT_LOGF(RT_TAG_RUNTIME, "[game switch] snapshot %s: %zu bytes, %zu thread(s), scene %s, in %.0f ms (%s)\n",
+                r.path.c_str(), bytes.size(), s.threads.size(), s.scene.c_str(), Ms(reached, Clock::now()),
+                kSnapshotsHere);
         Finish(r, true);
         return true;
     }

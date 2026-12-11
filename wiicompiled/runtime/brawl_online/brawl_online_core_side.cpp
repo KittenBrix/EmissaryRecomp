@@ -76,6 +76,15 @@ constexpr int kLoadWaitPasses = 600;
 
 std::atomic<bool> s_saving{false};
 
+// A snapshot maker (BRAWL_ONLINE_SNAPSHOT_MAKER) that cannot keep its snapshot stops, once: the launcher sees no
+// snapshot and tries again later.
+void StopMaker(const std::string& key, const char* why) {
+    static std::atomic<bool> stopped{false};
+    if (!Online::GameSwitchKept::Maker() || stopped.exchange(true)) return;
+    WARN_LOG_FMT(BRAWLBACK, "Game switch snapshot maker: no snapshot of {}: {}, stopping", key, why);
+    Core::QueueHostJob([](Core::System& system) { Core::Stop(system); }, false);
+}
+
 std::string SaveDir() {
     std::array<char, 1024> dir{};
     return B::BrawlSaveDir(dir.data(), dir.size()) ? std::string(dir.data()) : std::string();
@@ -84,7 +93,12 @@ std::string SaveDir() {
 // The build `key` has sat at its menus for 2 s: a snapshot of it unless the one kept is current. The game's thread, at
 // the frame's end; the save is made at the next loop top, which this thread must reach first, so another waits for it.
 void AtMenus(const std::string& key) {
-    if (!B::SwitchSupported()) return;
+    if (!B::SwitchSupported()) {
+        // A snapshot maker keeps nothing here: it stops at its menus, not 2 minutes later when the launcher ends it
+        // (on macOS a hidden Emissary sat that long every hour after an update).
+        StopMaker(key, "game switch snapshots are not supported on this platform");
+        return;
+    }
     if (!Online::GameSwitchKept::LongAtMenus(key)) return;
     const std::string fingerprint =
         Online::GameSwitchKept::Fingerprint(key, File::GetUserPath(F_WIISDCARDIMAGE_IDX), SaveDir());
@@ -98,6 +112,8 @@ void AtMenus(const std::string& key) {
             INFO_LOG_FMT(BRAWLBACK, "game switch: kept a snapshot of {} at its menus ({})", key, sav);
         } else {
             WARN_LOG_FMT(BRAWLBACK, "game switch: no snapshot of {} kept: {}", key, error.data());
+            // A maker tries once (LongAtMenus): it has nothing left to do.
+            StopMaker(key, error.data());
         }
         s_saving.store(false);
     }).detach();
