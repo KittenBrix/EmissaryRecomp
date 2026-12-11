@@ -55,6 +55,7 @@ enum LauncherGame {
         bridge.handle("setChatKey") { _ in .object(["chatKey": .null]) }
         bridge.handle("getRenderJobs") { _ in .object(["jobs": .array([])]) }
         bridge.handle("cancelRender") { _ in .object(["success": .bool(true)]) }
+        bridge.handle("runNetworkDiagnostics") { _ in NetworkDiagnostics.run() }
         // main/util.ts clearTempFolder: the launcher's temp folder (a playback's comm files: kept while it plays).
         bridge.handle("clearTempFolder") { _ in
             let temp = LauncherPaths.filesDir().appendingPathComponent("launcher/temp")
