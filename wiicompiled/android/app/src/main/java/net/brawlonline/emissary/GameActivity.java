@@ -88,8 +88,10 @@ public final class GameActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // The on-screen GameCube controller (TouchControls: shown while the settings' control device is Touch; its
-        // own setting): over the game in landscape, under it in portrait, where the game takes the top third.
-        if (!mBrokenLibraries && mLayout != null && mSurface != null) {
+        // own setting): over the game in landscape, under it in portrait, where the game takes the top third. Never in a
+        // playback (a replay, a spectated game): nothing plays, so the game has the whole screen.
+        final boolean playback = getIntent().getStringExtra(EXTRA_REPLAY_COMM) != null;
+        if (!playback && !mBrokenLibraries && mLayout != null && mSurface != null) {
             mLayout.addView(new TouchControls(this, mSurface), new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             mLayout.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
