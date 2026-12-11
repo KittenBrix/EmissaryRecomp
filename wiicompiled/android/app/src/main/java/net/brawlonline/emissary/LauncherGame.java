@@ -80,7 +80,27 @@ final class LauncherGame {
             ProjectPlusSetup.ensure(bridge);
             return success();
         });
-        bridge.handle("getPPlusVersions", p -> new JSONObject().put("current", "").put("states", new JSONArray()));
+        // Settings > Mod Versions' Project+ row (use_pplus_versions.ts): the one release the app has, with its card's size
+        // (0: not here, the row offers Download, which is getProjectPlus). Older releases for replays are not kept here.
+        bridge.handle("getPPlusVersions", p -> new JSONObject()
+                .put("current", ProjectPlusDownload.RELEASE)
+                .put("states", new JSONArray())
+                .put("currentCardBytes", Online.hasOnlineCard(c) ? Online.card(c).length() : 0));
+        // Removes Project+'s card (and its codes); the netplay save template stays, as the player's saves are in it.
+        bridge.handle("removeProjectPlus", p -> {
+            if (gameRunning(c)) throw new IOException("Close the game first.");
+            if (ProjectPlusSetup.downloading()) throw new IOException("Project+ is downloading: wait for it to finish.");
+            Online.card(c).delete();
+            Online.onlineCardMarker(c).delete();
+            Online.deleteRecursively(new File(GameActivity.dataDir(c), "Codes"));
+            return success();
+        });
+        bridge.handle("removePPlusRelease", p -> {
+            throw new IOException("Older Project+ releases are not kept on Android.");
+        });
+        bridge.handle("preparePPlusRelease", p -> {
+            throw new IOException("Older Project+ releases are not available on Android.");
+        });
         // EmissaryRecomp, the add-on BrawlOnline downloads beside its Dolphin (EmissaryPack), as the desktop's.
         final EmissaryPack.Progress progress = () -> {
             try {
