@@ -42,6 +42,13 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__linux__) && !defined(__ANDROID__)
+#include <elf.h>
+#include <link.h>
+#include <sys/stat.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #endif
 
 extern "C" void aurora_gx_sync();  // aurora.cpp: wait for Aurora's GX thread
@@ -79,7 +86,7 @@ std::filesystem::path Utf8Path(const std::string& text) {
 
 // ---- The program ---------------------------------------------------------------------------------------------------
 // What names this program: a snapshot loads only into the program that made it (its translated code, its structures).
-// Empty where it is not worked out yet (only Windows so far): no snapshots there.
+// Empty where it is not worked out yet (worked out on Windows, desktop Linux and Apple's): no snapshots there.
 const std::string& ProgramIdentity() {
     static const std::string identity = [] {
 #ifdef _WIN32
@@ -94,12 +101,121 @@ const std::string& ProgramIdentity() {
         std::snprintf(text, sizeof(text), "pe %08lx %08lx %llu", static_cast<unsigned long>(nt->FileHeader.TimeDateStamp),
                       static_cast<unsigned long>(nt->OptionalHeader.SizeOfImage), static_cast<unsigned long long>(bytes));
         return std::string(text);
+#elif defined(__linux__) && !defined(__ANDROID__)
+        struct ElfSearch {
+            std::string buildId;
+            uint64_t loadHash = 0xcbf29ce484222325ull;
+            bool sawMain = false;
+        };
+        ElfSearch found;
+        dl_iterate_phdr(
+            [](struct dl_phdr_info* info, size_t, void* data) -> int {
+                if (info->dlpi_name && info->dlpi_name[0] != '\0') return 0;
+                auto* out = static_cast<ElfSearch*>(data);
+                out->sawMain = true;
+                const auto mix = [&](uint64_t v) {
+                    for (int b = 0; b < 8; ++b) {
+                        out->loadHash ^= (v >> (b * 8)) & 0xFFu;
+                        out->loadHash *= 0x100000001b3ull;
+                    }
+                };
+                for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
+                    const ElfW(Phdr)& phdr = info->dlpi_phdr[i];
+                    if (phdr.p_type == PT_LOAD) {
+                        mix(static_cast<uint64_t>(phdr.p_offset));
+                        mix(static_cast<uint64_t>(phdr.p_vaddr));
+                        mix(static_cast<uint64_t>(phdr.p_filesz));
+                        mix(static_cast<uint64_t>(phdr.p_memsz));
+                        mix(static_cast<uint64_t>(phdr.p_flags));
+                        continue;
+                    }
+                    if (phdr.p_type != PT_NOTE || phdr.p_memsz == 0 || !out->buildId.empty()) continue;
+                    const auto* cur = reinterpret_cast<const uint8_t*>(info->dlpi_addr + phdr.p_vaddr);
+                    const auto* end = cur + phdr.p_memsz;
+                    const size_t align = phdr.p_align == 8 ? 8 : 4;
+                    const auto roundUp = [align](size_t n) { return (n + align - 1) & ~(align - 1); };
+                    while (static_cast<size_t>(end - cur) >= sizeof(ElfW(Nhdr))) {
+                        const size_t avail = static_cast<size_t>(end - cur);
+                        ElfW(Nhdr) nhdr;
+                        std::memcpy(&nhdr, cur, sizeof(nhdr));
+                        const size_t nameOff = sizeof(ElfW(Nhdr));
+                        if (nhdr.n_namesz > avail - nameOff) break;
+                        const size_t descOff = roundUp(nameOff + nhdr.n_namesz);
+                        if (descOff > avail || nhdr.n_descsz > avail - descOff) break;
+                        const uint8_t* name = cur + nameOff;
+                        const uint8_t* desc = cur + descOff;
+                        if (nhdr.n_type == NT_GNU_BUILD_ID && nhdr.n_namesz == 4 &&
+                            std::memcmp(name, "GNU\0", 4) == 0 && nhdr.n_descsz > 0) {
+                            static constexpr char kHex[] = "0123456789abcdef";
+                            out->buildId = "elf ";
+                            out->buildId.reserve(4 + nhdr.n_descsz * 2);
+                            for (size_t k = 0; k < nhdr.n_descsz; ++k) {
+                                out->buildId.push_back(kHex[desc[k] >> 4]);
+                                out->buildId.push_back(kHex[desc[k] & 0x0F]);
+                            }
+                            break;
+                        }
+                        const size_t nextOff = roundUp(descOff + nhdr.n_descsz);
+                        if (nextOff == 0 || nextOff > avail) break;
+                        cur += nextOff;
+                    }
+                }
+                return 1;
+            },
+            &found);
+        if (!found.buildId.empty()) return found.buildId;
+        struct stat st{};
+        if (found.sawMain && stat("/proc/self/exe", &st) == 0) {
+            char text[128];
+            std::snprintf(text, sizeof(text), "elf-stat %016llx %llu %lld %lld",
+                          static_cast<unsigned long long>(found.loadHash),
+                          static_cast<unsigned long long>(st.st_size),
+                          static_cast<long long>(st.st_mtim.tv_sec),
+                          static_cast<long long>(st.st_mtim.tv_nsec));
+            return std::string(text);
+        }
+        return std::string();
+#elif defined(__APPLE__)
+        // The program's LC_UUID: the linker writes one into every program it links, made from what it wrote (a
+        // program linked again from other code has another), and ad-hoc signing leaves it alone. The program is the
+        // image of type MH_EXECUTE (dyld's first, but not by any promise).
+        for (uint32_t image = 0, count = _dyld_image_count(); image < count; ++image) {
+            const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(image));
+            if (header == nullptr || header->magic != MH_MAGIC_64 || header->filetype != MH_EXECUTE) continue;
+            const auto* at = reinterpret_cast<const uint8_t*>(header + 1);
+            for (uint32_t i = 0; i < header->ncmds; ++i) {
+                const auto* command = reinterpret_cast<const load_command*>(at);
+                if (command->cmd == LC_UUID) {
+                    const auto* uuid = reinterpret_cast<const uuid_command*>(at);
+                    static constexpr char kHex[] = "0123456789abcdef";
+                    std::string text = "macho ";
+                    for (const uint8_t b : uuid->uuid) {
+                        text.push_back(kHex[b >> 4]);
+                        text.push_back(kHex[b & 0x0F]);
+                    }
+                    return text;
+                }
+                if (command->cmdsize == 0) break;
+                at += command->cmdsize;
+            }
+            break;
+        }
+        return std::string();
 #else
         return std::string();
 #endif
     }();
     return identity;
 }
+
+// Brawl Online's launcher starts a hidden snapshot maker of this program off Windows only when it finds this name in
+// it (its features scan, EmissaryFeatures.switchSnapshots): only a build that names itself (ProgramIdentity) on its
+// platform keeps snapshots. Windows' releases have kept them from the start.
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+constexpr char kSnapshotsHere[] = "BRAWL_ONLINE_SWITCH_SNAPSHOTS";
+#else
+constexpr char kSnapshotsHere[] = "";
+#endif
 
 // ---- A thread's place ----------------------------------------------------------------------------------------------
 // Where a thread is, as far as a snapshot can tell from either run: its host stack's depth (the program's frames
@@ -673,7 +789,7 @@ bool Serve(Request& r, CpuContext& ctx, const char* mainSp) {
     r.timings.wait_ms = Ms(r.asked, reached);
     if (r.op == Op::Save) {
         if (ProgramIdentity().empty()) {
-            Finish(r, false, "game switch snapshots are made on Windows only so far");
+            Finish(r, false, "game switch snapshots are not supported on this platform yet");
             return true;
         }
         AxfxAsync::Join();
@@ -688,8 +804,9 @@ bool Serve(Request& r, CpuContext& ctx, const char* mainSp) {
             return true;
         }
         r.timings.total_ms = Ms(r.asked, Clock::now());
-        RT_LOGF(RT_TAG_RUNTIME, "[game switch] snapshot %s: %zu bytes, %zu thread(s), scene %s, in %.0f ms\n", r.path.c_str(),
-                bytes.size(), s.threads.size(), s.scene.c_str(), Ms(reached, Clock::now()));
+        RT_LOGF(RT_TAG_RUNTIME, "[game switch] snapshot %s: %zu bytes, %zu thread(s), scene %s, in %.0f ms (%s)\n",
+                r.path.c_str(), bytes.size(), s.threads.size(), s.scene.c_str(), Ms(reached, Clock::now()),
+                kSnapshotsHere);
         Finish(r, true);
         return true;
     }
@@ -789,8 +906,10 @@ void AtLoopTop(CpuContext* ctx) {
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             request = g_request;
-            if (request) request->taken = true;
-            if (g_advance > 0) {
+            if (request) {
+                request->taken = true;
+                hold = g_holdWanted && g_advance == 0;
+            } else if (g_advance > 0) {
                 --g_advance;
             } else {
                 hold = g_holdWanted;
@@ -807,9 +926,9 @@ void AtLoopTop(CpuContext* ctx) {
             if (served) {
                 g_request = nullptr;
                 g_cv.notify_all();
-            } else if (!hold) {
-                break;  // the next pass tries again
+                continue;
             }
+            if (!hold) break;  // the next pass tries again
         }
         if (!hold) continue;
         {
@@ -828,6 +947,8 @@ void AtLoopTop(CpuContext* ctx) {
 
 // ---- The bridge (brawl_online_bridge.h): the harness's commands -----------------------------------------------------
 namespace BrawlOnlineBridge {
+
+bool SwitchSupported() { return !GameSwitch::ProgramIdentity().empty(); }
 
 bool SwitchSave(const char* path, char* error, size_t size) {
     GameSwitch::Request r;

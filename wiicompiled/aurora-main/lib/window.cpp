@@ -27,6 +27,12 @@
 #include <windows.h>
 #endif
 
+#ifdef __APPLE__
+namespace aurora::window {
+void mac_background_app() noexcept;  // window_mac.mm
+}
+#endif
+
 #if defined(SDL_PLATFORM_ANDROID)
 #include <jni.h>
 extern "C" void Android_LockActivityMutex(void);
@@ -522,7 +528,22 @@ bool initialize() {
   /* We don't want to initialize anything input related here, otherwise the add events will get lost to the void */
   TRY(SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight"), "Error setting {}: {}", SDL_HINT_ORIENTATIONS,
       SDL_GetError());
+#ifdef __APPLE__
+  // Unseen (hidden_mode, Brawl Online's snapshot maker), Emissary.app is no app the player sees: no Dock icon, menu bar
+  // or Cmd-Tab entry, and it never takes the focus. SDL leaves the activation policy alone with this hint; the app's
+  // bundle still makes it a regular one, so it is made an accessory as soon as SDL has made NSApp (it was a regular
+  // one for ~60 ms: Brawl Online's launcher gives its maker's copy of the app an Info.plist with LSUIElement).
+  if (hidden_mode()) {
+    TRY(SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1"), "Error setting {}: {}", SDL_HINT_MAC_BACKGROUND_APP,
+        SDL_GetError());
+  }
+#endif
   TRY(SDL_InitSubSystem(SDL_INIT_EVENTS | SDL_INIT_VIDEO), "Error initializing SDL: {}", SDL_GetError());
+#ifdef __APPLE__
+  if (hidden_mode()) {
+    mac_background_app();
+  }
+#endif
 
 #if !defined(_WIN32) && !defined(__APPLE__)
   TRY(SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0"), "Error setting {}: {}",

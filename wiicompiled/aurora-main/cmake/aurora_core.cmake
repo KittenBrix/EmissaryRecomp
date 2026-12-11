@@ -18,8 +18,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL Windows)
     # stuff for fetching system info.
     target_link_libraries(aurora_core PRIVATE ntdll dxgi advapi32 user32 psapi)
 elseif (APPLE)
-    target_sources(aurora_core PRIVATE lib/system_info_mac.mm)
-    target_link_libraries(aurora_core PRIVATE "-framework Foundation")
+    target_sources(aurora_core PRIVATE lib/system_info_mac.mm lib/window_mac.mm)
+    target_link_libraries(aurora_core PRIVATE "-framework Foundation" "-framework AppKit")
 endif ()
 
 if (AURORA_ENABLE_GX)

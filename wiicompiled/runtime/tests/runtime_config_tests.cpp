@@ -43,5 +43,24 @@ int main() {
         if (!Require(config.audioVolume == std::optional<float>{0.5f},
                      "valid audio volume was not loaded")) return 1;
     }
+    {
+        // Bug report #592: a Config.toml that begins with a run of NUL bytes (a write cut short), then
+        // the settings, as WriteSetting left it (CRLF on Windows).
+        std::string text(548, '\0');
+        text += "\r\n\r\n[paths]\r\ndvd_root = \"E:\\\\Roms\\\\Brawl.iso\"\r\n\r\n[video]\r\nresolution_multiplier = 3\r\n"
+                "\r\n[audio]\r\nvolume = 0.34\r\n";
+        std::istringstream input(text);
+        const auto config = RuntimeConfigFile::ParseConfig(input, "nul.toml");
+        if (!Require(config.dvdRoot == std::optional<std::string>{"E:\\Roms\\Brawl.iso"},
+                     "dvd_root after NUL bytes was not loaded")) return 1;
+        if (!Require(config.audioVolume == std::optional<float>{0.34f},
+                     "audio volume after NUL bytes was not loaded")) return 1;
+    }
+    {
+        std::istringstream input(std::string("\xEF\xBB\xBF[audio]\nvolume = 0.25\n"));
+        const auto config = RuntimeConfigFile::ParseConfig(input, "bom.toml");
+        if (!Require(config.audioVolume == std::optional<float>{0.25f},
+                     "audio volume after a byte order mark was not loaded")) return 1;
+    }
     return 0;
 }

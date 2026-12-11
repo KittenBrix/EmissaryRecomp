@@ -30,6 +30,7 @@ extern char** environ;
 
 #if MKW_DOLPHIN_CONTROLS
 #include "BrawlOnline/DolphinPads.h"
+#include "InputCommon/ControllerInterface/CoreDevice.h"
 #endif
 
 namespace BrawlOnlineBridge {
@@ -194,6 +195,14 @@ void DolphinControlsRumble(int port, double strength) {
     DP::SetRumble(port, strength);
 }
 
+// Typing in the chat box: a keyboard set up in Dolphin's Controllers settings reads nothing (Brawl Online bug
+// report #607: with port 2 on the keyboard, the typed keys moved the character select's hand to port 2 and Enter, its
+// START, locked in from it, so the room's next game played port 2 instead of the controller in port 1). The runtime's
+// own keyboard pad rests by PADBlockKeyboard (settings_overlay.cpp); this is Dolphin's side of the same.
+void DolphinControlsBlockKeyboardMouse(bool blocked) {
+    ciface::Core::SetKeyboardMouseBlocked(blocked);
+}
+
 bool DolphinControlsUseKey(const char* key) {
     std::string path;
     {
@@ -299,6 +308,7 @@ int DolphinControlsSiDevice(int) { return 0; }
 void DolphinControlsRead(bool, Pad*, int*) {}
 void DolphinControlsPeek(bool, Pad*, int*) {}
 void DolphinControlsRumble(int, double) {}
+void DolphinControlsBlockKeyboardMouse(bool) {}
 bool DolphinControlsUseKey(const char*) { return false; }
 void DolphinControlsDevice(int, char* out, size_t size) { if (size) *out = '\0'; }
 bool DolphinControllersAvailable() { return false; }
