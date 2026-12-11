@@ -46,6 +46,9 @@
 #include <elf.h>
 #include <link.h>
 #include <sys/stat.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #endif
 
 extern "C" void aurora_gx_sync();  // aurora.cpp: wait for Aurora's GX thread
@@ -83,7 +86,7 @@ std::filesystem::path Utf8Path(const std::string& text) {
 
 // ---- The program ---------------------------------------------------------------------------------------------------
 // What names this program: a snapshot loads only into the program that made it (its translated code, its structures).
-// Empty where it is not worked out yet (Windows and desktop Linux so far): no snapshots there.
+// Empty where it is not worked out yet (worked out on Windows, desktop Linux and Apple's): no snapshots there.
 const std::string& ProgramIdentity() {
     static const std::string identity = [] {
 #ifdef _WIN32
@@ -172,6 +175,32 @@ const std::string& ProgramIdentity() {
             return std::string(text);
         }
         return std::string();
+#elif defined(__APPLE__)
+        // The program's LC_UUID: the linker writes one into every program it links, made from what it wrote (a
+        // program linked again from other code has another), and ad-hoc signing leaves it alone. The program is the
+        // image of type MH_EXECUTE (dyld's first, but not by any promise).
+        for (uint32_t image = 0, count = _dyld_image_count(); image < count; ++image) {
+            const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(image));
+            if (header == nullptr || header->magic != MH_MAGIC_64 || header->filetype != MH_EXECUTE) continue;
+            const auto* at = reinterpret_cast<const uint8_t*>(header + 1);
+            for (uint32_t i = 0; i < header->ncmds; ++i) {
+                const auto* command = reinterpret_cast<const load_command*>(at);
+                if (command->cmd == LC_UUID) {
+                    const auto* uuid = reinterpret_cast<const uuid_command*>(at);
+                    static constexpr char kHex[] = "0123456789abcdef";
+                    std::string text = "macho ";
+                    for (const uint8_t b : uuid->uuid) {
+                        text.push_back(kHex[b >> 4]);
+                        text.push_back(kHex[b & 0x0F]);
+                    }
+                    return text;
+                }
+                if (command->cmdsize == 0) break;
+                at += command->cmdsize;
+            }
+            break;
+        }
+        return std::string();
 #else
         return std::string();
 #endif
@@ -182,7 +211,7 @@ const std::string& ProgramIdentity() {
 // Brawl Online's launcher starts a hidden snapshot maker of this program off Windows only when it finds this name in
 // it (its features scan, EmissaryFeatures.switchSnapshots): only a build that names itself (ProgramIdentity) on its
 // platform keeps snapshots. Windows' releases have kept them from the start.
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
 constexpr char kSnapshotsHere[] = "BRAWL_ONLINE_SWITCH_SNAPSHOTS";
 #else
 constexpr char kSnapshotsHere[] = "";
