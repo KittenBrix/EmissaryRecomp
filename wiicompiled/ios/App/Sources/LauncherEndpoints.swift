@@ -19,6 +19,7 @@ enum LauncherEndpoints {
             }
         }
         bridge.handle("android:httpAbort") { payload in LauncherHttp.shared.abort(payload) }
+        LauncherGame.register(bridge)
 
         bridge.handle("getAppBootstrapSync") { _ in LauncherEndpoints.bootstrap() }
         bridge.handle("takeLegacyLocalStorage") { _ in .null }

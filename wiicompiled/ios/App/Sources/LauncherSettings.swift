@@ -30,6 +30,13 @@ final class LauncherSettings {
         return .object(stored)
     }
 
+    /// One root-level or nested setting's current stored value (nil when only the default applies).
+    func value(_ key: String) -> JSONValue? {
+        lock.lock(); defer { lock.unlock() }
+        if LauncherSettings.rootKeys.contains(key) { return stored[key] }
+        return stored["settings"]?.objectValue?[key]
+    }
+
     /// SettingsManager.updateSettings: [{key, value}], each root-level or under "settings".
     func update(_ updates: [JSONValue]) throws {
         lock.lock(); defer { lock.unlock() }
