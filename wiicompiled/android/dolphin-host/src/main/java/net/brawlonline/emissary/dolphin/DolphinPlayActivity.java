@@ -5,6 +5,8 @@ import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
 
 import androidx.fragment.app.FragmentActivity;
@@ -33,6 +35,7 @@ public class DolphinPlayActivity extends FragmentActivity {
     private static final String EXTRA_BOOT = "net.brawlonline.emissary.dolphin.BOOT";
     private static final String EXTRA_DISC = "net.brawlonline.emissary.dolphin.DISC";
     private static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
+    private static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
 
     private static final String DOLPHIN = "Dolphin";
     private static final int BASE = NativeConfig.LAYER_BASE;
@@ -46,6 +49,15 @@ public class DolphinPlayActivity extends FragmentActivity {
         if (boot == null || disc == null || card == null) {
             finish();
             return;
+        }
+        // An Other Games room (the app's android:playRoom, the desktop's --mods-room): Dolphin's room code reads it from
+        // PPR_MODS_ROOM before boot (Online::ModsRoom::FromEnvironment); any other game: none.
+        try {
+            final String room = getIntent().getStringExtra(EXTRA_ROOM);
+            if (room != null) Os.setenv("PPR_MODS_ROOM", room, true);
+            else Os.unsetenv("PPR_MODS_ROOM");
+        } catch (ErrnoException e) {
+            Log.w(TAG, "PPR_MODS_ROOM", e);
         }
         new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
             applySettings(disc, card);

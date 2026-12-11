@@ -62,6 +62,44 @@ final class EmissaryPack {
         String manifestUrl;
         JSONObject manifest;
         String page;
+
+        /**
+         * The pack's EmissaryRecomp version (manifest-android.json `version`, "v0.7.17"). The release's tag is the
+         * app's ("android-v0.2.42"), whose numbers are not EmissaryRecomp's: compared with them, v0.7.16 looked newer
+         * than android-v0.2.42, and no phone took the pack that fixed bug report #581.
+         */
+        String version() {
+            return manifest != null && !manifest.optString("version").isEmpty() ? manifest.optString("version") : tag;
+        }
+
+        /**
+         * The EmissaryRecomp commit it was built from (manifest-android.json `commit`), or null (packs before it was
+         * written). A runtime change between EmissaryRecomp's versions keeps the version, and only this tells it.
+         */
+        String commit() {
+            return manifest == null || manifest.optString("commit").isEmpty() ? null : manifest.optString("commit");
+        }
+
+        /** The Brawl Online core it was built against (manifest-android.json `brawlOnline`), or null. */
+        String brawlOnline() {
+            return manifest == null || manifest.optString("brawlOnline").isEmpty() ? null : manifest.optString("brawlOnline");
+        }
+    }
+
+    /**
+     * Whether the pack installed (its manifest.json's `version`, `brawlOnline` and `commit`) is at least the release's: a
+     * newer EmissaryRecomp, the same one built against a newer core, or the same version and core from another commit
+     * (the release is the newest one) is an update.
+     */
+    static boolean atLeast(String installedVersion, String installedCore, String installedCommit, Release r) {
+        final int byVersion = compare(installedVersion, r.version());
+        if (byVersion != 0) return byVersion > 0;
+        final String core = r.brawlOnline();
+        if (core != null && installedCore != null) {
+            final int byCore = compare(installedCore, core);
+            if (byCore != 0) return byCore > 0;
+        }
+        return r.commit() == null || r.commit().equals(installedCommit);
     }
 
     private static Release latest;
@@ -131,6 +169,54 @@ final class EmissaryPack {
         return program(c) != null;
     }
 
+    /** Programs found to play mods of Project+ or not, by path, size and time (a scan reads the whole program). */
+    private static final java.util.Map<String, Boolean> playsModsSeen = new java.util.HashMap<>();
+    private static final byte[] MODS_MARKER = "BRAWL_SD_IMAGE".getBytes(StandardCharsets.US_ASCII);
+
+    /**
+     * Whether the program plays a mod of Project+ on its own card: it reads BRAWL_SD_IMAGE
+     * (runtime/src/hle/storage/sd_card.cpp), as the desktop asks a release for BRAWL_ONLINE_BOOT_FILE
+     * (emissary.ts releaseFeatures plusFamily). An older one would play P+'s card with the mod's codes. A program in the
+     * APK is this build's own runtime.
+     */
+    static boolean playsMods(Context c) {
+        if (bundled(c)) return true;
+        final File program = program(c);
+        if (program == null) return false;
+        final String key = program.getAbsolutePath() + ":" + program.length() + ":" + program.lastModified();
+        synchronized (playsModsSeen) {
+            final Boolean seen = playsModsSeen.get(key);
+            if (seen != null) return seen;
+        }
+        boolean found = false;
+        try (java.io.InputStream in = new java.io.FileInputStream(program)) {
+            // The marker's first byte occurs nowhere else in it, so a match that breaks restarts at that byte (or none).
+            final byte[] buf = new byte[1 << 20];
+            int matched = 0;
+            scan:
+            for (int n; (n = in.read(buf)) > 0; ) {
+                for (int i = 0; i < n; i++) {
+                    if (buf[i] == MODS_MARKER[matched]) {
+                        if (++matched == MODS_MARKER.length) {
+                            found = true;
+                            break scan;
+                        }
+                    } else {
+                        matched = buf[i] == MODS_MARKER[0] ? 1 : 0;
+                    }
+                }
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "could not read " + program + ": " + e.getMessage());
+            return false;
+        }
+        synchronized (playsModsSeen) {
+            playsModsSeen.put(key, found);
+        }
+        Log.i(TAG, program + (found ? " plays" : " doesn't play") + " mods of Project+ on their own cards");
+        return found;
+    }
+
     private static JSONObject installedManifest(Context c) {
         final File pack = installed(c);
         if (pack == null) return null;
@@ -165,7 +251,8 @@ final class EmissaryPack {
                     .put("brawlOnline", manifest == null ? JSONObject.NULL : manifest.optString("brawlOnline", null));
         }
         final boolean upToDate = bundled || latest == null || installedVersion == null
-                || compare(installedVersion, latest.tag) >= 0;
+                || atLeast(installedVersion, manifest == null ? null : manifest.optString("brawlOnline", null),
+                        manifest == null ? null : manifest.optString("commit", null), latest);
         final String status;
         if (LauncherGame.emissaryRunning(c)) status = "running";
         else if (job != null) status = "downloading";
@@ -199,7 +286,7 @@ final class EmissaryPack {
                 .put("url", r.url)
                 .put("size", r.size)
                 .put("sha256", r.sha256 == null ? JSONObject.NULL : r.sha256)
-                .put("version", r.tag)
+                .put("version", r.version())
                 .put("oldCpu", JSONObject.NULL)
                 .put("manifestUrl", r.manifestUrl == null ? JSONObject.NULL : r.manifestUrl)
                 .put("manifest", r.manifest == null ? JSONObject.NULL : r.manifest);
@@ -311,8 +398,9 @@ final class EmissaryPack {
             // Android 14 loads downloaded code only from a file that cannot be written.
             if (!lib.setReadOnly()) throw new IOException("cannot make " + lib + " read-only");
             if (!new File(unpacked, "manifest.json").isFile()) {
-                Files.write(new File(unpacked, "manifest.json").toPath(), new JSONObject().put("version", r.tag)
-                        .toString().getBytes(StandardCharsets.UTF_8));
+                final JSONObject written = new JSONObject().put("version", r.version());
+                if (r.brawlOnline() != null) written.put("brawlOnline", r.brawlOnline());
+                Files.write(new File(unpacked, "manifest.json").toPath(), written.toString().getBytes(StandardCharsets.UTF_8));
             }
             final File dir = new File(root, r.tag);
             Online.deleteRecursively(dir);
@@ -335,6 +423,32 @@ final class EmissaryPack {
                 job = null;
             }
             progress.changed();
+        }
+    }
+
+    /**
+     * Play's check before EmissaryRecomp starts: a newer pack than the one installed is put in place first (one
+     * downloading already is waited for), so an old pack with a bug a release fixed never runs while the fix is out.
+     * A pack that can't be had (no network) leaves the installed one to play.
+     */
+    static void ensureCurrent(Context c, Progress progress) throws JSONException {
+        if (bundled(c)) return;
+        while (true) {
+            synchronized (EmissaryPack.class) {
+                if (job == null) break;
+            }
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        if (!"updateAvailable".equals(state(c, true).optString("status"))) return;
+        try {
+            install(c, progress);
+        } catch (IOException e) {
+            Log.w(TAG, "EmissaryRecomp update before Play: " + e.getMessage() + "; the installed one plays");
         }
     }
 

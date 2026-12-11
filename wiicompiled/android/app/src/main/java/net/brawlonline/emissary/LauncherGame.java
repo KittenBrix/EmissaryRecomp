@@ -42,6 +42,8 @@ final class LauncherGame {
     private static int closeChecks;
     /** What the last start was: "netplay" (Play) or "playback" (a spectated game, a replay). */
     private static volatile String gameKind = "netplay";
+    /** The game started is an Other Games room's (android:playRoom). */
+    private static volatile boolean roomGame = false;
 
     static void register(LauncherBridge bridge) {
         final Context c = bridge.context();
@@ -189,6 +191,8 @@ final class LauncherGame {
             }
             // Dolphin's process idle since Configure or its last game: its memory goes back before EmissaryRecomp's.
             if (DolphinEngine.available(c) && !DolphinEngine.gameRunning(c)) DolphinEngine.close(c);
+            // A newer pack first (bug report #581: v0.7.16 crashed at start; v0.7.17 fixed it).
+            EmissaryPack.ensureCurrent(c, progress);
             if (!EmissaryPack.available(c)) {
                 throw new IOException("EmissaryRecomp isn't downloaded yet: get it in Settings > Add-ons, or pick Dolphin in "
                         + "Settings > Game.");
@@ -198,12 +202,135 @@ final class LauncherGame {
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(new Intent(c, GameActivity.class)));
             return new JSONObject().put("status", "started");
         });
+        // Project+'s Netplay Launcher, which a mod of P+ without launcher files of its own boots (Cobalt): the page
+        // identifies the mod's card by it (launcher/src/android/mods.ts, plus_family.ts identifyPlusFamilyCard).
+        bridge.handle("android:modBoot", p -> {
+            if (!DolphinEngine.netplayLauncher(c).isFile()) ProjectPlusDownload.launcherDols(Online.dolphinLaunchers(c));
+            return DolphinEngine.netplayLauncher(c).getAbsolutePath();
+        });
+        // A built-in game that plays online in Project+'s flow (Cobalt X, REX, vBrawl; launcher/src/android/mods.ts, the
+        // desktop's _launchPlusFamilyDolphin): its card with the online plugin, its boot file, on the netplay User folder
+        // and Project+'s save. "Play Project+ with: EmissaryRecomp": the mod plays there too, on its card with its
+        // folder's codes and its boot file's name for its build (Online.Mod); when EmissaryRecomp can't, Dolphin does.
+        bridge.handle("android:playMod", p -> {
+            final File card = LauncherFiles.inside(c, p.getString("card"));
+            final File boot = LauncherFiles.inside(c, p.getString("boot"));
+            final String name = p.optString("name", "The game");
+            final String folder = p.optString("folder", "");
+            if (!card.isFile() || !boot.isFile()) throw new IOException("The game's files are missing: download it again in Settings > Mod Versions.");
+            if (!Online.hasNetplaySave(c)) {
+                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
+                        new Intent(c, SetupActivity.class).putExtra("setup", true)));
+                throw new IOException("Project+ is not set up on this phone yet: the setup screen can download it.");
+            }
+            String fallback = null;
+            if (!playsWithDolphin(bridge)) {
+                if (!folder.matches("[A-Za-z0-9 ._+-]+")) {
+                    fallback = "the launcher named no folder for its codes";
+                } else {
+                    // Dolphin's process idle since its last game: its memory goes back before EmissaryRecomp's.
+                    if (DolphinEngine.available(c) && !DolphinEngine.gameRunning(c)) DolphinEngine.close(c);
+                    EmissaryPack.ensureCurrent(c, progress);
+                    if (!EmissaryPack.available(c)) {
+                        fallback = "EmissaryRecomp isn't downloaded";
+                    } else if (!EmissaryPack.playsMods(c)) {
+                        fallback = "this EmissaryRecomp plays Project+'s card only (an update plays mods)";
+                    } else {
+                        if (!Online.signedIn(c)) throw new IOException("Sign in to play " + name + " online.");
+                        gameKind = "netplay";
+                        gameStarted = true;
+                        closeChecks = 0;
+                        final Intent intent = new Intent(c, GameActivity.class)
+                                .putExtra(GameActivity.EXTRA_MOD_CARD, card.getAbsolutePath())
+                                .putExtra(GameActivity.EXTRA_MOD_BOOT, boot.getAbsolutePath())
+                                .putExtra(GameActivity.EXTRA_MOD_FOLDER, folder)
+                                .putExtra(GameActivity.EXTRA_MOD_NAME, name);
+                        Log.i(LauncherActivity.TAG, "starting " + name + " in EmissaryRecomp: " + boot + " with " + card
+                                + " (codes /" + folder + "/NETPLAY.GCT)");
+                        bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+                        return new JSONObject().put("status", "started");
+                    }
+                }
+            }
+            if (!DolphinEngine.available(c)) {
+                throw new IOException(fallback != null ? name + " can't play in EmissaryRecomp (" + fallback + "), and this build of the app has no Dolphin."
+                        : "This build of the app has no Dolphin: pick EmissaryRecomp in Settings > Game.");
+            }
+            if (fallback != null) Log.w(LauncherActivity.TAG, name + " plays in Dolphin, not EmissaryRecomp: " + fallback);
+            final JSONObject settings = p.optJSONObject("gameSettings");
+            if (settings != null) {
+                final String file = settings.getString("file");
+                if (!file.matches("GameSettings/[A-Za-z0-9 ._+-]+\\.ini")) throw new IOException("not a game settings file: " + file);
+                final File out = new File(Online.userDir(c), file);
+                //noinspection ResultOfMethodCallIgnored
+                out.getParentFile().mkdirs();
+                java.nio.file.Files.write(out.toPath(), settings.getString("text").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            DolphinEngine.prepare(c);
+            gameKind = "netplay";
+            gameStarted = true;
+            closeChecks = 0;
+            final Intent intent = DolphinEngine.playIntent(c)
+                    .putExtra(DolphinEngine.EXTRA_BOOT, boot.getAbsolutePath())
+                    .putExtra(DolphinEngine.EXTRA_CARD, card.getAbsolutePath());
+            Log.i(LauncherActivity.TAG, "starting " + name + " in Dolphin: " + boot + " with " + card);
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+            return new JSONObject().put("status", "started");
+        });
+        // An Other Games room (launcher/src/android/rooms.ts, the desktop's ModsManager launch): the game's boot file
+        // and card in Dolphin, with the room to open or join, which Dolphin's room code reads (PPR_MODS_ROOM). Its
+        // process starts fresh, so it reads the room (it reads it once), and closes when the game ends.
+        bridge.handle("android:playRoom", p -> {
+            final File card = LauncherFiles.inside(c, p.getString("card"));
+            final File boot = LauncherFiles.inside(c, p.getString("boot"));
+            final String name = p.optString("name", "The game");
+            final String room = p.getJSONObject("room").toString();
+            if (!card.isFile() || !boot.isFile()) throw new IOException(name + "'s files are missing: download it again on the Games page.");
+            if (!DolphinEngine.available(c)) throw new IOException("Rooms play in Dolphin, and this build of the app has none.");
+            if (DolphinEngine.gameRunning(c)) throw new IOException("Dolphin is already open. Close it first.");
+            if (!Online.signedIn(c)) throw new IOException("Sign in to play " + name + " in a room.");
+            DolphinEngine.prepare(c);
+            DolphinEngine.close(c);
+            // The killed process gone first, so the room's screen starts a new one.
+            for (int i = 0; i < 40 && DolphinEngine.processUp(c); i++) Thread.sleep(50);
+            gameKind = "mods";
+            roomGame = true;
+            gameStarted = true;
+            closeChecks = 0;
+            final Intent intent = DolphinEngine.playIntent(c)
+                    .putExtra(DolphinEngine.EXTRA_BOOT, boot.getAbsolutePath())
+                    .putExtra(DolphinEngine.EXTRA_CARD, card.getAbsolutePath())
+                    .putExtra(DolphinEngine.EXTRA_ROOM, room);
+            Log.i(LauncherActivity.TAG, "starting " + name + " in Dolphin for a room: " + boot + " with " + card);
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+            return success();
+        });
+        // Project Punch (launcher/src/android/project_punch.ts, the desktop's launchProjectPunchDolphin): Training-mode
+        // tools on a card of its own, booted by P+'s Offline Launcher in Dolphin. Offline only.
+        bridge.handle("android:playProjectPunch", p -> {
+            final File card = LauncherFiles.inside(c, p.getString("card"));
+            if (!card.isFile()) throw new IOException("Project Punch's SD card is missing: install it again in Settings > Add-ons.");
+            if (!DolphinEngine.available(c)) throw new IOException("Project Punch plays in Dolphin, and this build of the app has none.");
+            DolphinEngine.prepare(c);
+            final File offline = new File(Online.dolphinLaunchers(c), "Project+ Offline Launcher.dol");
+            if (!offline.isFile()) ProjectPlusDownload.launcherDols(Online.dolphinLaunchers(c));
+            gameKind = "netplay";
+            gameStarted = true;
+            closeChecks = 0;
+            final Intent intent = DolphinEngine.playIntent(c)
+                    .putExtra(DolphinEngine.EXTRA_BOOT, offline.getAbsolutePath())
+                    .putExtra(DolphinEngine.EXTRA_CARD, card.getAbsolutePath());
+            Log.i(LauncherActivity.TAG, "starting Project Punch: " + offline + " with " + card);
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+            return new JSONObject().put("success", true);
+        });
         // A playback (launcher/src/android/game.ts): the game plays what the comm file says (BRAWL_ONLINE_REPLAY_COMM).
         bridge.handle("android:playback", p -> {
             final File comm = new File(p.getString("comm")).getCanonicalFile();
             if (!comm.getPath().startsWith(c.getFilesDir().getCanonicalPath() + File.separator)) {
                 throw new SecurityException("the comm file is outside the app's files");
             }
+            EmissaryPack.ensureCurrent(c, progress);
             if (!EmissaryPack.available(c)) {
                 throw new IOException("Replays and spectating play in EmissaryRecomp on a phone: get it in Settings > Add-ons.");
             }
@@ -243,6 +370,19 @@ final class LauncherGame {
         // --- desktop-only features: answered as "not here" so their screens stay quiet ----------------------------
         // Video renders (the desktop's render Dolphin) and Other Games (Dolphin's Brawl Mods rooms).
         bridge.handle("getRenderJobs", p -> new JSONObject().put("jobs", new JSONArray()));
+        // No render jobs run here, so there is none to cancel.
+        bridge.handle("cancelRender", p -> success());
+        bridge.handle("runNetworkDiagnostics", p -> NetworkDiagnostics.run(c));
+        // main/util.ts clearTempFolder: the launcher's temp folder (a playback's comm files: kept while it plays).
+        bridge.handle("clearTempFolder", p -> {
+            final File temp = new File(c.getFilesDir(), "launcher/temp");
+            if (!gameRunning(c)) {
+                Online.deleteRecursively(temp);
+                //noinspection ResultOfMethodCallIgnored
+                temp.mkdirs();
+            }
+            return success();
+        });
         bridge.handle("mods_getState", p -> new JSONObject()
                 .put("builds", new JSONArray()).put("running", false).put("status", JSONObject.NULL)
                 .put("lastError", JSONObject.NULL).put("controller", "gc")
@@ -282,6 +422,11 @@ final class LauncherGame {
         }
         closeChecks = 0;
         gameStarted = false;
+        // A room's Dolphin closes with its game, as the desktop's does: the next game reads its own room afresh.
+        if (roomGame) {
+            roomGame = false;
+            DolphinEngine.close(bridge.context());
+        }
         try {
             final JSONObject event = new JSONObject();
             event.put("type", "CLOSED");
@@ -406,7 +551,12 @@ final class LauncherGame {
             if (ini.isFile()) add(zip, "emissary-recomp/Config/Dolphin.ini", redactIni(readText(ini)).getBytes(StandardCharsets.UTF_8));
             final File config = new File(GameActivity.dataDir(c), "Config.toml");
             if (config.isFile()) add(zip, "emissary-recomp/Config.toml", tail(config));
-            add(zip, "logcat.txt", logcat());
+            // Android's records of how the app's processes ended, after the logcat: a crash's own report (a native
+            // crash's tombstone, an ANR's stacks) stays there after logcat's ring buffer has moved on (CrashRecords).
+            final ByteArrayOutputStream log = new ByteArrayOutputStream();
+            log.write(logcat());
+            log.write(CrashRecords.text(c).getBytes(StandardCharsets.UTF_8));
+            add(zip, "logcat.txt", log.toByteArray());
         }
         return bytes.toByteArray();
     }
@@ -418,7 +568,8 @@ final class LauncherGame {
         return "App: " + versionName(c) + "\n"
                 + "Platform: " + platform() + "\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + " (" + Build.DEVICE + ")\n"
-                + "Hardware: " + Build.HARDWARE + " / " + Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL + "\n"
+                // Build.SOC_* are API 31's: on Android 11 reading them throws NoSuchFieldError.
+                + "Hardware: " + Build.HARDWARE + (Build.VERSION.SDK_INT >= 31 ? " / " + Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL : "") + "\n"
                 + "Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\n"
                 + "Memory: " + (mem.totalMem >> 20) + " MB total, " + (mem.availMem >> 20) + " MB available\n"
                 + "Online card: " + Online.hasOnlineCard(c) + "\n"

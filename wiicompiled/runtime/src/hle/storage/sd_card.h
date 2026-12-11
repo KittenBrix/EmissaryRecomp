@@ -1,6 +1,7 @@
 // The virtual SD card behind /dev/sdio/slot0 (sdio.cpp): a FAT disk image. With a UserData/SD folder the image is
 // built from it (FatFs) and files the game wrote are copied back to the folder at shutdown; a Dolphin-style
-// UserData/sd.raw is used as is.
+// UserData/sd.raw is used as is. BRAWL_SD_IMAGE, when set, names the image to use in place of both (the Android app's
+// mods of Project+, each on its own card).
 #pragma once
 
 #include <cstddef>

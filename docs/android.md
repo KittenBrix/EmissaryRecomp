@@ -64,34 +64,24 @@ re-packs. Other switches:
 
 ## Releases
 
-The Android workflow (`.github/workflows/android.yml`) builds the arm64 APK on GitHub's Windows runner and publishes
-it as the GitHub release `android-v<VERSION>` (or `android-v<VERSION>-<n>` for a rebuild of the same recomp version),
-with `EmissaryRecomp-<tag>-Android-arm64.apk` and `SHA256SUMS`. It is never marked latest: `/releases/latest` stays
-the desktop release Brawl Online's launcher installs.
+The BrawlOnline app is released from **KittenBrix/brawlonline.net**, not from here (since 2026-12-09): its
+`.github/workflows/android.yml` checks out this repository at the commit its `android.lock` pins, builds the APK with
+`tools/android/build.ps1` against that checkout's own core and Dolphin (`-BrawlOnline`, so no
+`brawl-online-core-android.patch`), and publishes `android-v<appVersion>[-<n>]`: the version is the Brawl Online
+launcher release the APK matches (`android.lock`'s `appVersion`), passed to `build.ps1 -AppVersion`. See that
+repository's `docs/android-releases.md` for starting a release and the secrets it needs.
 
-**Starting one:** Actions > Android > Run workflow, on `master`, with a build number (0 the first time for a
-`VERSION`, then 1, 2, ...) and "Publish" ticked. Unticked, the APK is kept as the run's `apk` artifact for 7 days;
-every push to `master` builds one that way by itself (the next free build number), never published. `VERSION` is the
-recomp's release, kept as upstream's (kalomaze/EmissaryRecomp), so `android-v0.7.14` is the Android build of v0.7.14
-and its Brawl Online core is the one that release pins (`brawl_online.lock`). Pushing a tag `android-v<VERSION>[-<n>]`
-does the same, but a tag run cannot use `master`'s build cache, so it builds from scratch. The app's `versionCode` is
-`major*1000000 + minor*10000 + patch*100 + n`, so every release installs over the one before.
+This repository's own release (`.github/workflows/release.yml`, `v<VERSION>`) carries the app's EmissaryRecomp pack
+too: its `android-pack` job runs `build.ps1 -PackOnly` (against `brawl_online.lock`'s core with
+`brawl-online-core-android.patch`, no launcher, Dolphin or APK) and the release gets
+`EmissaryRecomp-v<VERSION>-Android-arm64.zip` and `manifest-android.json` beside the desktop downloads, in the same
+`SHA256SUMS`. When the lock moves to a core whose files the patch no longer applies to, regenerate it from
+brawlonline.net's fork: `git diff <lock commit> main -- <the patch's files>`.
 
-**What it builds from:** the game's code is decrypted from the private repository as for the desktop releases
-(`docs/releases.md`, "CI"). Project+'s code variants come from the same repository:
-`pplus-variants-android.tar.gz.gpg` if there (the phone's spec, below), else the desktop's `pplus-variants.tar.gz.gpg`.
-A first job builds `PPOnline.rel` and the launcher's Android bundle from `BRAWL_LAUNCHER_REPO` at `BRAWL_LAUNCHER_REF`
-(default KittenBrix/brawlonline.net, `main`; the run's "launcher_ref" overrides it).
-
-**Setting up a repository for it** (Settings > Secrets and variables > Actions; on a fork, also turn Actions on):
-
-| Name | Kind | What |
-|---|---|---|
-| `EMISSARY_GAME_REPO` | variable | as for `release.yml`; without it every job is skipped |
-| `EMISSARY_GAME_KEY`, `EMISSARY_GAME_DEPLOY_KEY` | secrets | as for `release.yml` |
-| `EMISSARY_KEYSTORE_BASE64` | secret | the release keystore, base64 |
-| `EMISSARY_KEYSTORE_PASSWORD`, `EMISSARY_KEY_ALIAS`, `EMISSARY_KEY_PASSWORD` | secrets | its password, the key's alias and password |
-| `BRAWL_LAUNCHER_REPO`, `BRAWL_LAUNCHER_REF` | variables | optional, the launcher's repository and branch |
+An Android change here reaches a release when brawlonline.net's `android.lock` names a commit that has it. The
+releases `android-v0.7.13` to `android-v0.7.15` were published from this repository with the recomp's version; the
+app's versionCode (`major*1000000 + minor*10000 + patch*100 + n` of the tag) is lower for `android-v0.2.x`, so phones
+with one of those uninstall it before installing a brawlonline.net release.
 
 The release key is made once and kept: every release must be signed with it, or Android refuses to install an update
 over the one before (players would have to uninstall, losing the app's files). A publish without it fails.
@@ -107,8 +97,8 @@ file manager to install apps). The first start opens "Emissary setup": import yo
 import an SD card. A phone needs arm64 and Android 11 or newer; the Galaxy S24 Ultra and Pixel 7 are tested.
 
 **Updates:** the app updates itself from these releases (`AppUpdate.java`). Each time the launcher shows (at most
-every 15 minutes) it reads the repository's releases (`EMISSARY_UPDATE_REPO`, which the workflow sets to its own
-repository; default kalomaze/EmissaryRecomp) and takes the newest `android-v*` one that is not a draft or
+every 15 minutes) it reads the repository's releases (`EMISSARY_UPDATE_REPO`, which brawlonline.net's workflow sets
+to its own repository; default kalomaze/EmissaryRecomp) and takes the newest `android-v*` one that is not a draft or
 prerelease, with its versionCode worked out from the tag as above. When that is newer than the app:
 
 - on Wi-Fi (an unmetered network) the APK downloads in the background; on mobile data the app asks first. A cut-off
@@ -224,7 +214,7 @@ setup screen.
 - `GameActivity` runs in its own process (`:game`): quitting the game from its menu ends it and the launcher is
   shown again, which the launcher hears as the game closing.
 - The launcher's settings are `files/launcher-settings.json` (what was changed), its sessions
-  `files/launcher/sessions.json`; the game's `[Online]` settings follow them (input delay defaults to 3 frames).
+  `files/launcher/sessions.json`; the game's `[Online]` settings follow them (input delay included: the launcher's Settings > Game > Input Delay).
 - "Emissary setup" (the setup screen) imports the disc and downloads Project+ (or imports a card); without a disc the
   launcher opens it, and its Done goes back to the launcher.
 - Endpoints the app does not answer yet are logged to `files/launcher-unhandled.txt` (and logcat, tag
@@ -290,8 +280,7 @@ loaded into heaps. Without variants, P+'s patched functions run in the interpret
 (`BRAWL_SNAPSHOT_TIMING=1` splits it). Skipping re-run frames' draws in aurora did not shorten that wait.
 
 An online Direct on the final build (Pixel 7 vs Dolphin on the same LAN, 23 ms round trip, input delay 1): 59.9-60 fps,
-rollbacks on 0.2-1.3% of frames (depth 1, now and then 2), ~15 ms a rollback, no desync. Android's online input delay
-defaults to 3 frames, which makes them rarer still.
+rollbacks on 0.2-1.3% of frames (depth 1, now and then 2), ~15 ms a rollback, no desync.
 
 What the build does:
 

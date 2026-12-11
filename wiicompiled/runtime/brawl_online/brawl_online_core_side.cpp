@@ -583,8 +583,11 @@ void CoreStart(const char* user_dir, const char* replay_comm) {
     B::CoreWatchHangs();
     BrawlOnline::SetEngine(&s_engine);
     BrawlOnline::SetHost(&s_host);
-    CoreUiStart();
+    // InitCompat first: on Android it names the Sys folder (BRAWL_ONLINE_SYS_DIR), and CoreUiStart
+    // reads it (the game switch card's mark). Dolphin's GetSysDirectory keeps the first answer, and
+    // asks for a Sys folder that was never set with an assert that ends the program.
     BrawlOnline::InitCompat(user_dir);
+    CoreUiStart();
     Common::Log::LogManager::Init();
     INFO_LOG_FMT(BRAWLBACK, "Brawl Online core in EmissaryRecomp {}, user folder {}", MKW_RELEASE_VERSION, user_dir);
     // The game's SD card, not Dolphin's User/Wii/sd.raw: the room's rules menu has P+'s Special Versus box read
@@ -683,6 +686,10 @@ bool CoreSoundStop(uint32_t sound) { return Gprb::Session::OnSoundStop(Guard(), 
 void CoreLoopEnd() { Gprb::Session::OnLoopEnd(Guard()); }
 bool CoreDrivesLoop() { return Gprb::Session::DrivesLoop(); }
 bool CorePlayback() { return Gprb::Session::IsPlayback(); }
+int CoreMotorPad(int chan, uint32_t* generation) {
+    *generation = Gprb::MotorRouteGeneration();
+    return Gprb::MotorPadOf(chan);
+}
 void CoreStageCreate() { Gprb::Session::OnStageCreate(Guard()); }
 void CoreStageFile() { Gprb::Session::OnStageFileLoad(Guard()); }
 void CorePadRead() { Gprb::PadsOnPadRead(); }
