@@ -346,7 +346,8 @@ set(MKW_PPC_SEMANTIC_RUNTIME_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/src/guest_ops_outlined.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/hle/input/kpad.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/src/hle/audio/axfx_native.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/src/hle/game_natives.cpp")
+    "${CMAKE_CURRENT_LIST_DIR}/src/hle/game_natives.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/host_fma.cpp")
 set_source_files_properties(${MKW_PPC_SEMANTIC_RUNTIME_SOURCES} PROPERTIES
     SKIP_UNITY_BUILD_INCLUSION ON
     SKIP_PRECOMPILE_HEADERS ON
@@ -588,6 +589,17 @@ add_executable(mkw_module_function_match_tests EXCLUDE_FROM_ALL "${CMAKE_CURRENT
 target_include_directories(mkw_module_function_match_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
 target_compile_features(mkw_module_function_match_tests PRIVATE cxx_std_20)
 add_test(NAME mkw_module_function_match_tests COMMAND mkw_module_function_match_tests)
+
+# The engine's own fma/fmaf without the FMA instruction (src/host_fma.cpp, bug report #617) against the instruction, bit
+# for bit; built without FMA whatever MKW_HOST_ISA is, so the functions exist; skipped on a processor without FMA.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    add_executable(mkw_host_fma_tests EXCLUDE_FROM_ALL "${CMAKE_CURRENT_LIST_DIR}/tests/host_fma_tests.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/src/host_fma.cpp")
+    target_compile_features(mkw_host_fma_tests PRIVATE cxx_std_17)
+    target_compile_options(mkw_host_fma_tests PRIVATE ${MKW_TRANSLATED_PPC_FP_OPTIONS} -mno-fma)
+    add_test(NAME mkw_host_fma_tests COMMAND mkw_host_fma_tests)
+    set_tests_properties(mkw_host_fma_tests PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 
 # DetClock's frame pacing (src/det_clock.cpp): where a match's frames wait for real time. Sleeps for ~0.2 s.
 add_executable(mkw_det_clock_tests EXCLUDE_FROM_ALL "${CMAKE_CURRENT_LIST_DIR}/tests/det_clock_tests.cpp")
