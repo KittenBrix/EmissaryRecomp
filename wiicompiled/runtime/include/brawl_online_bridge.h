@@ -229,6 +229,9 @@ void DolphinControlsRead(bool window_has_focus, Pad* pads, int* si_devices);
 void DolphinControlsPeek(bool window_has_focus, Pad* pads, int* si_devices);
 // The port's Rumble/Motor (Dolphin's GCPad::SetOutput), 0 or 1.
 void DolphinControlsRumble(int port, double strength);
+// The chat box has the keyboard: Dolphin's keyboard and mouse inputs read 0 meanwhile (Dolphin's own
+// ciface::Core::SetKeyboardMouseBlocked, which OnlineChatUI's hook sets in Dolphin), controllers play on.
+void DolphinControlsBlockKeyboardMouse(bool blocked);
 // Dolphin's controls name this keyboard key (Dolphin's name, "ESCAPE") in a binding: it plays the game.
 bool DolphinControlsUseKey(const char* key);
 // The port's device line ("SDL/0/Nintendo Switch Pro Controller"), empty when Dolphin's controls are off.
