@@ -167,7 +167,7 @@ final class Online {
         final boolean online = mod != null ? enabled(c) && hasNetplaySave(c) && signedIn(c) : active(c);
         if (mod != null && !online) {
             throw new IOException(mod.name + " plays online only: "
-                    + (!signedIn(c) ? "sign in first" : !hasNetplaySave(c) ? "Project+'s netplay save is missing (the setup screen gets it)"
+                    + (!signedIn(c) ? "sign in first" : !hasNetplaySave(c) ? "Project+'s netplay save is missing (the launcher downloads it)"
                             : "online play is off in the app's setup"));
         }
         final boolean playback = online && replayComm != null && !replayComm.isEmpty();

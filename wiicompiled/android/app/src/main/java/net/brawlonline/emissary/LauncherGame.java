@@ -29,27 +29,41 @@ import java.util.zip.ZipOutputStream;
 /**
  * The launcher's game side on Android (brawlonline.net launcher/src/dolphin, main/ipc.ts): on the desktop it installs
  * and starts Dolphin or EmissaryRecomp; here the game is this app (GameActivity, in its own process), already set up
- * by SetupActivity (the disc, the online card). Play starts it; quitting it brings the launcher back
+ * by the launcher (the disc: DiscImport; the online card: ProjectPlusSetup). Play starts it; quitting it brings the launcher back
  * (LauncherActivity.onResume -> {@link #onLauncherShown}), which the launcher hears as the game closing.
  */
 final class LauncherGame {
     private LauncherGame() {}
 
     private static volatile boolean gameStarted;
+    /** When the running game started (System.currentTimeMillis): its process's crash records are the ones after it. */
+    private static volatile long gameStartedAt;
+
+    private static void markStarted() {
+        gameStartedAt = System.currentTimeMillis();
+        gameStarted = true;
+    }
     /** Configure Dolphin opened Dolphin's own screens: the launcher back in front means they closed. */
     private static volatile boolean configuring;
     /** Re-checks of a game that may just have closed (onLauncherShown). */
     private static int closeChecks;
     /** What the last start was: "netplay" (Play) or "playback" (a spectated game, a replay). */
     private static volatile String gameKind = "netplay";
-    /** The game started is an Other Games room's (android:playRoom). */
-    private static volatile boolean roomGame = false;
+    /** The game started has a Dolphin process of its own (a room's, android:playRoom; a playback): it closes with it. */
+    private static volatile boolean ownDolphin = false;
+    /** The document checkValidIso last imported. */
+    private static volatile String lastImported;
 
     static void register(LauncherBridge bridge) {
         final Context c = bridge.context();
 
         // --- the "Dolphin" the launcher installs: here, always installed --------------------------------------------
         bridge.handle("downloadDolphin", p -> {
+            // Project+ (ProjectPlusSetup), as the desktop's start-up install: by itself only on an unmetered network.
+            if ("netplay".equals(p.optString("dolphinType", "netplay")) && !ProjectPlusSetup.ready(c)
+                    && ProjectPlusSetup.canDownload(c) && ProjectPlusSetup.automatic(c)) {
+                ProjectPlusSetup.ensure(bridge);
+            }
             final JSONObject event = new JSONObject();
             event.put("type", "DOWNLOAD_COMPLETE");
             event.put("dolphinType", p.optString("dolphinType", "netplay"));
@@ -62,7 +76,31 @@ final class LauncherGame {
                 .put("userFolder", Online.userDir(c).getAbsolutePath())
                 .put("playKeyFile", Online.userJson(c).getAbsolutePath())
                 .put("gameFilesFolder", GameActivity.dataDir(c).getAbsolutePath()));
-        bridge.handle("getPPlusVersions", p -> new JSONObject().put("current", "").put("states", new JSONArray()));
+        bridge.handle("getProjectPlus", p -> {
+            ProjectPlusSetup.ensure(bridge);
+            return success();
+        });
+        // Settings > Mod Versions' Project+ row (use_pplus_versions.ts): the one release the app has, with its card's size
+        // (0: not here, the row offers Download, which is getProjectPlus). Older releases for replays are not kept here.
+        bridge.handle("getPPlusVersions", p -> new JSONObject()
+                .put("current", ProjectPlusDownload.RELEASE)
+                .put("states", new JSONArray())
+                .put("currentCardBytes", Online.hasOnlineCard(c) ? Online.card(c).length() : 0));
+        // Removes Project+'s card (and its codes); the netplay save template stays, as the player's saves are in it.
+        bridge.handle("removeProjectPlus", p -> {
+            if (gameRunning(c)) throw new IOException("Close the game first.");
+            if (ProjectPlusSetup.downloading()) throw new IOException("Project+ is downloading: wait for it to finish.");
+            Online.card(c).delete();
+            Online.onlineCardMarker(c).delete();
+            Online.deleteRecursively(new File(GameActivity.dataDir(c), "Codes"));
+            return success();
+        });
+        bridge.handle("removePPlusRelease", p -> {
+            throw new IOException("Older Project+ releases are not kept on Android.");
+        });
+        bridge.handle("preparePPlusRelease", p -> {
+            throw new IOException("Older Project+ releases are not available on Android.");
+        });
         // EmissaryRecomp, the add-on BrawlOnline downloads beside its Dolphin (EmissaryPack), as the desktop's.
         final EmissaryPack.Progress progress = () -> {
             try {
@@ -108,19 +146,61 @@ final class LauncherGame {
         bridge.handle("gameAssets_getState", p -> new JSONObject().put("status", "NONE").put("manifest", JSONObject.NULL));
         bridge.handle("checkForUpdate", p -> new JSONObject().put("updateAvailable", false));
         bridge.handle("requiredLauncherUpdate", p -> new JSONObject().put("version", JSONObject.NULL));
-        bridge.handle("checkValidIso", p -> new JSONObject().put("path", p.optString("path")).put("valid", "VALID"));
+        // Settings > Game > Brawl Disc Image (game_settings.tsx, install_settings_change_listeners.ts validateIsoFile).
+        // A document the picker gave (showOpenDialog: content://) is imported, its progress the launcher's "Verifying";
+        // then the setting names the extracted disc, which every later check finds at once. One that fails keeps the
+        // disc there was, and says why.
+        bridge.handle("checkValidIso", p -> {
+            final String path = p.optString("path");
+            if (path.equals(lastImported) && DiscImport.imported(c)) {  // the quick start saves what it checked
+                setIsoPath(bridge, GameActivity.gameDir(c).getAbsolutePath());
+                return new JSONObject().put("path", path).put("valid", "VALID");
+            }
+            if (!path.startsWith("content://")) {
+                return new JSONObject().put("path", path).put("valid", DiscImport.imported(c) ? "VALID" : "INVALID");
+            }
+            synchronized (DiscImport.class) {
+                final String previous = DiscImport.imported(c) ? GameActivity.gameDir(c).getAbsolutePath() : null;
+                try {
+                    DiscImport.run(c, android.net.Uri.parse(path), (title, revision, done, total, file) -> {
+                        try {
+                            bridge.emit("isoVerification_progress", new JSONObject()
+                                    .put("path", path).put("current", done).put("total", total));
+                        } catch (JSONException ignored) {
+                        }
+                    });
+                    lastImported = path;
+                    setIsoPath(bridge, GameActivity.gameDir(c).getAbsolutePath());
+                    bridge.emit("emissary_state", EmissaryPack.state(c, false));  // "needs your disc" goes away at once
+                    toast(bridge, "Brawl disc imported.");
+                    return new JSONObject().put("path", path).put("valid", "VALID");
+                } catch (Exception e) {  // (a picked document's permission is gone after a restart: SecurityException)
+                    Log.w(LauncherActivity.TAG, "disc import", e);
+                    toast(bridge, e.getMessage() != null ? e.getMessage() : "The disc could not be imported.");
+                    setIsoPath(bridge, previous);
+                    return new JSONObject().put("path", path).put("valid", "INVALID");
+                }
+            }
+        });
+        // The launcher's file pickers (PathInput): Android's, for Settings > Game's Brawl disc image only so far. The other
+        // pickers want a file path the page can read, which a picked document is not.
+        bridge.handle("showOpenDialog", p -> {
+            if (!p.toString().contains("Brawl disc image")) throw new IOException("Not available on Android yet (showOpenDialog)");
+            final android.net.Uri uri = bridge.activity().pickFile();
+            final org.json.JSONArray paths = new org.json.JSONArray();
+            if (uri != null) paths.put(uri.toString());
+            return new JSONObject().put("canceled", uri == null).put("filePaths", paths);
+        });
         bridge.handle("takeBrawlLinks", p -> new JSONObject().put("links", new JSONArray()));
         bridge.handle("listNetplayNetworks", p -> new JSONObject().put("networks", new JSONArray()));
         bridge.handle("getChatKey", p -> new JSONObject().put("chatKey", JSONObject.NULL));
         bridge.handle("setChatKey", p -> new JSONObject().put("chatKey", JSONObject.NULL));
         // Configure Dolphin: Dolphin's own main screen, where all its menus are (settings, controllers, graphics,
-        // tools), as the desktop opens Dolphin's main window. A build without Dolphin: the app's setup screen (disc,
-        // card, driver).
+        // tools), as the desktop opens Dolphin's main window. A build without Dolphin has nothing to open.
         bridge.handle("configureDolphin", p -> {
-            final Intent screen = DolphinEngine.available(c)
-                    ? DolphinEngine.configureIntent(c)
-                    : new Intent(c, SetupActivity.class).putExtra("setup", true);
-            configuring = DolphinEngine.available(c);
+            if (!DolphinEngine.available(c)) throw new IOException("This build of the app has no Dolphin to configure.");
+            final Intent screen = DolphinEngine.configureIntent(c);
+            configuring = true;
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(screen));
             return success();
         });
@@ -171,11 +251,12 @@ final class LauncherGame {
 
         // --- Play ------------------------------------------------------------------------------------------------
         bridge.handle("launchNetplayDolphin", p -> {
-            // Without Brawl Online's card (a new phone) the game would only play offline: the setup screen gets it.
-            if (!Online.hasOnlineCard(c) || !Online.hasNetplaySave(c)) {
-                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
-                        new Intent(c, SetupActivity.class).putExtra("setup", true)));
-                throw new IOException("Project+ is not set up on this phone yet: the setup screen can download it.");
+            // Without Brawl Online's card (a new phone) the game would only play offline: the launcher downloads it.
+            if (!DiscImport.imported(c)) throw new IOException("Import your Brawl disc first: Settings > Game > Brawl Disc Image.");
+            if (!ProjectPlusSetup.ready(c)) {
+                ProjectPlusSetup.start(bridge);
+                throw new IOException("Downloading Project+ first (" + (ProjectPlusDownload.DOWNLOAD_BYTES >> 20)
+                        + " MB): its progress is on the Play button. Play again when it's done.");
             }
             gameKind = "netplay";
             // Settings > Game > "Play Project+ with" (the desktop's playProjectPlusWith): Dolphin or EmissaryRecomp.
@@ -184,7 +265,7 @@ final class LauncherGame {
                     throw new IOException("This build of the app has no Dolphin: pick EmissaryRecomp in Settings > Game.");
                 }
                 DolphinEngine.prepare(c);
-                gameStarted = true;
+                markStarted();
                 closeChecks = 0;
                 bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(DolphinEngine.playIntent(c)));
                 return new JSONObject().put("status", "started");
@@ -197,7 +278,7 @@ final class LauncherGame {
                 throw new IOException("EmissaryRecomp isn't downloaded yet: get it in Settings > Add-ons, or pick Dolphin in "
                         + "Settings > Game.");
             }
-            gameStarted = true;
+            markStarted();
             closeChecks = 0;
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(new Intent(c, GameActivity.class)));
             return new JSONObject().put("status", "started");
@@ -219,9 +300,8 @@ final class LauncherGame {
             final String folder = p.optString("folder", "");
             if (!card.isFile() || !boot.isFile()) throw new IOException("The game's files are missing: download it again in Settings > Mod Versions.");
             if (!Online.hasNetplaySave(c)) {
-                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
-                        new Intent(c, SetupActivity.class).putExtra("setup", true)));
-                throw new IOException("Project+ is not set up on this phone yet: the setup screen can download it.");
+                ProjectPlusSetup.start(bridge);
+                throw new IOException("Downloading Project+ first: its progress is on the Play button. Play again when it's done.");
             }
             String fallback = null;
             if (!playsWithDolphin(bridge)) {
@@ -238,7 +318,7 @@ final class LauncherGame {
                     } else {
                         if (!Online.signedIn(c)) throw new IOException("Sign in to play " + name + " online.");
                         gameKind = "netplay";
-                        gameStarted = true;
+                        markStarted();
                         closeChecks = 0;
                         final Intent intent = new Intent(c, GameActivity.class)
                                 .putExtra(GameActivity.EXTRA_MOD_CARD, card.getAbsolutePath())
@@ -268,7 +348,7 @@ final class LauncherGame {
             }
             DolphinEngine.prepare(c);
             gameKind = "netplay";
-            gameStarted = true;
+            markStarted();
             closeChecks = 0;
             final Intent intent = DolphinEngine.playIntent(c)
                     .putExtra(DolphinEngine.EXTRA_BOOT, boot.getAbsolutePath())
@@ -294,8 +374,8 @@ final class LauncherGame {
             // The killed process gone first, so the room's screen starts a new one.
             for (int i = 0; i < 40 && DolphinEngine.processUp(c); i++) Thread.sleep(50);
             gameKind = "mods";
-            roomGame = true;
-            gameStarted = true;
+            ownDolphin = true;
+            markStarted();
             closeChecks = 0;
             final Intent intent = DolphinEngine.playIntent(c)
                     .putExtra(DolphinEngine.EXTRA_BOOT, boot.getAbsolutePath())
@@ -315,7 +395,7 @@ final class LauncherGame {
             final File offline = new File(Online.dolphinLaunchers(c), "Project+ Offline Launcher.dol");
             if (!offline.isFile()) ProjectPlusDownload.launcherDols(Online.dolphinLaunchers(c));
             gameKind = "netplay";
-            gameStarted = true;
+            markStarted();
             closeChecks = 0;
             final Intent intent = DolphinEngine.playIntent(c)
                     .putExtra(DolphinEngine.EXTRA_BOOT, offline.getAbsolutePath())
@@ -325,16 +405,33 @@ final class LauncherGame {
             return new JSONObject().put("success", true);
         });
         // A playback (launcher/src/android/game.ts): the game plays what the comm file says (BRAWL_ONLINE_REPLAY_COMM).
+        // In the engine Settings > Game > "Play Project+ with" names, as the desktop's launchPlaybackDolphin.
         bridge.handle("android:playback", p -> {
             final File comm = new File(p.getString("comm")).getCanonicalFile();
             if (!comm.getPath().startsWith(c.getFilesDir().getCanonicalPath() + File.separator)) {
                 throw new SecurityException("the comm file is outside the app's files");
             }
+            if (playsWithDolphin(bridge) && DolphinEngine.available(c)) {
+                if (!Online.hasOnlineCard(c)) throw new IOException("Project+ is not set up on this phone yet.");
+                DolphinEngine.prepare(c);
+                // A new Dolphin process: the comm file is read once, before boot, and kept for the process's life.
+                DolphinEngine.close(c);
+                for (int i = 0; i < 40 && DolphinEngine.processUp(c); i++) Thread.sleep(50);
+                gameKind = "playback";
+                ownDolphin = true;
+                markStarted();
+                closeChecks = 0;
+                final Intent intent = DolphinEngine.playIntent(c).putExtra(DolphinEngine.EXTRA_REPLAY_COMM, comm.getPath());
+                Log.i(LauncherActivity.TAG, "starting a playback in Dolphin: " + comm);
+                bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+                return success();
+            }
             EmissaryPack.ensureCurrent(c, progress);
             if (!EmissaryPack.available(c)) {
-                throw new IOException("Replays and spectating play in EmissaryRecomp on a phone: get it in Settings > Add-ons.");
+                throw new IOException("Replays play in EmissaryRecomp, which isn't downloaded yet: get it in Settings > Add-ons, or pick Dolphin "
+                        + "in Settings > Game.");
             }
-            gameStarted = true;
+            markStarted();
             closeChecks = 0;
             gameKind = "playback";
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
@@ -423,8 +520,8 @@ final class LauncherGame {
         closeChecks = 0;
         gameStarted = false;
         // A room's Dolphin closes with its game, as the desktop's does: the next game reads its own room afresh.
-        if (roomGame) {
-            roomGame = false;
+        if (ownDolphin) {
+            ownDolphin = false;
             DolphinEngine.close(bridge.context());
         }
         try {
@@ -432,10 +529,26 @@ final class LauncherGame {
             event.put("type", "CLOSED");
             event.put("dolphinType", gameKind);
             if (gameKind.equals("playback")) event.put("instanceId", "playback");
-            event.put("exitCode", 0);
+            // A game process that crashed or stopped responding (Android's record of it, CrashRecords.gameCrash) closes
+            // with an exit code, as a crashed desktop Dolphin does, so the launcher says so and points to Download
+            // logs (which has the crash record): handle_dolphin_exit_code.ts, ANDROID_GAME_CRASHED / _NOT_RESPONDING.
+            event.put("exitCode", CrashRecords.gameCrash(bridge.context(), gameStartedAt));
             bridge.emit("dolphin_dolphinEvent", event);
         } catch (JSONException ignored) {
         }
+    }
+
+    /** The launcher's isoPath setting, as the page's updateSettings sets it (LauncherEndpoints), and told to the page. */
+    private static void setIsoPath(LauncherBridge bridge, String path) throws Exception {
+        final org.json.JSONArray updates = new org.json.JSONArray()
+                .put(new JSONObject().put("key", "isoPath").put("value", path == null ? JSONObject.NULL : path));
+        bridge.settings.update(updates);
+        bridge.emit("settings_settingChanged", new JSONObject().put("updates", updates));
+    }
+
+    private static void toast(LauncherBridge bridge, String text) {
+        bridge.activity().runOnUiThread(() ->
+                android.widget.Toast.makeText(bridge.activity(), text, android.widget.Toast.LENGTH_LONG).show());
     }
 
     private static void requireDolphin(Context c) throws IOException {

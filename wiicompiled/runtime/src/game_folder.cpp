@@ -169,6 +169,14 @@ bool EnsureConfigured() {
         return true;
     }
 #if defined(_WIN32)
+    // A program that runs unseen (AURORA_HIDDEN_WINDOW, Brawl Online's game switch snapshot maker) asks
+    // nobody: its question box came up over whatever the player was doing, again each time the launcher
+    // ran it (bug report #592). Its runner gave it the game; without one it ends.
+    if (const char* hidden = std::getenv("AURORA_HIDDEN_WINDOW"); hidden != nullptr && hidden[0] == '1') {
+        RT_LOGF(RT_TAG_RUNTIME, "game folder: none usable (%s) and the window is hidden: not asking\n",
+                RuntimeConfigFile::PathToUtf8(RuntimeConfigFile::ResolvedDvdRoot()).c_str());
+        return false;
+    }
     std::wstring message = kSteps;
     if (!configured.empty()) {
         message = Widen(Problem(configured)) + L"\n\n" + message;

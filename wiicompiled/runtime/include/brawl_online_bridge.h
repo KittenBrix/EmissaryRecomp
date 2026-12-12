@@ -108,6 +108,8 @@ void SetFrameEndPresent(bool on);
 // next loop top (or at once while held there); false with `error` set when it could not be done (a load that fails
 // leaves the game as it was). `wait_passes` (0: ~3 s of them): how many loop-top passes a load waits for the game's
 // threads to be where the snapshot's are (the core's switch asks for more: the game is leaving its training room).
+// Whether this build can make and load game-switch snapshots (ProgramIdentity is available on this platform).
+bool SwitchSupported();
 bool SwitchSave(const char* path, char* error, size_t size);
 bool SwitchPrepare(const char* path, char* error, size_t size);
 // Drops what SwitchPrepare read of `path`.
@@ -227,6 +229,9 @@ void DolphinControlsRead(bool window_has_focus, Pad* pads, int* si_devices);
 void DolphinControlsPeek(bool window_has_focus, Pad* pads, int* si_devices);
 // The port's Rumble/Motor (Dolphin's GCPad::SetOutput), 0 or 1.
 void DolphinControlsRumble(int port, double strength);
+// The chat box has the keyboard: Dolphin's keyboard and mouse inputs read 0 meanwhile (Dolphin's own
+// ciface::Core::SetKeyboardMouseBlocked, which OnlineChatUI's hook sets in Dolphin), controllers play on.
+void DolphinControlsBlockKeyboardMouse(bool blocked);
 // Dolphin's controls name this keyboard key (Dolphin's name, "ESCAPE") in a binding: it plays the game.
 bool DolphinControlsUseKey(const char* key);
 // The port's device line ("SDL/0/Nintendo Switch Pro Controller"), empty when Dolphin's controls are off.

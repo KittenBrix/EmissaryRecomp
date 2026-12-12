@@ -212,6 +212,8 @@ void CoreUiStart() {
     hooks.make_image = [](const std::string& path) { return PngImage(path); };
     hooks.card_mark = File::GetSysDirectory() + RESOURCES_DIR DIR_SEP "emissary_mask.png";
     hooks.show_messages = [] { return Config::Get(OSD_MESSAGES); };
+    // The chat box has the keyboard: Dolphin's controls' keyboard and mouse rest (OnlineChatUI calls it every frame).
+    hooks.block_keyboard_mouse = [](bool blocked) { DolphinControlsBlockKeyboardMouse(blocked); };
     hooks.message_added = [](std::string_view text, u32 ms, u32 argb) {
         const std::string t(text);
         INFO_LOG_FMT(BRAWLBACK, "[screen] {}", t);

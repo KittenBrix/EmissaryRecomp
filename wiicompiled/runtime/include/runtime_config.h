@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -563,18 +564,29 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     return config;
 }
 
+// NUL bytes are never TOML, and a file whose write was cut short (the PC went off, or Windows wrote
+// the file's new length but not its bytes) can begin with hundreds of them. WriteSetting keeps every
+// line it read, so once there they stayed: every start then failed to parse, lost every setting and
+// asked for the game again (Brawl Online bug report #592). Leaving them out keeps what follows.
+inline size_t RemoveNulBytes(std::string& text) {
+    const size_t before = text.size();
+    text.erase(std::remove(text.begin(), text.end(), '\0'), text.end());
+    return before - text.size();
+}
+
 inline RuntimeUserConfig ParseConfig(std::istream& input, std::string sourceName = "Config.toml") {
-    // A UTF-8 byte order mark (some editors add one) is not TOML: skip it rather than lose every setting.
-    if (input.peek() == 0xEF) {
-        char bom[3] = {};
-        input.read(bom, 3);
-        if (static_cast<unsigned char>(bom[1]) != 0xBB || static_cast<unsigned char>(bom[2]) != 0xBF) {
-            input.clear();
-            input.seekg(0);
-        }
+    std::string text{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    if (const size_t nuls = RemoveNulBytes(text)) {
+        std::cerr << "[runtime-config] " << sourceName << ": left out " << nuls
+                  << " NUL byte(s) (a write cut short)" << std::endl;
     }
+    // A UTF-8 byte order mark (some editors add one) is not TOML: skip it rather than lose every setting.
+    if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+        text.erase(0, 3);
+    }
+    std::istringstream cleaned(text, std::ios::binary);
     try {
-        return ParseConfigDocument(toml::parse(input, std::move(sourceName)));
+        return ParseConfigDocument(toml::parse(cleaned, std::move(sourceName)));
     } catch (const std::exception& exception) {
         std::cerr << "[runtime-config] Invalid TOML; using built-in defaults: "
                   << exception.what() << std::endl;
@@ -614,10 +626,15 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     std::vector<std::string> lines;
     std::string line;
     while (std::getline(input, line)) {
+        // A run of NUL bytes (ParseConfig's RemoveNulBytes) is not written back: the file heals.
+        RemoveNulBytes(line);
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }
         lines.push_back(std::move(line));
+    }
+    while (!lines.empty() && Trim(lines.front()).empty()) {
+        lines.erase(lines.begin());
     }
 
     const std::string normalizedSection = Trim(section);
@@ -674,15 +691,31 @@ inline bool WriteSetting(std::string_view section, std::string_view key, std::st
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
     }
-    std::ofstream output(path, std::ios::trunc);
-    if (!output) {
+    // The whole file to a temporary one, then over the old one: a write cut short leaves the old file
+    // or the new one, never a truncated file of NUL bytes (bug report #592). A rename refused (another
+    // program holds the file) falls back to writing it in place, as before.
+    auto writeLines = [&lines](const std::filesystem::path& to) {
+        std::ofstream output(to, std::ios::trunc);
+        for (const auto& outputLine : lines) {
+            output << outputLine << '\n';
+        }
+        output.flush();
+        return static_cast<bool>(output);
+    };
+    std::filesystem::path temporary = path;
+    temporary += ".tmp";
+    if (writeLines(temporary)) {
+        std::filesystem::rename(temporary, path, ec);
+        if (!ec) {
+            return true;
+        }
+    }
+    std::filesystem::remove(temporary, ec);
+    if (!writeLines(path)) {
         std::cerr << "[runtime-config] Unable to write " << PathToUtf8(path) << std::endl;
         return false;
     }
-    for (const auto& outputLine : lines) {
-        output << outputLine << '\n';
-    }
-    return static_cast<bool>(output);
+    return true;
 }
 
 inline std::string FormatString(std::string_view value) {

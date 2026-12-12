@@ -132,20 +132,11 @@ jobs:
     name: build (${{ matrix.name }})
     strategy:
       fail-fast: false
+      # The matrix is one JSON list, the macOS entry left out when macos is off. (Not `exclude`: an exclude entry that
+      # matches no include entry, as the placeholder for macos on did, ends the whole run at once with no job started.)
       matrix:
-        include:
-          - name: linux
-            os: ubuntu-24.04
-          - name: windows
-            os: windows-2025
-          - name: windows-v2
-            os: windows-2025
-            old-cpu: true
-          - name: macos
-            os: macos-15  # Apple silicon (arm64), what the macOS build is for; mac-runner picks the runner
-        exclude:
-          - name: ${{ inputs.macos == false && 'macos' || 'none' }}
-    runs-on: ${{ matrix.name == 'macos' && fromJSON(needs.mac-runner.outputs.runs_on) || matrix.os }}
+        include: ${{ fromJSON(inputs.macos == false && '[{"name":"linux","os":"ubuntu-24.04"},{"name":"windows","os":"windows-2025"},{"name":"windows-v2","os":"windows-2025","old-cpu":true}]' || '[{"name":"linux","os":"ubuntu-24.04"},{"name":"windows","os":"windows-2025"},{"name":"windows-v2","os":"windows-2025","old-cpu":true},{"name":"macos","os":"macos-15"}]') }}
+    runs-on: ${{ matrix.name == 'macos' && fromJSON(needs.mac-runner.outputs.runs_on || '["macos-15"]') || matrix.os }}
     timeout-minutes: 355
     defaults:
       run:

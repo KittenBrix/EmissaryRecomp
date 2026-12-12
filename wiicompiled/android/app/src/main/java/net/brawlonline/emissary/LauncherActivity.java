@@ -26,9 +26,47 @@ import java.util.Map;
  * Brawl Online's launcher, the desktop one's own UI (brawlonline.net launcher/, built with `npm run build:android`
  * into this APK's assets/launcher by tools/android/build.ps1), in a WebView. The desktop's Electron main process is
  * LauncherBridge; the game runs in its own process (GameActivity, android:process=":game"), so quitting it shows
- * this activity again. Without the launcher's files in the APK, or without the game's disc, it opens the setup screen.
+ * this activity again. Without the launcher's files in the APK, it starts the game directly.
  */
 public final class LauncherActivity extends Activity {
+    /** Request code of pickFile's picker. */
+    private static final int PICK_FILE = 0x51C;
+    private java.util.concurrent.CompletableFuture<Uri> pendingPick;
+
+    /**
+     * Android's file picker, for the page's showOpenDialog (LauncherEndpoints): the document chosen, or null when the
+     * player backed out. Blocks the calling (bridge) thread until then.
+     */
+    Uri pickFile() throws Exception {
+        final java.util.concurrent.CompletableFuture<Uri> pick = new java.util.concurrent.CompletableFuture<>();
+        synchronized (this) {
+            if (pendingPick != null) pendingPick.complete(null);
+            pendingPick = pick;
+        }
+        runOnUiThread(() -> {
+            final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            try {
+                startActivityForResult(intent, PICK_FILE);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "file picker", e);
+                pick.complete(null);
+            }
+        });
+        return pick.get();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_FILE) return;
+        final java.util.concurrent.CompletableFuture<Uri> pick;
+        synchronized (this) {
+            pick = pendingPick;
+            pendingPick = null;
+        }
+        if (pick != null) pick.complete(result == RESULT_OK && data != null ? data.getData() : null);
+    }
+
     static final String TAG = "BrawlOnlineLauncher";
     /** The page's origin: an https one, so the page has localStorage and a secure context. */
     static final String ORIGIN = "https://launcher.emissary.android";
@@ -41,11 +79,7 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (!new java.io.File(GameActivity.gameDir(this), "sys/main.dol").isFile()) {
-            startActivity(new Intent(this, SetupActivity.class).putExtra("setup", true));
-            finish();
-            return;
-        }
+        // (no disc yet: the launcher's quick start and Settings > Game ask for it, DiscImport)
         if (!hasLauncher()) {  // a build without the launcher's files: the game, as before there was a launcher
             startActivity(new Intent(this, GameActivity.class));
             finish();

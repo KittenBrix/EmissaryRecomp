@@ -33,6 +33,37 @@ final class CrashRecords {
     /** The most characters of an ANR's or a text tombstone's trace written. */
     private static final int MAX_TEXT_TRACE = 200_000;
 
+    /** Exit codes for the launcher's CLOSED event (handle_dolphin_exit_code.ts): a game that crashed, one that hung. */
+    static final int GAME_CRASHED = 0xA0, GAME_NOT_RESPONDING = 0xA1;
+
+    /**
+     * How a game process (Dolphin's ":dolphin", EmissaryRecomp's ":game") ended since `since` (ms): GAME_CRASHED for a
+     * Java or native crash, GAME_NOT_RESPONDING for an ANR, else 0. From lanehdh1-lab's Brawl Online Android app
+     * (BrawlCrashNotice.kt), which offers its diagnostic report after a crash.
+     */
+    static int gameCrash(Context c, long since) {
+        try {
+            final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null || since <= 0) return 0;
+            for (ApplicationExitInfo e : am.getHistoricalProcessExitReasons(c.getPackageName(), 0, MAX_RECORDS)) {
+                if (e.getTimestamp() < since) break; // newest first
+                final String process = e.getProcessName();
+                if (process == null || !(process.endsWith(":dolphin") || process.endsWith(":game"))) continue;
+                switch (e.getReason()) {
+                    case ApplicationExitInfo.REASON_CRASH:
+                    case ApplicationExitInfo.REASON_CRASH_NATIVE:
+                        return GAME_CRASHED;
+                    case ApplicationExitInfo.REASON_ANR:
+                        return GAME_NOT_RESPONDING;
+                    default:
+                        break;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
     static String text(Context c) {
         final StringBuilder out = new StringBuilder();
         out.append("\n\n========== Android crash records (ApplicationExitInfo, newest first) ==========\n");

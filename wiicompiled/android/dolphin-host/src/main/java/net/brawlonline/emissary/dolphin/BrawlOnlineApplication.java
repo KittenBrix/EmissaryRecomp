@@ -55,7 +55,10 @@ public class BrawlOnlineApplication extends DolphinApplication {
         return new File(context.getFilesDir(), RUNNING_MARKER);
     }
 
-    /** A game's emulation screen closing ends "the game running" for the launcher (LauncherGame.gameRunning). */
+    /**
+     * A game's emulation screen closing ends "the game running" for the launcher (LauncherGame.gameRunning); while it is
+     * on screen, low-latency Wi-Fi and steady performance (GamePerformance).
+     */
     private static final class GameEnd implements ActivityLifecycleCallbacks {
         @Override
         public void onActivityDestroyed(Activity activity) {
@@ -67,8 +70,15 @@ public class BrawlOnlineApplication extends DolphinApplication {
 
         @Override public void onActivityCreated(Activity a, Bundle b) {}
         @Override public void onActivityStarted(Activity a) {}
-        @Override public void onActivityResumed(Activity a) {}
-        @Override public void onActivityPaused(Activity a) {}
+        @Override
+        public void onActivityResumed(Activity a) {
+            if (a instanceof EmulationActivity) GamePerformance.onResume(a);
+        }
+
+        @Override
+        public void onActivityPaused(Activity a) {
+            if (a instanceof EmulationActivity) GamePerformance.onPause(a);
+        }
         @Override public void onActivityStopped(Activity a) {}
         @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
     }

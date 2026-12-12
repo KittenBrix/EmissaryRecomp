@@ -33,6 +33,7 @@ final class DolphinEngine {
     static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
     /** An Other Games room to open or join (PPR_MODS_ROOM's JSON, the desktop's --mods-room). */
     static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
+    static final String EXTRA_REPLAY_COMM = "net.brawlonline.emissary.dolphin.REPLAY_COMM";
     /** dolphin-host keeps this file while a game it started runs (DolphinPlayActivity, BrawlOnlineApplication). */
     static final String RUNNING_MARKER = "dolphin-game-running";
 
@@ -60,7 +61,7 @@ final class DolphinEngine {
         final File game = GameActivity.gameDir(c);
         if (!new File(game, "tmd.bin").isFile() || !new File(game, "ticket.bin").isFile()) {
             throw new IOException("Dolphin plays the disc this app imported, and needs its ticket and TMD, which an "
-                    + "import before this version didn't keep: import the disc again on the setup screen.");
+                    + "import before this version didn't keep: import the disc again in Settings > Game.");
         }
         final File save = new File(Online.userDir(c), "NetplaySave");
         if (!save.isDirectory() && Online.hasNetplaySave(c)) Online.copyTree(Online.netplaySave(c), save);
