@@ -1852,6 +1852,27 @@ extern "C" __declspec(dllexport) int SDL_main(int argc, char** argv) {
     return RuntimeMain(argc, argv);
 }
 #elif defined(__APPLE__) && TARGET_OS_IPHONE && defined(MKW_IOS_EMBEDDED)
+namespace {
+// The iOS twin of ApplyAndroidLaunchEnvironment just above (docs/ios.md step 2: "do the same for
+// iOS") - the launcher writes the same NAME=value launch.env shape (BRAWL_ONLINE_CORE,
+// BRAWL_SD_VOLATILE_WRITES, the per-game sd.raw/codes/boot file) to its own ApplicationDataDirectory
+// before starting the engine, since the embedded engine shares the launcher's one process/sandbox -
+// no cross-process Os.setenv gap like Android's native-bridge case, but a file is still simpler
+// than a wide C-ABI call per variable, and keeps both platforms' launchers writing the same format.
+void ApplyIOSEmbeddedLaunchEnvironment() {
+    std::ifstream file(RuntimeConfigFile::ApplicationDataDirectory() / "launch.env");
+    std::string line;
+    while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto equals = line.find('=');
+        if (line.empty() || line[0] == '#' || equals == std::string::npos || equals == 0) continue;
+        const std::string name = line.substr(0, equals);
+        if (const char* current = std::getenv(name.c_str()); current && *current) continue;
+        setenv(name.c_str(), line.c_str() + equals + 1, 1);
+    }
+}
+}  // namespace
+
 // Embedded iOS: the engine runs inside the launcher app's own process, which already called
 // UIApplicationMain itself (as any normal iOS app does) - unlike the standalone branch just
 // below, this build must NOT go through SDL_main.h's main()->UIApplicationMain->SDL_main chain,
@@ -1864,6 +1885,7 @@ extern "C" __declspec(dllexport) int SDL_main(int argc, char** argv) {
 // Not yet wired into any CMake target or called from anywhere (MKW_IOS_EMBEDDED is never
 // defined yet) - scaffolding for that follow-up, kept beside the standalone branch it mirrors.
 extern "C" __attribute__((visibility("default"))) int EmissaryBridge_Run(int argc, char** argv) {
+    ApplyIOSEmbeddedLaunchEnvironment();
     return RuntimeMain(argc, argv);
 }
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
