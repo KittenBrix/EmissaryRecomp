@@ -9,19 +9,55 @@ import UIKit
 /// a game - throws a clear "not linked in yet" message instead of pretending to.
 enum LauncherGame {
     static func register(_ bridge: LauncherBridge) {
-        // --- the "Dolphin" the launcher's generic screens ask about: there is no Dolphin on iOS at all ---------
-        bridge.handle("downloadDolphin") { _ in
-            throw LauncherBridgeError.failed("ENOSYS", "This build of the app has no Dolphin (iOS forbids JIT).")
+        // --- the "Dolphin" the launcher's generic screens ask about: there is no Dolphin binary on iOS, but
+        // Project+'s download (the SD card + plugin) is the same step Android hooks here too ------------------
+        bridge.handle("downloadDolphin") { p in
+            if p.optString("dolphinType", "netplay") == "netplay", !ProjectPlusSetup.ready(),
+               ProjectPlusSetup.canDownload(), ProjectPlusSetup.automatic() {
+                try ProjectPlusSetup.ensure(bridge)
+            }
+            bridge.emit("dolphin_dolphinEvent", .object([
+                "type": .string("DOWNLOAD_COMPLETE"), "dolphinType": .string(p.optString("dolphinType", "netplay")),
+                "dolphinVersion": .string(""),
+            ]))
+            return .object(["success": .bool(true)])
         }
         bridge.handle("getDolphinPaths") { _ in
             .object([
                 "executable": .string(""),
-                "userFolder": .string(LauncherPaths.current()["data"]?.stringValue ?? ""),
+                "userFolder": .string(Online.userDir.path),
                 "playKeyFile": .string(LauncherGame.userJsonPath().path),
-                "gameFilesFolder": .string(LauncherPaths.current()["data"]?.stringValue ?? ""),
+                "gameFilesFolder": .string(GameActivity.dataDir.path),
             ])
         }
-        bridge.handle("getPPlusVersions") { _ in .object(["current": .string(""), "states": .array([])]) }
+        bridge.handle("getProjectPlus") { _ in
+            try ProjectPlusSetup.ensure(bridge)
+            return .object(["success": .bool(true)])
+        }
+        // Settings > Mod Versions' Project+ row (use_pplus_versions.ts): the one release the app has, with its
+        // card's size (0: not here, the row offers Download, which is getProjectPlus). Older releases for replays
+        // are not kept here.
+        bridge.handle("getPPlusVersions") { _ in
+            let cardBytes = (try? FileManager.default.attributesOfItem(atPath: Online.card.path)[.size] as? Int) ?? 0
+            return .object([
+                "current": .string(ProjectPlusDownload.release), "states": .array([]),
+                "currentCardBytes": .int(Online.hasOnlineCard() ? cardBytes : 0),
+            ])
+        }
+        // Removes Project+'s card (and its codes); the netplay save template stays, as the player's saves are in it.
+        bridge.handle("removeProjectPlus") { _ in
+            if LauncherGame.gameRunning() { throw LauncherBridgeError.failed("EBUSY", "Close the game first.") }
+            if ProjectPlusSetup.downloading() {
+                throw LauncherBridgeError.failed("EBUSY", "Project+ is downloading: wait for it to finish.")
+            }
+            try? FileManager.default.removeItem(at: Online.card)
+            try? FileManager.default.removeItem(at: Online.onlineCardMarker)
+            Online.deleteRecursively(GameActivity.dataDir.appendingPathComponent("Codes"))
+            return .object(["success": .bool(true)])
+        }
+        bridge.handle("removePPlusRelease") { _ in
+            throw LauncherBridgeError.failed("ENOSYS", "Older Project+ releases are not kept on iOS.")
+        }
         bridge.handle("configureDolphin") { _ in
             throw LauncherBridgeError.failed("ENOSYS", "This build of the app has no Dolphin.")
         }
@@ -46,8 +82,36 @@ enum LauncherGame {
         // --- misc fixed answers: no update server, iso check, render jobs, mods or Discord presence yet ---------
         bridge.handle("checkForUpdate") { _ in .object(["updateAvailable": .bool(false)]) }
         bridge.handle("requiredLauncherUpdate") { _ in .object(["version": .null]) }
+        // Settings > Game > Brawl Disc Image (game_settings.tsx, install_settings_change_listeners.ts
+        // validateIsoFile). A document the picker gave (file://, security-scoped) is imported, its progress the
+        // launcher's "Verifying"; then the setting names the extracted disc, which every later check finds at
+        // once. One that fails keeps the disc there was, and says why.
         bridge.handle("checkValidIso") { payload in
-            .object(["path": .string(payload.optString("path")), "valid": .string("VALID")])
+            let path = payload.optString("path")
+            LauncherGame.discLock.lock()
+            defer { LauncherGame.discLock.unlock() }
+            if path == LauncherGame.lastImported, DiscImport.imported() {
+                try LauncherGame.setIsoPath(bridge, GameActivity.gameDir.path)
+                return .object(["path": .string(path), "valid": .string("VALID")])
+            }
+            guard let url = URL(string: path), url.isFileURL else {
+                return .object(["path": .string(path), "valid": .string(DiscImport.imported() ? "VALID" : "INVALID")])
+            }
+            let previous = DiscImport.imported() ? GameActivity.gameDir.path : nil
+            do {
+                try DiscImport.run(url: url) { _, _, done, total, _ in
+                    bridge.emit("isoVerification_progress", .object([
+                        "path": .string(path), "current": .int(done), "total": .int(total),
+                    ]))
+                }
+                LauncherGame.lastImported = path
+                try LauncherGame.setIsoPath(bridge, GameActivity.gameDir.path)
+                bridge.emit("emissary_state", LauncherGame.emissaryState())
+                return .object(["path": .string(path), "valid": .string("VALID")])
+            } catch {
+                try? LauncherGame.setIsoPath(bridge, previous)
+                return .object(["path": .string(path), "valid": .string("INVALID"), "error": .string("\(error)")])
+            }
         }
         bridge.handle("takeBrawlLinks") { _ in .object(["links": .array([])]) }
         bridge.handle("listNetplayNetworks") { _ in .object(["networks": .array([])]) }
@@ -139,6 +203,17 @@ enum LauncherGame {
         }
     }
 
+    private static let discLock = NSLock()
+    /// The document checkValidIso last imported (the quick start re-checking what it already verified).
+    private static var lastImported: String?
+
+    /// The launcher's isoPath setting, as the page's updateSettings sets it (LauncherEndpoints), and told to the page.
+    private static func setIsoPath(_ bridge: LauncherBridge, _ path: String?) throws {
+        let updates: [JSONValue] = [.object(["key": .string("isoPath"), "value": path.map { .string($0) } ?? .null])]
+        try bridge.settings.update(updates)
+        bridge.emit("settings_settingChanged", .object(["updates": .array(updates)]))
+    }
+
     static func userJsonPath() -> URL {
         let online = LauncherPaths.current()["online"]?.stringValue ?? LauncherPaths.filesDir().path
         return URL(fileURLWithPath: online).appendingPathComponent("user.json")
@@ -150,9 +225,7 @@ enum LauncherGame {
     /// dolphin/emissary/types.ts EmissaryState: EmissaryRecomp is this app, built in (not yet linked, but shipped
     /// with it rather than downloaded, unlike Android's add-on).
     private static func emissaryState() -> JSONValue {
-        let documents = (try? FileManager.default.url(
-            for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)) ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        let disc = FileManager.default.fileExists(atPath: documents.appendingPathComponent("sys/main.dol").path)
+        let disc = DiscImport.imported()
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "ios"
         let installed: JSONValue = .object([
             "version": .string(appVersion), "programBytes": .int(0), "installedAt": .string(""),
@@ -160,7 +233,7 @@ enum LauncherGame {
         ])
         return .object([
             "status": .string(disc ? "ready" : "needsDisc"),
-            "folder": .string(documents.path),
+            "folder": .string(GameActivity.gameDir.path),
             "supported": .bool(true),
             "installed": installed,
             "gameFiles": disc ? .object(["bytes": .int(0)]) : .null,

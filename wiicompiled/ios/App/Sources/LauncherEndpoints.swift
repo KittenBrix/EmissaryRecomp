@@ -98,14 +98,14 @@ enum LauncherPaths {
         try? fm.createDirectory(at: online, withIntermediateDirectories: true)
         let replays = documents.appendingPathComponent("User/Replays")
         try? fm.createDirectory(at: replays, withIntermediateDirectories: true)
-        let disc = documents.appendingPathComponent("sys/main.dol")
+        let disc = GameActivity.gameDir.appendingPathComponent("sys/main.dol")
         return [
             "data": .string(documents.path),
             "replays": .string(replays.path),
             "launcher": .string(launcher.path),
             "cache": .string(caches.path),
             "online": .string(online.path),
-            "disc": .string(fm.fileExists(atPath: disc.path) ? documents.path : ""),
+            "disc": .string(fm.fileExists(atPath: disc.path) ? GameActivity.gameDir.path : ""),
         ]
     }
 
