@@ -67,6 +67,7 @@ extern "C" void GX__SetArray_HLE(uint32_t a, uint32_t ba, uint32_t str);
 extern "C" void GX__SetZCompLoc_HLE(uint32_t bt);
 extern "C" void GX__LoadTexMtxImm_HLE(uint32_t ma, uint32_t id, uint32_t t);
 extern "C" void GX__LoadLightObjImm_HLE(uint32_t la, uint32_t lid);
+extern "C" void GX_HLE_LoadLightObjWords(const uint32_t* words, uint32_t lid);  // gx_lighting.cpp
 // The replay's by-value forms (gx_transform.cpp, gx_pixel.cpp).
 extern "C" void GX_HLE_LoadPosMtxImmHost(const float* m, uint32_t id);
 extern "C" void GX_HLE_LoadNrmMtxImmHost(const float* m, uint32_t id);
@@ -314,6 +315,17 @@ inline bool RecWords(uint8_t tag, W... words) {
     if (!RecDirect()) return false;
     const uint32_t payload[] = {static_cast<uint32_t>(words)...};
     RecEventInline(tag, payload, sizeof payload);
+    return true;
+}
+// A light load's event, as GX__LoadLightObjImm_HLE records it: the object's address and light, then its 13 XF words
+// (from +0x0C) by value. The draw worker replays it after the game thread has moved on, and nw4r rewrites its light
+// objects in place (the next model's view-space lights): read then, they lit Green Hill Zone's grass with another
+// model's light (bug reports #609, #615).
+inline bool RecLightObj(uint32_t obj, uint32_t lid) {
+    if (!RecDirect()) return false;
+    uint32_t payload[2 + 13] = {obj, lid};
+    RecGuestWords(payload + 2, obj + 0x0C, 13);
+    RecEventInline(kRecLoadLightObj, payload, sizeof payload);
     return true;
 }
 // A display-list call's event: its FIFO form (0x40, big-endian address and size), as the list entries record it.
@@ -766,7 +778,7 @@ void Drawer::LoadLightSet(int id, uint32_t masks[4], uint32_t& amb) {  // LightS
                 slot = j;
             }
             fifo_.Flush();
-            if (!RecWords(kRecLoadLightObj, obj + 4, 1u << slot)) GX__LoadLightObjImm_HLE(obj + 4, 1u << slot);
+            if (!RecLightObj(obj + 4, 1u << slot)) GX__LoadLightObjImm_HLE(obj + 4, 1u << slot);
             W8(kLoaded + uint32_t(slot), uint8_t(lightId));
         }
         const uint32_t idFlag = 1u << slot;
@@ -1379,7 +1391,12 @@ bool Replay(const RecBytes& rec, const uint8_t* plans = nullptr) {
             break;
         case kRecSetArray: GX__SetArray_HLE(word(0), word(1), word(2)); break;
         case kRecSetZCompLoc: GX__SetZCompLoc_HLE(word(0)); break;
-        case kRecLoadLightObj: GX__LoadLightObjImm_HLE(word(0), word(1)); break;
+        case kRecLoadLightObj: {  // the object's words as recorded, not the guest object now (RecLightObj)
+            uint32_t words[13];
+            std::memcpy(words, d + 8, sizeof words);
+            GX_HLE_LoadLightObjWords(words, word(1));
+            break;
+        }
         case kRecSetFog:
             GX_HLE_SetFogHost(word(0), BitsF32(word(1)), BitsF32(word(2)), BitsF32(word(3)), BitsF32(word(4)), word(5));
             break;
