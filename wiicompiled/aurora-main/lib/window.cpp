@@ -36,6 +36,22 @@ void mac_background_app() noexcept;  // window_mac.mm, not built for iOS (no App
 }
 #endif
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+namespace {
+// Set by the embedded-iOS launcher (via EmissaryBridge, not yet written - see main.cpp's
+// EmissaryBridge_Run) before starting the engine, so create_window below hands SDL the launcher's
+// own UIWindowScene instead of SDL defaulting to "the active window scene"
+// (SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER's documented default - fine for the standalone
+// WiiCompiled.app, where the engine's own UIApplication only ever has the one scene it created
+// itself, but the embedded case needs to be explicit about which scene is the launcher's).
+void* g_iosHostWindowScene = nullptr;
+}  // namespace
+
+extern "C" __attribute__((visibility("default"))) void Aurora_SetIOSHostWindowScene(void* window_scene) {
+  g_iosHostWindowScene = window_scene;
+}
+#endif
+
 #if defined(SDL_PLATFORM_ANDROID)
 #include <jni.h>
 extern "C" void Android_LockActivityMutex(void);
@@ -458,6 +474,12 @@ bool create_window(AuroraBackend backend) {
       SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, SDL_GetError());
   TRY(SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, flags), "Failed to set {}: {}",
       SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, SDL_GetError());
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  if (g_iosHostWindowScene != nullptr) {
+    TRY(SDL_SetPointerProperty(props, SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, g_iosHostWindowScene),
+        "Failed to set {}: {}", SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, SDL_GetError());
+  }
+#endif
   gpu::load_custom_vulkan_driver();
   g_window = SDL_CreateWindowWithProperties(props);
   if (g_window == nullptr) {
