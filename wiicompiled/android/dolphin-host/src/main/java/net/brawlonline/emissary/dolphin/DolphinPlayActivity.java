@@ -71,28 +71,39 @@ public class DolphinPlayActivity extends FragmentActivity {
         }
         new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
             applySettings(disc, card);
-            DolphinGamepad.setUp(this);
-            NativeConfig.save(BASE);
-            // Nothing plays in a playback: no touch controls, for this run only (the current run's layer, cleared when
-            // the emulation ends), so the player's own setting stays.
-            if (replayComm != null) {
-                NativeConfig.setBoolean(NativeConfig.LAYER_CURRENT, DOLPHIN, "Android", "ShowInputOverlay", false);
-            }
-            try {
-                if (!BrawlOnlineApplication.runningMarker(this).createNewFile()) Log.i(TAG, "game marker already there");
-            } catch (IOException e) {
-                Log.w(TAG, "game marker", e);
-            }
-            final int orientation = IntSetting.MAIN_EMULATION_ORIENTATION.getInt();
-            setRequestedOrientation(orientation);
-            pendingBoot = boot;
-            if (turned(orientation)) {
-                launch();
-            } else {
-                // Not before the screen has turned (onConfigurationChanged), and at the latest in a second.
-                new Handler(Looper.getMainLooper()).postDelayed(this::launch, 1000);
-            }
+            // A GameCube adapter: Android's question to use it now, over the launcher, not over the starting game (a
+            // playback has nobody playing: nothing to ask).
+            final Runnable start = () -> {
+                if (!isFinishing() && !isDestroyed()) start(boot, replayComm);
+            };
+            if (replayComm != null) start.run();
+            else DolphinGamepad.askAdapterPermission(this, start);
         });
+    }
+
+    /** The controller set up, then the game booted once the screen has turned (after askAdapterPermission). */
+    private void start(String boot, String replayComm) {
+        DolphinGamepad.setUp(this);
+        NativeConfig.save(BASE);
+        // Nothing plays in a playback: no touch controls, for this run only (the current run's layer, cleared when
+        // the emulation ends), so the player's own setting stays.
+        if (replayComm != null) {
+            NativeConfig.setBoolean(NativeConfig.LAYER_CURRENT, DOLPHIN, "Android", "ShowInputOverlay", false);
+        }
+        try {
+            if (!BrawlOnlineApplication.runningMarker(this).createNewFile()) Log.i(TAG, "game marker already there");
+        } catch (IOException e) {
+            Log.w(TAG, "game marker", e);
+        }
+        final int orientation = IntSetting.MAIN_EMULATION_ORIENTATION.getInt();
+        setRequestedOrientation(orientation);
+        pendingBoot = boot;
+        if (turned(orientation)) {
+            launch();
+        } else {
+            // Not before the screen has turned (onConfigurationChanged), and at the latest in a second.
+            new Handler(Looper.getMainLooper()).postDelayed(this::launch, 1000);
+        }
     }
 
     private String pendingBoot;

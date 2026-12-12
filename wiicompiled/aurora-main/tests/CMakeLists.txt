@@ -111,3 +111,13 @@ add_executable(exclusive_mode_tests exclusive_mode_test.cpp)
 target_include_directories(exclusive_mode_tests PRIVATE ../lib)
 target_link_libraries(exclusive_mode_tests PRIVATE gtest gtest_main ${AURORA_SDL3_TARGET})
 gtest_discover_tests(exclusive_mode_tests)
+
+if (AURORA_ENABLE_GX)
+  # Frame interpolation on its own, with stand-ins for the renderer symbols it reads (frame_interpolation_test.cpp).
+  add_executable(frame_interpolation_tests frame_interpolation_test.cpp ../lib/gx/frame_interpolation.cpp)
+  target_include_directories(frame_interpolation_tests PRIVATE ../include ../lib)
+  target_compile_definitions(frame_interpolation_tests PRIVATE AURORA TARGET_PC)
+  target_link_libraries(frame_interpolation_tests PRIVATE gtest gtest_main fmt::fmt xxhash absl::flat_hash_map
+    absl::btree ${AURORA_SDL3_TARGET})
+  gtest_discover_tests(frame_interpolation_tests)
+endif ()

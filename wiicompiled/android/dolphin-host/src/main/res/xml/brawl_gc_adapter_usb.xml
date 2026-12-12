@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- UsbAttachActivity: Nintendo's GameCube controller adapter (057E:0337), which a Mayflash or other adapter switched
+     to "Wii U" also is. Android asks once whether to open BrawlOnline for it; "Always" lets the app use it from then
+     on without asking. (An adapter switched to "PC" is four plain gamepads: no USB permission needed.) -->
+<resources>
+    <usb-device vendor-id="1406" product-id="823" />
+</resources>

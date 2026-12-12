@@ -507,9 +507,9 @@ const Core::CPUThreadGuard& Guard() {
 // patch, which Dolphin applies at every retrace (PatchEngine IsEnabledMusicCode, Sys/GameSettings
 // "ID-Project+ Netplay Launcher.ini"): 0 into the music volume float. It is outside the rollback
 // region set and the song streams either way, so only this PC's music goes quiet, in menus and matches.
-// Only where Dolphin applies it: the patch is in P+'s Netplay Launcher's game settings, so a build Dolphin boots
-// with a launcher of its own (BRAWL_ONLINE_BOOT_FILE: REX's, vBrawl's) never gets it, and the word may be anything
-// there (another build's sound heap).
+// That fixed word only where Dolphin's patch is (P+'s Netplay Launcher's game settings): a build booted with a
+// launcher of its own (BRAWL_ONLINE_BOOT_FILE: REX's, vBrawl's) gets the same float through g_sndSystem once its
+// plugin is up (below), never the fixed word before (another build's sound heap may be elsewhere).
 // Worked out once per build: at the start, and again after a game switch (CoreGameSwitched), which names another boot file.
 std::atomic<int> s_musicPatch{-1};  // -1: not worked out yet
 
@@ -531,8 +531,17 @@ bool MusicPatchApplies() {
 
 void ApplyMusicOff() {
     constexpr u32 kMusicVolume = 0x90E60F34;
-    if (Config::Get(Config::ONLINE_MUSIC) || !MusicPatchApplies()) return;
-    if (ReadBE32(kMusicVolume) != 0) WriteBE32(kMusicVolume, 0);
+    if (Config::Get(Config::ONLINE_MUSIC)) return;
+    if (MusicPatchApplies() && ReadBE32(kMusicVolume) != 0) WriteBE32(kMusicVolume, 0);
+    // Any build once its plugin is up (P+, REX, vBrawl): the float is the music's share of Brawl's Sound Balance,
+    // g_sndSystem (0x805A01D0) +0x714, which sndSystem::setBGMVol multiplies every song's volume by. Found through
+    // the pointer, so a build with a launcher of its own goes quiet too (Brawl Online's board, 2026-12-11: Music off
+    // did nothing on REX). The core's GameBridge::ApplyMusicOff on brawlonline.net main, for Dolphin, does the same.
+    constexpr u32 kSndSystem = 0x805A01D0, kMusicShare = 0x714;
+    if (Online::GameBridge::SessionAddress() == 0) return;  // (no plugin found: maybe not Brawl at all)
+    const u32 snd = ReadBE32(kSndSystem);
+    if (snd < 0x90000000 || snd >= 0x94000000 || (snd & 3) != 0) return;  // (MEM2's sound heap, or not made yet)
+    if (ReadBE32(snd + kMusicShare) != 0) WriteBE32(snd + kMusicShare, 0);
 }
 
 // Boot fast-forward, as Brawl Online's Dolphin does it (Online/LoadFastForward.cpp): the boot runs unpaced until the

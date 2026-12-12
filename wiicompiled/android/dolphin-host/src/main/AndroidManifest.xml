@@ -22,6 +22,31 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
+        <!-- The launcher's controller menu > Configure: the controller found set up, then Dolphin's settings for it
+             (DolphinControllersActivity). Nothing of its own on screen. -->
+        <activity
+            android:name="net.brawlonline.emissary.dolphin.DolphinControllersActivity"
+            android:process=":dolphin"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- A GameCube controller adapter plugged in: Android offers to open the app for it, and "Always" gives the app
+             the adapter without asking again (UsbAttachActivity). In the app's own process: it starts no Dolphin. -->
+        <activity
+            android:name="net.brawlonline.emissary.dolphin.UsbAttachActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/brawl_gc_adapter_usb" />
+        </activity>
+
         <activity android:name="org.dolphinemu.dolphinemu.ui.main.MainActivity" android:process=":dolphin"
             android:exported="false" tools:replace="android:exported">
             <intent-filter tools:node="removeAll" />

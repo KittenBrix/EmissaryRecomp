@@ -29,7 +29,7 @@ enum RecTag : uint8_t {
     kRecLoadPosMtxImm,   // u32 id, 12 words
     kRecLoadNrmMtxImm,   // u32 id, 12 words
     kRecLoadTexMtxImm,   // u32 id, u32 type, 12 or 8 words
-    kRecLoadLightObj,    // u32 guest GXLightObj, u32 light
+    kRecLoadLightObj,    // u32 guest GXLightObj, u32 light, its 13 XF words from +0x0C (the replay loads these)
     kRecSetCurrentMtx,   // u32 id
     kRecOther,           // u32 guest address of another GX HLE entry (unexpected inside the subtree)
     // Job recording only (g_recJob: a native draw recorded for later replay, G3D_NATIVE_ASYNC): the shortcuts keep

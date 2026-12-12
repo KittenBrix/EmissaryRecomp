@@ -1,4 +1,5 @@
 #include "det_clock.h"
+#include "guest_code_patch.h"
 #include "memory.h"
 #include "hle_stubs.h"
 #include "ppc_runtime.h"
@@ -50,9 +51,24 @@ uint64_t ReadSystemTime(bool guestRead)
 } // namespace OsHleInternal
 
 // OSGetTime -> returns 64-bit time base (hi in r3, lo in r4).
+//
+// A native override has no patch guard (the translator skips its address), so a mod's replacement of OSGetTime would
+// never run here. Brawl Online's P+ plugin replaces it (PPOnline stage_clock.cpp): in an online match a stage module's
+// call gets a fixed 12:30, the same on every machine. Without it a stage that reads the clock read this machine's own
+// time base, which counts from 2000-01-01 00:00 at the program's start: Smashville's clock face, REX Raturdays' Fancy
+// Ruins built at night (a desync from the first frame against a Dolphin, whose stage reads the plugin's 12:30; Brawl
+// Online's board, 2026-12-11, a report of Smashville against EmissaryRecomp players). So while the function's first
+// word is not the game's own, the patched code runs, as a translated function's guard does.
+constexpr uint32_t kOsGetTime = 0x801E1B34u;
+constexpr uint32_t kOsGetTimeFirstWord = 0x7C6D42E6u;  // mftbu r3
+
 extern "C" void OS__GetTime_HLE(CpuContext* ctx)
 {
     if (!ctx) {
+        return;
+    }
+    if (__builtin_expect(::Memory::Read32(kOsGetTime) != kOsGetTimeFirstWord, 0)) {
+        GuestCodePatch::RunPatched(ctx, kOsGetTime);
         return;
     }
 
