@@ -168,22 +168,25 @@ final class WiiDisc {
         ]
         all.append(contentsOf: files)
         for e in all {
-            try progress(done, total, e.path)
-            let file = outDir.appendingPathComponent(e.path)
-            guard file.standardizedFileURL.path.hasPrefix(root) else {
-                throw DiscError("the disc's file table has an unsafe file name")
+            // Thousands of files, each writing in 1 MiB steps: drain per file, same reason as readData's own pool.
+            try autoreleasepool {
+                try progress(done, total, e.path)
+                let file = outDir.appendingPathComponent(e.path)
+                guard file.standardizedFileURL.path.hasPrefix(root) else {
+                    throw DiscError("the disc's file table has an unsafe file name")
+                }
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                FileManager.default.createFile(atPath: file.path, contents: nil)
+                let out = try FileHandle(forWritingTo: file)
+                defer { try? out.close() }
+                var o: Int64 = 0
+                while o < e.size {
+                    let n = Int(min(1 << 20, e.size - o))
+                    out.write(try readData(e.offset + UInt64(o), n))
+                    o += Int64(n)
+                }
+                done += 1
             }
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: file.path, contents: nil)
-            let out = try FileHandle(forWritingTo: file)
-            defer { try? out.close() }
-            var o: Int64 = 0
-            while o < e.size {
-                let n = Int(min(1 << 20, e.size - o))
-                out.write(try readData(e.offset + UInt64(o), n))
-                o += Int64(n)
-            }
-            done += 1
         }
         try progress(done, total, "")
         return done
@@ -228,24 +231,36 @@ final class WiiDisc {
     private func readData(_ off: UInt64, _ count: Int) throws -> Data {
         var dst = Data(count: count)
         var written = 0
+        var thrown: Error?
         while written < count {
-            let ci = Int64((off + UInt64(written)) / UInt64(WiiDisc.clusterData))
-            let o = Int((off + UInt64(written)) % UInt64(WiiDisc.clusterData))
-            if ci != cachedCluster {
-                let raw = try disc.read(dataBase + UInt64(ci) * UInt64(WiiDisc.cluster), WiiDisc.cluster)
-                let iv = raw.subdata(in: (raw.startIndex + 0x3D0)..<(raw.startIndex + 0x3E0))
-                let plain = try WiiDisc.decryptCBC(key: titleKey, iv: iv, data: raw.subdata(
-                    in: (raw.startIndex + 0x400)..<(raw.startIndex + 0x400 + WiiDisc.clusterData)))
-                let hashes = try WiiDisc.decryptCBC(key: titleKey, iv: Data(count: 16), data: raw.subdata(
-                    in: raw.startIndex..<(raw.startIndex + 0x400)))
-                try checkCluster(ci, hashes, plain)
-                cachedPlain = plain
-                cachedCluster = ci
+            // One disc extraction runs this loop ~2.6e5 times (once per 32 KiB cluster, across a ~8 GiB disc);
+            // without draining here, every bridged Data/NSData this makes (FileHandle, subdata, CommonCrypto)
+            // piles up in the enclosing autorelease pool until DiscImport.run returns, ballooning to several GiB
+            // and getting the app jetsam-killed (seen on device: a `per-process-limit` JetsamEvent mid-"Verifying").
+            autoreleasepool {
+                do {
+                    let ci = Int64((off + UInt64(written)) / UInt64(WiiDisc.clusterData))
+                    let o = Int((off + UInt64(written)) % UInt64(WiiDisc.clusterData))
+                    if ci != cachedCluster {
+                        let raw = try disc.read(dataBase + UInt64(ci) * UInt64(WiiDisc.cluster), WiiDisc.cluster)
+                        let iv = raw.subdata(in: (raw.startIndex + 0x3D0)..<(raw.startIndex + 0x3E0))
+                        let plain = try WiiDisc.decryptCBC(key: titleKey, iv: iv, data: raw.subdata(
+                            in: (raw.startIndex + 0x400)..<(raw.startIndex + 0x400 + WiiDisc.clusterData)))
+                        let hashes = try WiiDisc.decryptCBC(key: titleKey, iv: Data(count: 16), data: raw.subdata(
+                            in: raw.startIndex..<(raw.startIndex + 0x400)))
+                        try checkCluster(ci, hashes, plain)
+                        cachedPlain = plain
+                        cachedCluster = ci
+                    }
+                    let n = min(count - written, WiiDisc.clusterData - o)
+                    dst.replaceSubrange(written..<(written + n), with: cachedPlain.subdata(
+                        in: (cachedPlain.startIndex + o)..<(cachedPlain.startIndex + o + n)))
+                    written += n
+                } catch {
+                    thrown = error
+                }
             }
-            let n = min(count - written, WiiDisc.clusterData - o)
-            dst.replaceSubrange(written..<(written + n), with: cachedPlain.subdata(
-                in: (cachedPlain.startIndex + o)..<(cachedPlain.startIndex + o + n)))
-            written += n
+            if let thrown { throw thrown }
         }
         return dst
     }
