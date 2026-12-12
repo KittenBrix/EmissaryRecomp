@@ -90,6 +90,10 @@ enum JSONValue {
         guard let v = self[key]?.intValue else { throw LauncherBridgeError.failed("EINVAL", "missing \(key)") }
         return v
     }
+    func getLong(_ key: String) throws -> Int64 {
+        guard case .number(let v)? = self[key] else { throw LauncherBridgeError.failed("EINVAL", "missing \(key)") }
+        return Int64(v)
+    }
     func optString(_ key: String, _ fallback: String = "") -> String { self[key]?.stringValue ?? fallback }
     func optInt(_ key: String, _ fallback: Int = 0) -> Int { self[key]?.intValue ?? fallback }
     func optBool(_ key: String, _ fallback: Bool = false) -> Bool { self[key]?.boolValue ?? fallback }

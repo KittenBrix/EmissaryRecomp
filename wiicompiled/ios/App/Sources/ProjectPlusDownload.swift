@@ -385,7 +385,11 @@ enum ProjectPlusDownload {
 /// A streaming raw-deflate decoder (Apple's Compression framework), for the card: too big to buffer compressed or
 /// decompressed in memory at once.
 private final class InflateStream {
-    private var stream = compression_stream()
+    // A placeholder, non-null value: compression_stream_init below fully sets up `state`, and dst/src ptr+size
+    // are assigned before every process call, so what's here initially is never read. (Newer SDKs no longer
+    // synthesize a zero-arg init for this C struct.)
+    private var stream = compression_stream(dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!, dst_size: 0,
+                                             src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!, src_size: 0, state: nil)
 
     init() throws {
         let status = compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)

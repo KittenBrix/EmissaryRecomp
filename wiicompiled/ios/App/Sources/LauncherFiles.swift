@@ -161,8 +161,10 @@ final class LauncherFiles {
         .object(["ok": .bool(false), "code": .string(code), "error": .string(message)])
     }
 
-    /// Only inside the app's own folders (docs/ios.md): Documents, Application Support, or Caches.
-    private static func inside(_ path: String) throws -> URL {
+    /// Only inside the app's own folders (docs/ios.md): Documents, Application Support, or Caches. Package-visible
+    /// (not private) so GameCards can resolve card/launcher-file paths the same way, as Android's LauncherFiles.inside
+    /// (package-private) serves both LauncherFiles.java and GameCards.java.
+    static func inside(_ path: String) throws -> URL {
         let file = URL(fileURLWithPath: path).standardizedFileURL
         for root in allowedRoots where file.path.hasPrefix(root.path + "/") || file.path == root.path {
             return file

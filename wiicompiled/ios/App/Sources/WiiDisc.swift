@@ -282,6 +282,7 @@ final class WiiDisc {
 
     private static func decryptCBC(key: Data, iv: Data, data: Data) throws -> Data {
         var out = Data(count: data.count + kCCBlockSizeAES128)
+        let outCapacity = out.count
         var outLength = 0
         let status = out.withUnsafeMutableBytes { outPtr -> CCCryptorStatus in
             data.withUnsafeBytes { dataPtr -> CCCryptorStatus in
@@ -290,7 +291,7 @@ final class WiiDisc {
                         CCCrypt(CCOperation(kCCDecrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(0),
                                 keyPtr.baseAddress, key.count, ivPtr.baseAddress,
                                 dataPtr.baseAddress, data.count,
-                                outPtr.baseAddress, out.count, &outLength)
+                                outPtr.baseAddress, outCapacity, &outLength)
                     }
                 }
             }
@@ -321,7 +322,7 @@ final class WiiDisc {
 /// The raw (still encrypted) disc bytes behind each container format.
 private class DiscContainer {
     fileprivate let file: FileHandle
-    init(file: FileHandle) { self.file = file }
+    init(file: FileHandle) throws { self.file = file }
 
     static func open(_ file: FileHandle) throws -> DiscContainer {
         let magic = try DiscContainer.readFully(file, 0, 4)
@@ -342,7 +343,7 @@ private class DiscContainer {
         }
         if m == "WBFS" { return try Wbfs(file: file) }
         if m == "CISO" { return try Ciso(file: file) }
-        return Iso(file: file)
+        return try Iso(file: file)
     }
 
     func read(_ off: UInt64, _ count: Int) throws -> Data {
@@ -378,7 +379,7 @@ private final class Ciso: DiscContainer {
     private let blockSize: UInt64
     private let stored: [Int]
 
-    init(file: FileHandle) throws {
+    override init(file: FileHandle) throws {
         let h = try DiscContainer.readFully(file, 0, 0x8000)
         let bs = h.subdata(in: (h.startIndex + 4)..<(h.startIndex + 8)).withUnsafeBytes { $0.load(as: UInt32.self) }
         guard bs >= 0x8000, bs % 0x8000 == 0 else { throw WiiDisc.DiscError("Unsupported CISO block size.") }
@@ -387,7 +388,7 @@ private final class Ciso: DiscContainer {
         var k = 0
         for i in 0..<s.count where h[h.startIndex + 8 + i] == 1 { s[i] = k; k += 1 }
         stored = s
-        super.init(file: file)
+        try super.init(file: file)
     }
 
     override func readInto(_ off: UInt64, _ dst: inout Data, _ at: Int, _ count: Int) throws {
@@ -411,7 +412,7 @@ private final class Wbfs: DiscContainer {
     private let blockSize: UInt64
     private let wlba: [Int]
 
-    init(file: FileHandle) throws {
+    override init(file: FileHandle) throws {
         let h = try DiscContainer.readFully(file, 0, 512)
         let hdSec: UInt64 = 1 << h[h.startIndex + 8]
         blockSize = 1 << h[h.startIndex + 9]
@@ -422,7 +423,7 @@ private final class Wbfs: DiscContainer {
             w[i] = (Int(table[table.startIndex + 0x100 + 2 * i]) << 8) | Int(table[table.startIndex + 0x101 + 2 * i])
         }
         wlba = w
-        super.init(file: file)
+        try super.init(file: file)
     }
 
     override func readInto(_ off: UInt64, _ dst: inout Data, _ at: Int, _ count: Int) throws {

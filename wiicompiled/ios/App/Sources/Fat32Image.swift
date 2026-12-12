@@ -103,7 +103,9 @@ final class Fat32Image {
                     chars.replaceSubrange(0..<10, with: dir[(i + 1)..<(i + 11)])
                     chars.replaceSubrange(10..<22, with: dir[(i + 14)..<(i + 26)])
                     chars.replaceSubrange(22..<26, with: dir[(i + 28)..<(i + 32)])
-                    var part = String(decoding: chars, as: UTF16.self)
+                    var units = [UInt16](repeating: 0, count: 13)
+                    for u in 0..<13 { units[u] = UInt16(chars[u * 2]) | (UInt16(chars[u * 2 + 1]) << 8) }
+                    var part = String(decoding: units, as: UTF16.self)
                     if let nul = part.firstIndex(of: "\0") { part = String(part[part.startIndex..<nul]) }
                     if (first & 0x40) != 0 {
                         longName = ""
@@ -167,7 +169,7 @@ final class Fat32Image {
             let n = min(clusterSize, data.count - start)
             if n > 0 { block.replaceSubrange(0..<n, with: data[start..<(start + n)]) }
             try writeAt(dataOffset + (chain[k] - 2) * UInt64(clusterSize), block)
-            try setFat(chain[k], k + 1 < chain.count ? chain[k + 1] : 0x0FFFFFFF)
+            try setFat(chain[k], k + 1 < chain.count ? UInt32(chain[k + 1]) : 0x0FFFFFFF)
         }
         guard name.count <= 13 else { throw Fat32Error.message("name too long: \(name)") }
         let short = try shortName(dir: dir, name: name)
@@ -267,7 +269,7 @@ final class Fat32Image {
         let added = try allocate(1)[0]
         try writeAt(dataOffset + (added - 2) * UInt64(clusterSize), Data(count: clusterSize))
         try setFat(added, 0x0FFFFFFF)
-        try setFat(last, added)
+        try setFat(last, UInt32(added))
         return dataOffset + (added - 2) * UInt64(clusterSize)
     }
 

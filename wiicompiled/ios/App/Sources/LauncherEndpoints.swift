@@ -37,6 +37,7 @@ enum LauncherEndpoints {
             return .string(String(!path.isEmpty && FileManager.default.fileExists(atPath: path)))
         }
         bridge.handle("android:fs") { payload in try LauncherFiles.handle(payload) }
+        GameCards.register(bridge)
         // No game process yet (docs/ios.md step 3's LauncherGame/EmissaryRecomp integration): always idle.
         // Precomputed at launch (LauncherViewController) for game.ts's synchronous gameRunning() check: always
         // false for now, since no game engine is linked into this launcher-only shell yet (docs/ios.md step 3).
