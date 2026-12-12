@@ -6,6 +6,8 @@
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE && defined(MKW_IOS_EMBEDDED)
 
+#include <SDL3/SDL.h>
+
 #include <atomic>
 #include <thread>
 
@@ -38,6 +40,17 @@ bool EmissaryBridge_Start(void* window_scene, EmissaryBridge_ExitCallback on_exi
 
 bool EmissaryBridge_IsRunning(void) {
     return g_running.load();
+}
+
+void EmissaryBridge_Stop(void) {
+    if (!g_running.load()) return;
+    // The same path a standalone window's close button already takes (window.cpp's SDL_EVENT_QUIT case pushes
+    // AURORA_EXIT) - SDL's event queue is documented thread-safe to push to from any thread, so this reaches the
+    // engine's own main loop exactly as if the player had closed its window, no separate shutdown path to keep
+    // in sync with that one.
+    SDL_Event event{};
+    event.type = SDL_EVENT_QUIT;
+    SDL_PushEvent(&event);
 }
 
 #endif  // __APPLE__ && TARGET_OS_IPHONE && MKW_IOS_EMBEDDED

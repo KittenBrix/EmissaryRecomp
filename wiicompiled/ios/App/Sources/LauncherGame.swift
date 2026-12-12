@@ -205,7 +205,10 @@ enum LauncherGame {
             try LauncherGame.startEmissary(replayComm: comm.path)
             return .object(["success": .bool(true)])
         }
-        bridge.handle("android:closeGame") { _ in .object(["success": .bool(true)]) }
+        bridge.handle("android:closeGame") { _ in
+            EmissaryBridge_Stop()
+            return .object(["success": .bool(true)])
+        }
         // The launcher is in front while nothing runs, so nothing reaches a running game.
         bridge.handle("joinRoomInGame") { _ in .object(["outcome": .string("not-running")]) }
         bridge.handle("closeNetplayIfIdle") { _ in .object(["closed": .bool(false)]) }

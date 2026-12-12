@@ -49,6 +49,13 @@ EMISSARY_BRIDGE_EXPORT bool EmissaryBridge_Start(void* window_scene, EmissaryBri
 // Whether a session started by EmissaryBridge_Start is still running (its thread hasn't returned yet).
 EMISSARY_BRIDGE_EXPORT bool EmissaryBridge_IsRunning(void);
 
+// Asks a running session to quit - the same request the player's own window-close gesture already sends
+// (an SDL_EVENT_QUIT, which the engine's main loop already handles), not a forced kill: the engine still runs
+// its own shutdown and still calls EmissaryBridge_Start's on_exit when its thread actually returns, same as any
+// other quit. A no-op if nothing is running. The iOS twin of Android's closeGame (LauncherGame.java) - unlike
+// Android, there's no separate `:game` process to kill here, so this is cooperative rather than forceful.
+EMISSARY_BRIDGE_EXPORT void EmissaryBridge_Stop(void);
+
 #ifdef __cplusplus
 }
 #endif
