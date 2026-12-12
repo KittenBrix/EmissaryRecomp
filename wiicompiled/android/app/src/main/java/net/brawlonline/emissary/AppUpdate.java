@@ -137,11 +137,13 @@ final class AppUpdate {
     }
 
     /** While the desktop is ahead and the launcher shows: the releases again in CHECK_SOON_MS. */
-    private final Runnable checkSoon = () -> {
+    private final Runnable checkSoon = this::checkSoon;
+
+    private void checkSoon() {
         if (!resumed || state != State.IDLE || activity.isFinishing()) return;
         lastCheck = android.os.SystemClock.elapsedRealtime();
         check();
-    };
+    }
 
     void onDestroy() {
         if (dialog != null) dialog.dismiss();
