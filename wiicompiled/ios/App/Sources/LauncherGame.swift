@@ -113,6 +113,18 @@ enum LauncherGame {
                 return .object(["path": .string(path), "valid": .string("INVALID"), "error": .string("\(error)")])
             }
         }
+        // The launcher's file pickers (PathInput): on iOS, Settings > Game's Brawl disc image only so far (the
+        // other pickers want a file path the page can read, which a picked document is not).
+        bridge.handle("showOpenDialog") { payload in
+            guard payload.toJSON().contains("Brawl disc image") else {
+                throw LauncherBridgeError.failed("ENOSYS", "Not available on iOS yet (showOpenDialog)")
+            }
+            guard let controller = LauncherViewController.current else {
+                throw LauncherBridgeError.failed("EIO", "no launcher screen to show the picker from")
+            }
+            let url = controller.pickFile()
+            return .object(["canceled": .bool(url == nil), "filePaths": .array(url.map { [.string($0.absoluteString)] } ?? [])])
+        }
         bridge.handle("takeBrawlLinks") { _ in .object(["links": .array([])]) }
         bridge.handle("listNetplayNetworks") { _ in .object(["networks": .array([])]) }
         bridge.handle("getChatKey") { _ in .object(["chatKey": .null]) }

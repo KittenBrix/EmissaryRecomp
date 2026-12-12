@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 /// Brawl Online's launcher, the desktop one's own UI (brawlonline.net launcher/, built with `npm run build:ios`
@@ -7,12 +8,18 @@ import WebKit
 /// LauncherActivity.java. Unlike Android there is no separate native setup screen yet (docs/ios.md's disc-import
 /// flow, Fat32Image/WiiDisc, is not ported): the launcher always loads, and its own quick-start screens (no disc,
 /// no sign-in) are what a fresh install shows first.
-final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler,
+                                     UIDocumentPickerDelegate {
     private var webView: WKWebView!
     private var bridge: LauncherBridge!
+    /// So `showOpenDialog` (LauncherGame), which only has the bridge, can reach a view controller to present the
+    /// document picker from - the iOS twin of Android's `bridge.activity()`.
+    static weak var current: LauncherViewController?
+    private var pendingPick: ((URL?) -> Void)?
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        LauncherViewController.current = self
         view.backgroundColor = .black
 
         let filesDir = LauncherPaths.filesDir()
@@ -108,6 +115,34 @@ final class LauncherViewController: UIViewController, WKNavigationDelegate, WKUI
     private func presentDolphinSettings() {
         let hosting = UIHostingController(rootView: DolphinSettingsView())
         present(hosting, animated: true)
+    }
+
+    /// The Brawl disc image picker (showOpenDialog, LauncherGame): open in place (not a copy - a disc image is
+    /// multi-GB), so the URL back is security-scoped (DiscImport.run calls startAccessingSecurityScopedResource on
+    /// it). Blocks the calling (bridge) thread until the player picks or backs out, as Android's pickFile does.
+    func pickFile() -> URL? {
+        let sem = DispatchSemaphore(value: 0)
+        var result: URL?
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { sem.signal(); return }
+            self.pendingPick?(nil)  // a picker already open for an older request: it answered nothing, now never will
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false)
+            picker.delegate = self
+            self.pendingPick = { url in result = url; sem.signal() }
+            self.present(picker, animated: true)
+        }
+        sem.wait()
+        return result
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        pendingPick?(urls.first)
+        pendingPick = nil
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        pendingPick?(nil)
+        pendingPick = nil
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
