@@ -262,11 +262,20 @@ function(mkw_configure_product target)
         set(mkw_gate_objdump "objdump")
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND "${Python3_EXECUTABLE}" "${MKW_RUNTIME_SOURCE_DIR}/cmake/expansion_gate.py" "$<TARGET_FILE:${target}>"
-                "${MKW_RUNTIME_SOURCE_DIR}/../generated/base_translation_output.json" "${mkw_gate_objdump}"
-                "${MKW_MAX_EXPANSION}" "${mkw_gate_mode}"
-        VERBATIM)
+    get_target_property(mkw_gate_target_type ${target} TYPE)
+    if(NOT mkw_gate_target_type STREQUAL "STATIC_LIBRARY")
+        # expansion_gate.py's objdump pass wants a single linked Mach-O/ELF image with a flat address space -
+        # meaningless (and fails outright: "start address should be less than stop address") against an unlinked
+        # .a archive of separate object files, which is all `target` is in MKW_IOS_EMBEDDED's STATIC WiiCompiled
+        # (discovered 2026-12-11 trying exactly that). The real check for that case belongs on the final linked
+        # binary this gets linked into (the iOS launcher app) - not yet wired up anywhere, since that linking
+        # doesn't exist yet either.
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${Python3_EXECUTABLE}" "${MKW_RUNTIME_SOURCE_DIR}/cmake/expansion_gate.py" "$<TARGET_FILE:${target}>"
+                    "${MKW_RUNTIME_SOURCE_DIR}/../generated/base_translation_output.json" "${mkw_gate_objdump}"
+                    "${MKW_MAX_EXPANSION}" "${mkw_gate_mode}"
+            VERBATIM)
+    endif()
     target_link_libraries(${target} PRIVATE GekkoNet)
     if(TARGET mkw_brawl_online_core)
         # Brawl Online's core and its region sets (Dolphin's Data/Sys/Rollback) beside the executable.
@@ -445,8 +454,18 @@ endfunction()
 # libmain.so, and WiiCompiled.exe is the small loader in src/product/engine_loader.cpp that selects the engine's CPU variant.
 option(MKW_ENGINE_MODULE "Build the engine as a DLL plus the loader executable" OFF)
 set(MKW_ENGINE_MODULE_NAME "engine_usa" CACHE STRING "Output name of the engine module DLL")
+# MKW_IOS_EMBEDDED: the iOS twin of MKW_ENGINE_MODULE/Android's SHARED branch below - the engine as a static
+# library the launcher app's Xcode project links, exposing main.cpp's EmissaryBridge_Run instead of a standalone
+# main()/SDL_main, since UIApplicationMain (which SDL's own iOS main() chain calls) can only run once per process
+# and the launcher already calls it itself. STATIC, not SHARED: no JNI-style dynamic loading reason to need a
+# dylib here, and it sidesteps the @rpath/codesigning work a dylib needs (see DolphinBridge.dylib's README).
+# Still not linked into any Xcode target - this only makes `WiiCompiled` buildable as that library, on request.
+option(MKW_IOS_EMBEDDED "Build the engine as a static library for in-process embedding in the iOS launcher app, instead of a standalone executable" OFF)
 if(MKW_PLATFORM_ANDROID OR (MKW_PLATFORM_WINDOWS AND MKW_ENGINE_MODULE))
     add_library(WiiCompiled SHARED ${MKW_BASE_REGISTRATION_SOURCES})
+elseif(MKW_IOS_EMBEDDED)
+    add_library(WiiCompiled STATIC ${MKW_BASE_REGISTRATION_SOURCES})
+    target_compile_definitions(mkw_runtime_common PRIVATE MKW_IOS_EMBEDDED)  # main.cpp: EmissaryBridge_Run instead of main()
 else()
     add_executable(WiiCompiled ${MKW_BASE_REGISTRATION_SOURCES})
 endif()
