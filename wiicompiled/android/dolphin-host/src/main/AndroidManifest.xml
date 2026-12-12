@@ -22,6 +22,14 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
+        <!-- The launcher's controller menu > Configure: the controller found set up, then Dolphin's settings for it
+             (DolphinControllersActivity). Nothing of its own on screen. -->
+        <activity
+            android:name="net.brawlonline.emissary.dolphin.DolphinControllersActivity"
+            android:process=":dolphin"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity android:name="org.dolphinemu.dolphinemu.ui.main.MainActivity" android:process=":dolphin"
             android:exported="false" tools:replace="android:exported">
             <intent-filter tools:node="removeAll" />
