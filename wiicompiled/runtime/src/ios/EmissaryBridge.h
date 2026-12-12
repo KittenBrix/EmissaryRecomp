@@ -10,6 +10,11 @@
 // (SDL3's SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, Aurora_SetIOSHostWindowScene in aurora-main/lib/window.cpp).
 #pragma once
 
+// The Swift bridging header parses this as plain Objective-C, not C++ - `bool` isn't a keyword there without
+// this (DolphinBridge.h sidesteps the whole question by using `int` for its booleans instead; stdbool.h is the
+// more direct fix and is valid, harmless to include from C++ too).
+#include <stdbool.h>
+
 #if defined(__GNUC__) || defined(__clang__)
 #define EMISSARY_BRIDGE_EXPORT __attribute__((visibility("default")))
 #else
