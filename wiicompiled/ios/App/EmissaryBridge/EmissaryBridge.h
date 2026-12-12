@@ -1,0 +1,49 @@
+// EmissaryBridge.h - the embedded iOS launcher's entry point into the engine, the iOS twin of
+// brawlonline.net's DolphinBridge.h (same plain-C-ABI reasoning: Swift calls C/C++ directly through a bridging
+// header, no JNI/JVM marshaling involved). Only built when MKW_IOS_EMBEDDED is on (PublicProducts.cmake) - the
+// standalone iOS build (WiiCompiled.app) does not compile this file in at all.
+//
+// Unlike DolphinBridge's many small get/set calls, this bridge is really just one call: EmissaryBridge_Run
+// (main.cpp) already blocks for the whole game session the way RuntimeMain always has, so the launcher needs
+// this wrapped on its own thread, not called directly on the UI thread. See docs/ios.md step 3 and
+// emissaryrecomp_ios_port.md's "Link EmissaryRecomp into the launcher app's process" for the fuller design
+// (SDL3's SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, Aurora_SetIOSHostWindowScene in aurora-main/lib/window.cpp).
+#pragma once
+
+#if defined(__GNUC__) || defined(__clang__)
+#define EMISSARY_BRIDGE_EXPORT __attribute__((visibility("default")))
+#else
+#define EMISSARY_BRIDGE_EXPORT
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Called once, on some unspecified thread (not necessarily the one EmissaryBridge_Start was called from), when
+// the engine's own thread function returns - i.e. the player quit the game and control is returning to the
+// launcher, the same transition Android's GameActivity finishing back to LauncherActivity represents. exit_code
+// is RuntimeMain's return value. The launcher should tear down whatever view it built around the engine's
+// UIWindowScene and bring the launcher's own UI back to the foreground.
+typedef void (*EmissaryBridge_ExitCallback)(int exit_code);
+
+// Starts the engine on its own background thread and returns immediately (never blocks - unlike RuntimeMain, the
+// embedded engine must not block the thread it's started from, since the launcher's own UI keeps running).
+// window_scene: a `(__unsafe_unretained) UIWindowScene*`, passed straight through to
+// Aurora_SetIOSHostWindowScene so SDL creates the engine's window inside it, per
+// SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER - not retained or read by this bridge itself, only forwarded.
+// on_exit: called from the engine thread, right after RuntimeMain returns and before the thread exits - not
+// necessarily back on the caller's thread, so the launcher must hop back to its own UI thread inside this
+// callback before touching any UI.
+// Before calling this, the launcher should have already written this session's launch.env (sd.raw, the boot
+// file, codes, BRAWL_ONLINE_CORE, BRAWL_SD_VOLATILE_WRITES - EmissaryBridge_Run's ApplyIOSEmbeddedLaunchEnvironment
+// reads it from ApplicationDataDirectory(), main.cpp) and whatever disc/card files that env file points at.
+// Returns false (and starts nothing) if a session is already running - only one engine thread at a time.
+EMISSARY_BRIDGE_EXPORT bool EmissaryBridge_Start(void* window_scene, EmissaryBridge_ExitCallback on_exit);
+
+// Whether a session started by EmissaryBridge_Start is still running (its thread hasn't returned yet).
+EMISSARY_BRIDGE_EXPORT bool EmissaryBridge_IsRunning(void);
+
+#ifdef __cplusplus
+}
+#endif

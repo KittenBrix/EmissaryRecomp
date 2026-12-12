@@ -43,6 +43,10 @@ AGENTS.md
 # per wiicompiled/ios/App/DolphinBridge/README.md - not source, and has to match whatever Dolphin commit the app
 # is linked against, so it isn't tracked here either.
 /wiicompiled/ios/App/DolphinBridge/*.dylib
+# libEmissaryRecomp.a: same story, for the engine itself - per wiicompiled/ios/App/EmissaryBridge/README.md, a
+# merged build artifact (WiiCompiled.a plus every static library it depends on) matching a specific engine
+# commit, not source.
+/wiicompiled/ios/App/EmissaryBridge/*.a
 /wiicompiled/Launcher/**/bin/
 /wiicompiled/Launcher/**/obj/
 /launcher/bin/
