@@ -1851,6 +1851,21 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** 
 extern "C" __declspec(dllexport) int SDL_main(int argc, char** argv) {
     return RuntimeMain(argc, argv);
 }
+#elif defined(__APPLE__) && TARGET_OS_IPHONE && defined(MKW_IOS_EMBEDDED)
+// Embedded iOS: the engine runs inside the launcher app's own process, which already called
+// UIApplicationMain itself (as any normal iOS app does) - unlike the standalone branch just
+// below, this build must NOT go through SDL_main.h's main()->UIApplicationMain->SDL_main chain,
+// since UIApplicationMain can only run once per process and the launcher already owns it.
+// Entry point for the launcher's bridge (a future EmissaryBridge.h, the iOS twin of
+// DolphinBridge.h) to call directly on a thread it manages, after handing the engine a
+// UIWindowScene to create its window in - see Aurora_SetIOSHostWindowScene (lib/window.cpp) and
+// SDL3's SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, which lets SDL_CreateWindowWithProperties
+// create its window inside an existing scene instead of making its own UIApplication/UIWindow.
+// Not yet wired into any CMake target or called from anywhere (MKW_IOS_EMBEDDED is never
+// defined yet) - scaffolding for that follow-up, kept beside the standalone branch it mirrors.
+extern "C" __attribute__((visibility("default"))) int EmissaryBridge_Run(int argc, char** argv) {
+    return RuntimeMain(argc, argv);
+}
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
 // iOS has no traditional process entry point of its own: SDL_main.h's macro renames this to
 // SDL_main and supplies the real main(), which calls UIApplicationMain and only then this, from
