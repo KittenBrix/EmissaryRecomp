@@ -52,6 +52,23 @@ final class LauncherTapUITests: XCTestCase {
                 XCTFail("No element labeled '\(label)' appeared within \(Int(Self.kFindTimeout))s")
                 return
             }
+            // The connect-code field is pre-filled from the display name ("KITT"), which is very likely already
+            // taken by another player (a 409 "already taken" conflict just reused it) - type something unique
+            // first so "Confirm code" actually has a chance of succeeding.
+            if label == "Confirm code" {
+                let field = app.textFields.firstMatch
+                if field.waitForExistence(timeout: 5) {
+                    // A plain tap+delete-keys leaves the cursor position (hence what gets deleted) undefined in a
+                    // WKWebView-hosted input; a long press to bring up Select All, then typing over the selection,
+                    // reliably replaces the whole field regardless of cursor position.
+                    field.press(forDuration: 1.2)
+                    let selectAll = app.menuItems["Select All"]
+                    if selectAll.waitForExistence(timeout: 2) { selectAll.tap() }
+                    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                    let unique = String((0..<4).map { _ in letters.randomElement()! })
+                    field.typeText(unique)
+                }
+            }
             attachScreenshot(app, name: "before-tap-\(label)")
             target.tap()
             Thread.sleep(forTimeInterval: Self.kSettleSeconds)
