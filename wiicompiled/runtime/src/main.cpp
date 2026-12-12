@@ -1852,6 +1852,10 @@ extern "C" __declspec(dllexport) int SDL_main(int argc, char** argv) {
     return RuntimeMain(argc, argv);
 }
 #elif defined(__APPLE__) && TARGET_OS_IPHONE && defined(MKW_IOS_EMBEDDED)
+// Only for SDL_SetMainReady below: this branch never defines main() itself, so SDL_main.h's usual
+// main()->SDL_main rename (harmless here either way) stays off to say so.
+#define SDL_MAIN_HANDLED
+#include <SDL3/SDL_main.h>
 namespace {
 // The iOS twin of ApplyAndroidLaunchEnvironment just above (docs/ios.md step 2: "do the same for
 // iOS") - the launcher writes the same NAME=value launch.env shape (BRAWL_ONLINE_CORE,
@@ -1877,15 +1881,18 @@ void ApplyIOSEmbeddedLaunchEnvironment() {
 // UIApplicationMain itself (as any normal iOS app does) - unlike the standalone branch just
 // below, this build must NOT go through SDL_main.h's main()->UIApplicationMain->SDL_main chain,
 // since UIApplicationMain can only run once per process and the launcher already owns it.
-// Entry point for the launcher's bridge (a future EmissaryBridge.h, the iOS twin of
-// DolphinBridge.h) to call directly on a thread it manages, after handing the engine a
-// UIWindowScene to create its window in - see Aurora_SetIOSHostWindowScene (lib/window.cpp) and
-// SDL3's SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, which lets SDL_CreateWindowWithProperties
-// create its window inside an existing scene instead of making its own UIApplication/UIWindow.
-// Not yet wired into any CMake target or called from anywhere (MKW_IOS_EMBEDDED is never
-// defined yet) - scaffolding for that follow-up, kept beside the standalone branch it mirrors.
+// Entry point for the launcher's bridge (EmissaryBridge.h, the iOS twin of DolphinBridge.h) to
+// call directly on a thread it manages, after handing the engine a UIWindowScene to create its
+// window in - see Aurora_SetIOSHostWindowScene (lib/window.cpp) and SDL3's
+// SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, which lets SDL_CreateWindowWithProperties create
+// its window inside an existing scene instead of making its own UIApplication/UIWindow.
 extern "C" __attribute__((visibility("default"))) int EmissaryBridge_Run(int argc, char** argv) {
     ApplyIOSEmbeddedLaunchEnvironment();
+    // SDL_main.h's macro chain (main()->UIApplicationMain->SDL_main) is what normally calls this for us - skipped
+    // here on purpose (the launcher already owns UIApplicationMain), so SDL_Init refuses otherwise ("did you
+    // include SDL_main.h in the file containing your main() function?", seen on device as every Play attempt
+    // instantly exiting with no crash log: aurora_initialize's SDL_Init failed before anything else started).
+    SDL_SetMainReady();
     return RuntimeMain(argc, argv);
 }
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
