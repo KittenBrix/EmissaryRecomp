@@ -58,11 +58,53 @@ targets:
         LD_RUNPATH_SEARCH_PATHS:
           - '$(inherited)'
           - '@executable_path/Frameworks'
+        # Xcode's Debug-build acceleration links the real code into BrawlOnlineLauncher.debug.dylib behind a thin
+        # executable stub - harmless for a pure-Swift/ObjC app, but it broke the embedded-engine link: Apple's
+        # ld64 only synthesizes ___executable_start for a true MH_EXECUTE output, not MH_DYLIB, and
+        # libEmissaryRecomp.a's HLE code (unity_gx_bridge_cxx.cxx.o) references it directly. Forcing a real
+        # executable here fixes that.
+        ENABLE_DEBUG_DYLIB: NO
+        # The same allowance PublicProducts.cmake's own link step gives WiiCompiled when it's a real executable
+        # (the `foreach(weak_symbol ...)` loop, "ld64 wants each named" - ELF/Horizon leave these null by
+        # themselves, but ld64 doesn't unless told): the linker script's symbol, the PGO runtime, and EABI
+        # translations only a vanilla (non-MKW_EABI_REGS) build leaves unresolved. CMake's own loop never runs
+        # for this build - WiiCompiled links as a static library now (MKW_IOS_EMBEDDED), which has no link step
+        # of its own; this app's own final link is where it actually matters, so the same flags have to live here.
+        OTHER_LDFLAGS:
+          - '$(inherited)'
+          - '-Wl,-U,___executable_start'
+          - '-Wl,-U,___llvm_profile_write_file'
+          - '-Wl,-U,_func_8002E44C_eabi'
+          - '-Wl,-U,_func_8002EB88_eabi'
+          - '-Wl,-U,_func_801A81D4_eabi'
+          - '-Wl,-U,_func_801D7AE4_eabi'
+          - '-Wl,-U,_func_80282CD4_eabi'
+          - '-Wl,-U,_func_80283524_eabi'
+          - '-Wl,-U,_func_80285A6C_eabi'
+          - '-Wl,-U,_func_803F6150_eabi'
     dependencies:
       - framework: DolphinBridge/libdolphinbridge.dylib
         embed: true
         codeSignOnCopy: true
       - framework: EmissaryBridge/libEmissaryRecomp.a
+      # libEmissaryRecomp.a is a raw libtool merge of SDL3 and its own dependencies (README.md in that folder) -
+      # a plain archive merge keeps every object file but drops the CMake-level INTERFACE_LINK_LIBRARIES that
+      # would normally carry these system frameworks/libraries along automatically when SDL3 is linked through
+      # CMake (as the standalone WiiCompiled.app is). This is SDL3's own iOS framework list
+      # (_deps/sdl-src/CMakeLists.txt's uikit block) plus zlib/bzip2/iconv/libc++, which several of the engine's
+      # own file formats (PNG/FreeType/disc images/replays) and C++ exception handling need directly.
+      - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
+      - sdk: AudioToolbox.framework
+      - sdk: GameController.framework
+      - sdk: CoreBluetooth.framework
+      - sdk: CoreMotion.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreVideo.framework
+      - sdk: libz.tbd
+      - sdk: libbz2.tbd
+      - sdk: libiconv.tbd
+      - sdk: libc++.tbd
   # Not product UI tests - a throwaway harness so screenshots of the Dolphin settings screen can be captured
   # without a human tapping the Simulator (XCUITest's automation session, unlike System Events UI scripting,
   # needs no Accessibility permission grant). See UITests/DolphinSettingsUITests.swift.

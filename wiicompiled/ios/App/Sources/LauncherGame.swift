@@ -186,10 +186,29 @@ enum LauncherGame {
             return .object(["success": .bool(true)])
         }
 
-        // --- Play: EmissaryRecomp isn't linked into this build of the app yet (docs/ios.md step 3) --------------
+        // --- Play: EmissaryRecomp, embedded in this process (docs/ios.md step 3; EmissaryBridge.h) --------------
         bridge.handle("launchNetplayDolphin") { _ in
-            throw LauncherBridgeError.failed(
-                "ENOSYS", "EmissaryRecomp isn't linked into this build of the app yet.")
+            if !DiscImport.imported() {
+                throw LauncherBridgeError.failed("EINVAL", "Import your Brawl disc first: Settings > Game > Brawl Disc Image.")
+            }
+            if EmissaryBridge_IsRunning() {
+                throw LauncherBridgeError.failed("EBUSY", "A game is already running.")
+            }
+            guard let scene = LauncherViewController.current?.view.window?.windowScene else {
+                throw LauncherBridgeError.failed("EIO", "no window scene to start the game in")
+            }
+            // Offline solo play only, for now - the online case (Online.prepareLaunch's BRAWL_ONLINE_CORE/
+            // BRAWL_SD_VOLATILE_WRITES/BRAWL_ONLINE_SYS_DIR, codes install, NAND swap) is not ported yet; this
+            // matches Android's own offline branch, which writes nothing beyond the header comment either.
+            let env = "# written by the app at each start (LauncherGame.swift)\n"
+            try env.write(to: GameActivity.dataDir.appendingPathComponent("launch.env"), atomically: true, encoding: .utf8)
+            let scenePointer = Unmanaged.passUnretained(scene).toOpaque()
+            guard EmissaryBridge_Start(scenePointer, { exitCode in
+                DispatchQueue.main.async { LauncherGame.handleEmissaryExit(Int(exitCode)) }
+            }) else {
+                throw LauncherBridgeError.failed("EBUSY", "A game is already running.")
+            }
+            return .object(["status": .string("started")])
         }
         bridge.handle("android:playback") { _ in
             throw LauncherBridgeError.failed(
@@ -231,8 +250,19 @@ enum LauncherGame {
         return URL(fileURLWithPath: online).appendingPathComponent("user.json")
     }
 
-    /// No game process exists on iOS yet: always idle (android:gameRunning's precomputed value, LauncherViewController).
-    static func gameRunning() -> Bool { false }
+    /// android:gameRunning's precomputed value (LauncherViewController): whether EmissaryBridge_Start's thread
+    /// is still running a session.
+    static func gameRunning() -> Bool { EmissaryBridge_IsRunning() }
+
+    /// EmissaryBridge_Start's on_exit callback, already hopped to the main thread: the game quit (the player
+    /// backed out to the title/options and chose to close, or the engine crashed) and control is back with the
+    /// launcher - the iOS twin of Android's GameActivity finishing back to LauncherActivity. Nothing to push to
+    /// the page: launcher/src/mobile/game.ts's gameRunning() polls android:gameRunning (-> gameRunning() above)
+    /// rather than listening for a close event, so nothing more is needed for the page to see the game stopped
+    /// next time it asks - this just logs, for debugging an unexpected exit.
+    private static func handleEmissaryExit(_ exitCode: Int) {
+        NSLog("EmissaryBridge: game session ended (exit code %d)", exitCode)
+    }
 
     /// dolphin/emissary/types.ts EmissaryState: EmissaryRecomp is this app, built in (not yet linked, but shipped
     /// with it rather than downloaded, unlike Android's add-on).
