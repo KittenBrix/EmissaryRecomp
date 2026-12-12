@@ -44,8 +44,16 @@ final class DolphinGamepad {
 
     private DolphinGamepad() {}
 
+    /** What setUp found: the adapter, a gamepad, or nothing (the touch controls). */
+    enum Found { ADAPTER, PAD, NONE }
+
     /** Before NativeConfig.save of the base layer (DolphinPlayActivity.applySettings). */
     static void setUp(Context c) {
+        setUpNow(c);
+    }
+
+    /** setUp, saying what it found (DolphinControllersActivity opens the settings for it). */
+    static Found setUpNow(Context c) {
         final SharedPreferences prefs = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         final boolean adapter = hasGcAdapter(c);
         final String pad = adapter ? null : gamepadName();
@@ -75,6 +83,7 @@ final class DolphinGamepad {
         }
 
         if (pad != null) mapPort1(pad);
+        return adapter ? Found.ADAPTER : pad != null ? Found.PAD : Found.NONE;
     }
 
     private static boolean hasGcAdapter(Context c) {

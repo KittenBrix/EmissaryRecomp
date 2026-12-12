@@ -205,6 +205,17 @@ final class LauncherGame {
             return success();
         });
 
+        // The Games page's controller menu > Configure (mods_configureControllers; the desktop opens Dolphin's
+        // Controllers window): the controller found now set up with its buttons guessed, then Dolphin's settings for
+        // it, to change any of them (DolphinControllersActivity, in Dolphin's process).
+        bridge.handle("android:configureControllers", p -> {
+            requireDolphin(c);
+            configuring = true;
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(
+                    new Intent().setClassName(c, DolphinEngine.CONTROLLERS_ACTIVITY)));
+            return success();
+        });
+
         // Settings > Dolphin's other buttons (dolphin/setup.ts on the desktop), for the Dolphin in this app.
         // Open Settings Folder: Dolphin's User data screen (where its folder is, open in the Files app).
         bridge.handle("openDolphinSettingsFolder", p -> {
