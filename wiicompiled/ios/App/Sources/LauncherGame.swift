@@ -197,10 +197,7 @@ enum LauncherGame {
             guard let scene = LauncherViewController.current?.view.window?.windowScene else {
                 throw LauncherBridgeError.failed("EIO", "no window scene to start the game in")
             }
-            // Offline solo play only, for now - the online case (Online.prepareLaunch's BRAWL_ONLINE_CORE/
-            // BRAWL_SD_VOLATILE_WRITES/BRAWL_ONLINE_SYS_DIR, codes install, NAND swap) is not ported yet; this
-            // matches Android's own offline branch, which writes nothing beyond the header comment either.
-            let env = "# written by the app at each start (LauncherGame.swift)\n"
+            let env = try Online.prepareLaunch()
             try env.write(to: GameActivity.dataDir.appendingPathComponent("launch.env"), atomically: true, encoding: .utf8)
             let scenePointer = Unmanaged.passUnretained(scene).toOpaque()
             guard EmissaryBridge_Start(scenePointer, { exitCode in
