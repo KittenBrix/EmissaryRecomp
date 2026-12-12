@@ -58,10 +58,21 @@ import java.util.regex.Pattern;
  *
  * A copy signed with the debug key (a local build) can't take a release over it: it is told about a new release once
  * and pointed to the release's page.
+ *
+ * Matchmaking holds a phone to the desktop's newest release, so between a desktop release and its Android build the
+ * app can't play online. When there is no newer release, the check also reads the desktop's feed (DESKTOP_FEED):
+ * while the desktop is ahead of this app, the player is told once per desktop version why online play waits, and the
+ * releases are read again every CHECK_SOON_MS while the launcher shows, so the Android build (which the release
+ * workflow publishes, docs/android-hooks-updater.md in brawlonline.net) downloads as soon as it is out.
  */
 final class AppUpdate {
     static final String TAG = "EmissaryUpdate";
     private static final long CHECK_EVERY_MS = 15 * 60 * 1000;
+    /** While the desktop is ahead of this app: its Android build is on its way. */
+    private static final long CHECK_SOON_MS = 2 * 60 * 1000;
+    private static final String DESKTOP_FEED = "https://brawlonline.net/updates/launcher/latest.yml";
+    private static final Pattern FEED_VERSION = Pattern.compile("(?m)^version:\\s*[\"']?(\\d+\\.\\d+\\.\\d+)");
+    private static final Pattern VERSION = Pattern.compile("^(\\d+)\\.(\\d+)\\.(\\d+)");
     private static final String APK_SUFFIX = "-Android-arm64.apk";
     private static final Pattern RELEASE_TAG = Pattern.compile("^android-v(\\d{1,3})\\.(\\d{1,2})\\.(\\d{1,2})(?:-(\\d{1,2}))?$");
     private static final String PREFS = "app_update";
@@ -94,6 +105,7 @@ final class AppUpdate {
     private Release release;     // the newest release found, while it is newer than this app
     private File apk;            // its verified download (READY)
     private String declined;     // the tag the player put off this time the app runs
+    private String desktopAhead; // the desktop's version while it is newer than this app and no release matches it
     private boolean askedPermission;
     private AlertDialog dialog;
 
@@ -113,14 +125,23 @@ final class AppUpdate {
         }
         if (state != State.IDLE) return;
         final long now = android.os.SystemClock.elapsedRealtime();
-        if (lastCheck != 0 && now - lastCheck < CHECK_EVERY_MS) return;
+        final long every = desktopAhead != null ? CHECK_SOON_MS : CHECK_EVERY_MS;
+        if (lastCheck != 0 && now - lastCheck < every) return;
         lastCheck = now;
         check();
     }
 
     void onPause() {
         resumed = false;
+        main.removeCallbacks(checkSoon);
     }
+
+    /** While the desktop is ahead and the launcher shows: the releases again in CHECK_SOON_MS. */
+    private final Runnable checkSoon = () -> {
+        if (!resumed || state != State.IDLE || activity.isFinishing()) return;
+        lastCheck = android.os.SystemClock.elapsedRealtime();
+        check();
+    };
 
     void onDestroy() {
         if (dialog != null) dialog.dismiss();
@@ -133,13 +154,20 @@ final class AppUpdate {
         state = State.CHECKING;
         new Thread(() -> {
             Release found = null;
+            boolean read = false;
             try {
                 found = newest(BuildConfig.UPDATE_FEED);
+                read = true;
             } catch (Exception e) {
                 Log.w(TAG, "releases unread (" + BuildConfig.UPDATE_FEED + "): " + e);
             }
+            final String ahead = found == null && read ? desktopAhead() : null;
             final Release r = found;
-            main.post(() -> onChecked(r));
+            main.post(() -> {
+                desktopAhead = ahead;
+                onChecked(r);
+                if (ahead != null) desktopAhead(ahead);
+            });
         }, "app-update-check").start();
     }
 
@@ -177,6 +205,44 @@ final class AppUpdate {
         Log.i(TAG, "newest release: " + (best == null ? "none" : best.tag + " (" + best.versionCode + ")")
                 + ", this app " + installed);
         return best != null && best.versionCode > installed ? best : null;
+    }
+
+    /** The desktop's version when it is newer than this app's Brawl Online version (its versionName), else null. */
+    private String desktopAhead() {
+        try {
+            final Matcher feed = FEED_VERSION.matcher(new String(get(DESKTOP_FEED, 1 << 16), StandardCharsets.UTF_8));
+            if (!feed.find()) return null;
+            final String desktop = feed.group(1);
+            final String mine = installedInfo(0).versionName;
+            final long d = versionNumber(desktop);
+            final long m = versionNumber(mine);
+            Log.i(TAG, "desktop " + desktop + ", this app " + mine);
+            return d > 0 && m > 0 && d > m ? desktop : null;
+        } catch (Exception e) {
+            Log.w(TAG, "desktop feed unread: " + e);
+            return null;
+        }
+    }
+
+    /** major.minor.patch at the start of `version` as one number (major*10000 + minor*100 + patch); 0: not one. */
+    static long versionNumber(String version) {
+        final Matcher m = VERSION.matcher(version == null ? "" : version);
+        if (!m.find()) return 0;
+        return Long.parseLong(m.group(1)) * 10000 + Long.parseLong(m.group(2)) * 100 + Long.parseLong(m.group(3));
+    }
+
+    /** The desktop is ahead (no release matches it yet): said once per desktop version; the releases read again soon. */
+    private void desktopAhead(String desktop) {
+        main.removeCallbacks(checkSoon);
+        if (resumed) main.postDelayed(checkSoon, CHECK_SOON_MS);
+        if (desktop.equals(prefs.getString("told_desktop", null))) return;
+        prefs.edit().putString("told_desktop", desktop).apply();
+        show(new AlertDialog.Builder(activity)
+                .setTitle("Brawl Online " + desktop + " is out")
+                .setMessage("Matchmaking takes this phone again once BrawlOnline " + desktop + " for Android is out. "
+                        + "It's on its way: the app gets it as soon as it's published (by itself on Wi-Fi) and then "
+                        + "asks to install it.")
+                .setPositiveButton("OK", null));
     }
 
     /** android.yml's versionCode of a release tag: major*1000000 + minor*10000 + patch*100 + build. 0: not one. */
