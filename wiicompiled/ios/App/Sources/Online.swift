@@ -92,8 +92,9 @@ enum Online {
     /// reads it at EmissaryBridge_Run; Os.setenv has no iOS equivalent worth adding since nothing in this
     /// process needs these variables except the engine thread EmissaryBridge_Start spawns, which reads the file
     /// itself before main() looks at getenv).
-    static func prepareLaunch() throws -> String {
+    static func prepareLaunch(replayComm: String? = nil) throws -> String {
         let online = active()
+        let playback = online && replayComm.map { !$0.isEmpty } ?? false
         let boot: URL? = nil  // no mod/Netplay-Launcher boot file support yet - see the comment above.
         try installCodes(online: online, boot: boot)
         try swapNand(online: online)
@@ -104,6 +105,7 @@ enum Online {
             env += "BRAWL_ONLINE_CORE=\(userDir.path)\n"
             env += "BRAWL_SD_VOLATILE_WRITES=1\n"
             env += "BRAWL_ONLINE_SYS_DIR=\(sysDir.path)\n"
+            if playback { env += "BRAWL_ONLINE_REPLAY_COMM=\(replayComm!)\n" }
         }
         let debugEnv = GameActivity.dataDir.appendingPathComponent("debug.env")
         if let text = try? String(contentsOf: debugEnv, encoding: .utf8) {

@@ -191,25 +191,19 @@ enum LauncherGame {
             if !DiscImport.imported() {
                 throw LauncherBridgeError.failed("EINVAL", "Import your Brawl disc first: Settings > Game > Brawl Disc Image.")
             }
-            if EmissaryBridge_IsRunning() {
-                throw LauncherBridgeError.failed("EBUSY", "A game is already running.")
-            }
-            guard let scene = LauncherViewController.current?.view.window?.windowScene else {
-                throw LauncherBridgeError.failed("EIO", "no window scene to start the game in")
-            }
-            let env = try Online.prepareLaunch()
-            try env.write(to: GameActivity.dataDir.appendingPathComponent("launch.env"), atomically: true, encoding: .utf8)
-            let scenePointer = Unmanaged.passUnretained(scene).toOpaque()
-            guard EmissaryBridge_Start(scenePointer, { exitCode in
-                DispatchQueue.main.async { LauncherGame.handleEmissaryExit(Int(exitCode)) }
-            }) else {
-                throw LauncherBridgeError.failed("EBUSY", "A game is already running.")
-            }
+            try LauncherGame.startEmissary(replayComm: nil)
             return .object(["status": .string("started")])
         }
-        bridge.handle("android:playback") { _ in
-            throw LauncherBridgeError.failed(
-                "ENOSYS", "Replays and spectating need EmissaryRecomp, which isn't linked into this build of the app yet.")
+        // A replay's comm file (the same security check Android's does: it must be under this app's own files,
+        // never an arbitrary path the page might pass).
+        bridge.handle("android:playback") { p in
+            let comm = URL(fileURLWithPath: p.optString("comm")).standardizedFileURL
+            let filesDir = LauncherPaths.filesDir().standardizedFileURL
+            guard comm.path.hasPrefix(filesDir.path + "/") else {
+                throw LauncherBridgeError.failed("EPERM", "the comm file is outside the app's files")
+            }
+            try LauncherGame.startEmissary(replayComm: comm.path)
+            return .object(["success": .bool(true)])
         }
         bridge.handle("android:closeGame") { _ in .object(["success": .bool(true)]) }
         // The launcher is in front while nothing runs, so nothing reaches a running game.
@@ -259,6 +253,23 @@ enum LauncherGame {
     /// next time it asks - this just logs, for debugging an unexpected exit.
     private static func handleEmissaryExit(_ exitCode: Int) {
         NSLog("EmissaryBridge: game session ended (exit code %d)", exitCode)
+    }
+
+    /// The common part of launchNetplayDolphin and android:playback: both just differ in whether there's a
+    /// replay to pass along, as Online.prepareLaunch's own replayComm parameter already does on Android.
+    private static func startEmissary(replayComm: String?) throws {
+        if EmissaryBridge_IsRunning() { throw LauncherBridgeError.failed("EBUSY", "A game is already running.") }
+        guard let scene = LauncherViewController.current?.view.window?.windowScene else {
+            throw LauncherBridgeError.failed("EIO", "no window scene to start the game in")
+        }
+        let env = try Online.prepareLaunch(replayComm: replayComm)
+        try env.write(to: GameActivity.dataDir.appendingPathComponent("launch.env"), atomically: true, encoding: .utf8)
+        let scenePointer = Unmanaged.passUnretained(scene).toOpaque()
+        guard EmissaryBridge_Start(scenePointer, { exitCode in
+            DispatchQueue.main.async { LauncherGame.handleEmissaryExit(Int(exitCode)) }
+        }) else {
+            throw LauncherBridgeError.failed("EBUSY", "A game is already running.")
+        }
     }
 
     /// dolphin/emissary/types.ts EmissaryState: EmissaryRecomp is this app, built in (not yet linked, but shipped
