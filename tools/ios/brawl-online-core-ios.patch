@@ -1,5 +1,5 @@
 diff --git a/core/compat/src/Compat.cpp b/core/compat/src/Compat.cpp
-index 85145822a..dc45a0d1d 100644
+index 8514582..dc45a0d 100644
 --- a/core/compat/src/Compat.cpp
 +++ b/core/compat/src/Compat.cpp
 @@ -10,6 +10,10 @@
@@ -29,7 +29,7 @@ index 85145822a..dc45a0d1d 100644
    File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
    File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
 diff --git a/core/include/BrawlOnline/Config/OnlineSettings.h b/core/include/BrawlOnline/Config/OnlineSettings.h
-index b3adc25d3..fa7c359c9 100644
+index b3adc25..fa7c359 100644
 --- a/core/include/BrawlOnline/Config/OnlineSettings.h
 +++ b/core/include/BrawlOnline/Config/OnlineSettings.h
 @@ -60,6 +60,12 @@ extern const Info<int> ONLINE_INPUT_DELAY;
@@ -46,7 +46,7 @@ index b3adc25d3..fa7c359c9 100644
  // zeroes the music volume every frame (docs/gameplay-rollback-status.md, Phase 20).
  extern const Info<bool> ONLINE_MUSIC;
 diff --git a/core/include/BrawlOnline/Online/Chat.h b/core/include/BrawlOnline/Online/Chat.h
-index 901187055..444e7e92e 100644
+index 9011870..444e7e9 100644
 --- a/core/include/BrawlOnline/Online/Chat.h
 +++ b/core/include/BrawlOnline/Online/Chat.h
 @@ -68,6 +68,7 @@ struct Member
@@ -58,7 +58,7 @@ index 901187055..444e7e92e 100644
  };
  
 diff --git a/core/include/BrawlOnline/Online/RoomMessages.h b/core/include/BrawlOnline/Online/RoomMessages.h
-index 122a3d8ba..ceece1ba2 100644
+index 122a3d8..ceece1b 100644
 --- a/core/include/BrawlOnline/Online/RoomMessages.h
 +++ b/core/include/BrawlOnline/Online/RoomMessages.h
 @@ -286,7 +286,8 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
@@ -72,7 +72,7 @@ index 122a3d8ba..ceece1ba2 100644
  {
    Poll = 0,
 diff --git a/core/include/BrawlOnline/Online/User.h b/core/include/BrawlOnline/Online/User.h
-index fa10bf283..192d10af1 100644
+index fa10bf2..192d10a 100644
 --- a/core/include/BrawlOnline/Online/User.h
 +++ b/core/include/BrawlOnline/Online/User.h
 @@ -40,17 +40,36 @@ constexpr char APP_VERSION[] = "0.1.0";
@@ -114,7 +114,7 @@ index fa10bf283..192d10af1 100644
  // Missing or non-numeric parts count as 0; a pre-release sorts before the release.
  int CompareVersions(const std::string& a, const std::string& b);
 diff --git a/core/src/Config/OnlineSettings.cpp b/core/src/Config/OnlineSettings.cpp
-index dbf994b34..0ed9e01a8 100644
+index dbf994b..0ed9e01 100644
 --- a/core/src/Config/OnlineSettings.cpp
 +++ b/core/src/Config/OnlineSettings.cpp
 @@ -47,6 +47,7 @@ const Info<std::string> ONLINE_MM_HOST6{{System::Main, "Online", "MatchmakingHos
@@ -126,7 +126,7 @@ index dbf994b34..0ed9e01a8 100644
  const Info<bool> ONLINE_MUSIC{{System::Main, "Online", "Music"}, true};
  const Info<bool> ONLINE_POTATO_MODE{{System::Main, "Online", "PotatoMode"}, false};
 diff --git a/core/src/Online/Chat.cpp b/core/src/Online/Chat.cpp
-index a07df1afd..7853b84ed 100644
+index a07df1a..7853b84 100644
 --- a/core/src/Online/Chat.cpp
 +++ b/core/src/Online/Chat.cpp
 @@ -83,6 +83,7 @@ struct MemberState
@@ -172,7 +172,7 @@ index a07df1afd..7853b84ed 100644
      v.members.push_back(std::move(out));
    }
 diff --git a/core/src/Online/Matchmaking.cpp b/core/src/Online/Matchmaking.cpp
-index b49bc263c..8d103f7f4 100644
+index b49bc26..8d103f7 100644
 --- a/core/src/Online/Matchmaking.cpp
 +++ b/core/src/Online/Matchmaking.cpp
 @@ -945,6 +945,11 @@ void Matchmaking::StartMatchmaking()
@@ -188,7 +188,7 @@ index b49bc263c..8d103f7f4 100644
    const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
    request["engine"] = picojson::value(engine.name);
 diff --git a/core/src/Online/RoomMessages.cpp b/core/src/Online/RoomMessages.cpp
-index bb84d7566..e4a002963 100644
+index bb84d75..e4a0029 100644
 --- a/core/src/Online/RoomMessages.cpp
 +++ b/core/src/Online/RoomMessages.cpp
 @@ -861,7 +861,8 @@ Message Parse(const std::string& packet)
@@ -211,7 +211,7 @@ index bb84d7566..e4a002963 100644
    o["gameAlive"] = picojson::value(true);
    // ... and plays a 2v2 party's pair room (docs/design/2v2.md, "The pair room").
 diff --git a/core/src/Online/Rooms.cpp b/core/src/Online/Rooms.cpp
-index a23d35c75..97cb014d8 100644
+index a23d35c..97cb014 100644
 --- a/core/src/Online/Rooms.cpp
 +++ b/core/src/Online/Rooms.cpp
 @@ -907,6 +907,38 @@ void PollJoinRequest()
@@ -270,8 +270,101 @@ index a23d35c75..97cb014d8 100644
        InputView::PollLauncherFile(OnlineDir());
        Chat::PollLauncherFile(OnlineDir());
        Ranked::PollLauncherFile(OnlineDir());
+diff --git a/core/standalone/CMakeLists.txt b/core/standalone/CMakeLists.txt
+index 9347312..a06f82a 100644
+--- a/core/standalone/CMakeLists.txt
++++ b/core/standalone/CMakeLists.txt
+@@ -61,7 +61,7 @@ endif()
+ if(NOT TARGET ZLIB::ZLIB)
+   add_subdirectory("${BO_EXT}/zlib-ng" "${CMAKE_CURRENT_BINARY_DIR}/ext/zlib-ng" EXCLUDE_FROM_ALL)
+ endif()
+-if(NOT TARGET Miniupnpc::miniupnpc)
++if(NOT TARGET Miniupnpc::miniupnpc AND NOT (CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+   add_subdirectory("${BO_EXT}/miniupnpc" "${CMAKE_CURRENT_BINARY_DIR}/ext/miniupnpc" EXCLUDE_FROM_ALL)
+ endif()
+ if(NOT TARGET MbedTLS::mbedtls AND NOT TARGET mbedtls)
+@@ -107,7 +107,6 @@ set(BO_COMMON_SOURCES
+   IniFile.cpp
+   Logging/LogManager.cpp
+   MsgHandler.cpp
+-  NatPmp.cpp
+   Random.cpp
+   SocketContext.cpp
+   Network.cpp
+@@ -115,9 +114,14 @@ set(BO_COMMON_SOURCES
+   Thread.cpp
+   TimeUtil.cpp
+   Timer.cpp
+-  UPnP.cpp
+   Version.cpp
+ )
++if(NOT (CMAKE_SYSTEM_NAME STREQUAL "iOS"))
++  # NatPmp.cpp's GetBestRoute wants net/route.h, which Apple's iOS SDK does not ship (macOS's does);
++  # iOS apps have no router-level UPnP/NAT-PMP access either. Every USE_UPNP use elsewhere is already
++  # optional (#ifdef-guarded), so this and the USE_UPNP define below just leave it out on iOS.
++  list(APPEND BO_COMMON_SOURCES NatPmp.cpp UPnP.cpp)
++endif()
+ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+   list(APPEND BO_COMMON_SOURCES x64CPUDetect.cpp)
+ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+@@ -188,9 +192,12 @@ target_include_directories(brawl_online_common PUBLIC
+   "${BO_EXT}/picojson"
+ )
+ target_compile_definitions(brawl_online_common PUBLIC
+-  _ARCH_64=1 BRAWL_ONLINE_STANDALONE=1 USE_UPNP=1
++  _ARCH_64=1 BRAWL_ONLINE_STANDALONE=1
+   DATA_DIR="./"
+ )
++if(NOT (CMAKE_SYSTEM_NAME STREQUAL "iOS"))
++  target_compile_definitions(brawl_online_common PUBLIC USE_UPNP=1)
++endif()
+ if(WIN32)
+   target_compile_definitions(brawl_online_common PUBLIC
+     NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00
+@@ -200,7 +207,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+   target_compile_definitions(brawl_online_common PUBLIC _M_X86_64=1)
+ endif()
+ target_link_libraries(brawl_online_common PUBLIC fmt::fmt enet::enet
+-  PRIVATE CURL::libcurl Miniupnpc::miniupnpc ZLIB::ZLIB mbedtls sfml-network sfml-system)
++  PRIVATE CURL::libcurl ZLIB::ZLIB mbedtls sfml-network sfml-system)
++if(NOT (CMAKE_SYSTEM_NAME STREQUAL "iOS"))
++  target_link_libraries(brawl_online_common PRIVATE Miniupnpc::miniupnpc)
++endif()
+ if(WIN32)
+   # qwave: Online/MatchQoS.cpp marks a match's traffic as voice (qWAVE).
+   target_link_libraries(brawl_online_common PUBLIC ws2_32 iphlpapi winmm shlwapi bcrypt qwave)
+@@ -308,8 +318,10 @@ if(BRAWL_ONLINE_DOLPHIN_INPUT)
+       ControllerInterface/ForceFeedback/ForceFeedbackDevice.cpp
+       ControllerInterface/XInput/XInput.cpp
+     )
+-  elseif(APPLE)
++  elseif(APPLE AND NOT (CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+     # Dolphin's macOS keyboard and mouse ("Quartz/0/Keyboard & Mouse" in GCPadNew.ini), Objective-C++.
++    # Carbon and Quartz's CGKeyCode/CGMouseButton events do not exist on iOS; SDL (BRAWL_ONLINE_SDL3_TARGET)
++    # is this build's input there instead.
+     list(APPEND BO_INPUT_SOURCES
+       ControllerInterface/Quartz/Quartz.mm
+       ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
+@@ -343,7 +355,7 @@ if(BRAWL_ONLINE_DOLPHIN_INPUT)
+     # MSVC's xinput.h names the DLL (Windows 8 and later); MinGW's does not.
+     set_source_files_properties("${BO_IC}/ControllerInterface/XInput/XInput.cpp" PROPERTIES
+       COMPILE_DEFINITIONS "XINPUT_DLL=L\"xinput1_4.dll\"")
+-  elseif(APPLE)
++  elseif(APPLE AND NOT (CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+     # Compiled as C++ told it is Objective-C++: enabling the OBJCXX language here, inside a parent's build, made
+     # CMake compile the parent's SDL Objective-C files with C++ options.
+     set_source_files_properties("${BO_IC}/ControllerInterface/Quartz/Quartz.mm"
+@@ -351,6 +363,8 @@ if(BRAWL_ONLINE_DOLPHIN_INPUT)
+       LANGUAGE CXX COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
+     target_link_libraries(brawl_online_dolphin_input PUBLIC
+       "-framework Cocoa" "-framework Carbon" "-framework CoreFoundation" "-framework QuartzCore")
++  elseif(APPLE)
++    target_link_libraries(brawl_online_dolphin_input PUBLIC "-framework CoreFoundation")
+   endif()
+   if(BRAWL_ONLINE_SDL3_TARGET)
+     target_link_libraries(brawl_online_dolphin_input PUBLIC ${BRAWL_ONLINE_SDL3_TARGET})
 diff --git a/core/ui/include/BrawlOnline/UI/OnlineChatUI.h b/core/ui/include/BrawlOnline/UI/OnlineChatUI.h
-index 5973bd3b0..ac02db9eb 100644
+index 5973bd3..ac02db9 100644
 --- a/core/ui/include/BrawlOnline/UI/OnlineChatUI.h
 +++ b/core/ui/include/BrawlOnline/UI/OnlineChatUI.h
 @@ -78,6 +78,7 @@ struct TestFrame
@@ -283,7 +376,7 @@ index 5973bd3b0..ac02db9eb 100644
    // rows), what is selected (as Copy takes it), and the lines' right-click menu's Copy item.
    struct Text
 diff --git a/core/ui/src/OnlineChatUI.cpp b/core/ui/src/OnlineChatUI.cpp
-index 469a53dda..5b9d7bbdb 100644
+index 469a53d..5b9d7bb 100644
 --- a/core/ui/src/OnlineChatUI.cpp
 +++ b/core/ui/src/OnlineChatUI.cpp
 @@ -478,6 +478,38 @@ void NameButton(std::string_view text, ImU32 color, const std::string& uid, bool
@@ -353,3 +446,113 @@ index 469a53dda..5b9d7bbdb 100644
      NameButton(m.name, ColorOf(m.color), m.uid, true, ImGui::GetStyle().FramePadding.y);
      if (m.hidden || !m.has_key)
      {
+diff --git a/dolphin/Source/Core/Common/FileUtil.cpp b/dolphin/Source/Core/Common/FileUtil.cpp
+index fc030aa..089374e 100644
+--- a/dolphin/Source/Core/Common/FileUtil.cpp
++++ b/dolphin/Source/Core/Common/FileUtil.cpp
+@@ -21,11 +21,12 @@
+ #include "Common/CommonFuncs.h"
+ #include "Common/CommonPaths.h"
+ #include "Common/CommonTypes.h"
+-#ifdef ANDROID
+-#include "Common/Assert.h"
+-#endif
+ #ifdef __APPLE__
+ #include "Common/DynamicLibrary.h"
++#include <TargetConditionals.h>
++#endif
++#if defined(ANDROID) || (defined(__APPLE__) && TARGET_OS_IPHONE)
++#include "Common/Assert.h"
+ #endif
+ #include "Common/IOFile.h"
+ #include "Common/Logging/Log.h"
+@@ -65,8 +66,10 @@ namespace fs = std::filesystem;
+ 
+ namespace File
+ {
+-#ifdef ANDROID
++#if defined(ANDROID) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+ static std::string s_android_sys_directory;
++#endif
++#ifdef ANDROID
+ static std::string s_android_driver_directory;
+ static std::string s_android_lib_directory;
+ #endif
+@@ -771,7 +774,14 @@ static std::string CreateSysDirectoryPath()
+ 
+   std::string sys_directory;
+ 
+-#if defined(__APPLE__) && defined(BRAWL_ONLINE_STANDALONE)
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++  // iOS has no "beside the executable" the way the macOS branch below walks to (no Contents/MacOS):
++  // EmissaryRecomp's app ships Sys/ in its bundle's Resources and names it in BRAWL_ONLINE_SYS_DIR
++  // (InitCompat, core/compat/src/Compat.cpp), which SetSysDirectory below stores.
++  sys_directory = s_android_sys_directory + DIR_SEP;
++  ASSERT_MSG(COMMON, !s_android_sys_directory.empty(),
++             "Sys directory has not been set");
++#elif defined(__APPLE__) && defined(BRAWL_ONLINE_STANDALONE)
+   // Brawl Online's core in EmissaryRecomp: Sys/ is beside the program as on Windows and Linux, or
+   // beside the Emissary.app it runs from (<dir>/Emissary.app/Contents/MacOS/Emissary). Dolphin's
+   // bundle path (Contents/Resources/Sys) found nothing there: no region sets (Sys/Rollback), so no
+@@ -818,15 +828,17 @@ const std::string& GetSysDirectory()
+   return sys_directory;
+ }
+ 
+-#ifdef ANDROID
++#if defined(ANDROID) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+ void SetSysDirectory(const std::string& path)
+ {
+   INFO_LOG_FMT(COMMON, "Setting Sys directory to {}", path);
+-  ASSERT_MSG(COMMON, s_android_sys_directory.empty(), "Sys directory already set to {}",
+-             s_android_sys_directory);
++  ASSERT_MSG(COMMON, s_android_sys_directory.empty(),
++             "Sys directory already set to {}", s_android_sys_directory);
+   s_android_sys_directory = path;
+ }
++#endif
+ 
++#ifdef ANDROID
+ void SetGpuDriverDirectories(const std::string& path, const std::string& lib_path)
+ {
+   INFO_LOG_FMT(COMMON, "Setting Driver directory to {} and library path to {}", path, lib_path);
+diff --git a/dolphin/Source/Core/Common/FileUtil.h b/dolphin/Source/Core/Common/FileUtil.h
+index 510784b..f53a917 100644
+--- a/dolphin/Source/Core/Common/FileUtil.h
++++ b/dolphin/Source/Core/Common/FileUtil.h
+@@ -16,6 +16,10 @@
+ #include "Common/StringUtil.h"
+ #endif
+ 
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++
+ #ifdef ANDROID
+ #include "Common/StringUtil.h"
+ #include "jni/AndroidCommon/AndroidCommon.h"
+@@ -238,8 +242,10 @@ std::string GetThemeDir(const std::string& theme_name);
+ // Returns the path to where the sys file are
+ const std::string& GetSysDirectory();
+ 
+-#ifdef ANDROID
++#if defined(ANDROID) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+ void SetSysDirectory(const std::string& path);
++#endif
++#ifdef ANDROID
+ void SetGpuDriverDirectories(const std::string& path, const std::string& lib_path);
+ const std::string GetGpuDriverDirectory(unsigned int dir_index);
+ #endif
+diff --git a/dolphin/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h b/dolphin/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h
+index 29ac8b2..1ec6121 100644
+--- a/dolphin/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h
++++ b/dolphin/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h
+@@ -23,6 +23,9 @@
+ #define CIFACE_USE_XLIB
+ #endif
+ #if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
+ #define CIFACE_USE_OSX
+ #endif
+ #if defined(HAVE_LIBEVDEV) && defined(HAVE_LIBUDEV)

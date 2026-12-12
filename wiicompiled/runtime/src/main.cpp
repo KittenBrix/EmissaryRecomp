@@ -53,6 +53,9 @@
 #if defined(__ANDROID__)
 #include <sys/system_properties.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #if defined(__SWITCH__)
 #include <SDL3/SDL_hints.h>
 extern "C" void HorizonTrace(const char* text);  // platform/horizon.c: the kernel debug channel
@@ -1846,6 +1849,16 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** 
 #elif defined(MKW_ENGINE_MODULE)
 // Windows engine module: src/product/engine_loader.cpp loads it and calls this.
 extern "C" __declspec(dllexport) int SDL_main(int argc, char** argv) {
+    return RuntimeMain(argc, argv);
+}
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+// iOS has no traditional process entry point of its own: SDL_main.h's macro renames this to
+// SDL_main and supplies the real main(), which calls UIApplicationMain and only then this, from
+// inside a UIKit application's run loop (SDL_UIKitRunApp) - without it, SDL's window/event
+// backend never finishes initializing ("Application didn't initialize properly, did you include
+// SDL_main.h ...?").
+#include <SDL3/SDL_main.h>
+int main(int argc, char** argv) {
     return RuntimeMain(argc, argv);
 }
 #else

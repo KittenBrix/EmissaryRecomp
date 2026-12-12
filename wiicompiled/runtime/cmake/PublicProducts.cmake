@@ -131,8 +131,13 @@ endif()
 mkw_configure_object_target(mkw_runtime_common)
 target_compile_features(mkw_runtime_common PRIVATE cxx_std_20)
 target_compile_definitions(mkw_runtime_common PRIVATE
-    SDL_MAIN_HANDLED
     _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION)
+if(NOT MKW_PLATFORM_IOS)
+    # iOS needs SDL3's own main() (SDL_main.h's macro, src/main.cpp) to reach UIApplicationMain;
+    # SDL_MAIN_HANDLED tells SDL_main.h the app already has its own main() and to leave it alone,
+    # which is right everywhere else but leaves SDL's iOS window backend never finished setting up.
+    target_compile_definitions(mkw_runtime_common PRIVATE SDL_MAIN_HANDLED)
+endif()
 target_link_libraries(mkw_runtime_common PRIVATE
     aurora::gx aurora::pad aurora::si aurora::vi aurora::mtx)
 if(MKW_JIT)
@@ -293,7 +298,10 @@ function(mkw_configure_product target)
         "${MKW_RUNTIME_SOURCE_DIR}/.."
         "${MKW_RUNTIME_SOURCE_DIR}/../aurora-main/include")
     target_compile_definitions(${target} PRIVATE
-        SDL_MAIN_HANDLED _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION TARGET_PC)
+        _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION TARGET_PC)
+    if(NOT MKW_PLATFORM_IOS)
+        target_compile_definitions(${target} PRIVATE SDL_MAIN_HANDLED)
+    endif()
     target_compile_features(${target} PRIVATE cxx_std_20)
     mkw_apply_common_compile_options(${target})
     # The dispatch-table and registration shards compile inside the product target itself and
@@ -310,9 +318,13 @@ function(mkw_configure_product target)
             "-framework CoreVideo" "-framework CoreGraphics")  # src/display_timing_macos.cpp
         target_link_options(${target} PRIVATE
             "LINKER:-U,_OBJC_CLASS_$_MTLLogStateDescriptor")
+    endif()
+    if(MKW_PLATFORM_MACOS OR MKW_PLATFORM_IOS)
         # Weak references to what a build may leave out (ELF makes them null by itself; ld64 wants
         # each named): the linker script's symbol, the PGO runtime, and EABI translations that only
-        # a MKW_EABI_REGS (vanilla) translation has.
+        # a MKW_EABI_REGS (vanilla) translation has. iOS shares the same translated generated/ output
+        # as macOS (the translator does not know or care which native platform will link it), so it
+        # needs the same allowance.
         foreach(weak_symbol IN ITEMS __executable_start __llvm_profile_write_file
                 func_8002E44C_eabi func_8002EB88_eabi func_801A81D4_eabi func_801D7AE4_eabi
                 func_80282CD4_eabi func_80283524_eabi func_80285A6C_eabi func_803F6150_eabi)
@@ -329,7 +341,7 @@ function(mkw_configure_product target)
             dbghelp user32 winmm ws2_32 iphlpapi secur32 crypt32 windowsapp winhttp)
 
         set_target_properties(${target} PROPERTIES WIN32_EXECUTABLE TRUE)
-    elseif(MKW_PLATFORM_LINUX OR MKW_PLATFORM_MACOS_X86_64)
+    elseif(MKW_PLATFORM_LINUX OR MKW_PLATFORM_MACOS_X86_64 OR MKW_PLATFORM_IOS_X86_64)
         target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
         if(TARGET mkw::libco)
             target_link_libraries(${target} PRIVATE mkw::libco)
