@@ -18,8 +18,14 @@ if (CMAKE_SYSTEM_NAME STREQUAL Windows)
     # stuff for fetching system info.
     target_link_libraries(aurora_core PRIVATE ntdll dxgi advapi32 user32 psapi)
 elseif (APPLE)
-    target_sources(aurora_core PRIVATE lib/system_info_mac.mm lib/window_mac.mm)
-    target_link_libraries(aurora_core PRIVATE "-framework Foundation" "-framework AppKit")
+    target_sources(aurora_core PRIVATE lib/system_info_mac.mm)
+    target_link_libraries(aurora_core PRIVATE "-framework Foundation")
+    if (NOT (CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+        # window_mac.mm's hidden_mode (an accessory app with no Dock icon) needs AppKit's NSApplication,
+        # which iOS has no equivalent of (UIKit apps have no such window-less accessory concept).
+        target_sources(aurora_core PRIVATE lib/window_mac.mm)
+        target_link_libraries(aurora_core PRIVATE "-framework AppKit")
+    endif ()
 endif ()
 
 if (AURORA_ENABLE_GX)

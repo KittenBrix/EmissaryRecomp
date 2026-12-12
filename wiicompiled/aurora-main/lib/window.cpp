@@ -27,9 +27,12 @@
 #include <windows.h>
 #endif
 
-#ifdef __APPLE__
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
 namespace aurora::window {
-void mac_background_app() noexcept;  // window_mac.mm
+void mac_background_app() noexcept;  // window_mac.mm, not built for iOS (no AppKit there)
 }
 #endif
 
@@ -539,7 +542,7 @@ bool initialize() {
   }
 #endif
   TRY(SDL_InitSubSystem(SDL_INIT_EVENTS | SDL_INIT_VIDEO), "Error initializing SDL: {}", SDL_GetError());
-#ifdef __APPLE__
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
   if (hidden_mode()) {
     mac_background_app();
   }
