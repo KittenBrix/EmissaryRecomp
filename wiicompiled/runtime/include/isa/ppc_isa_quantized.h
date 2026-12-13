@@ -323,7 +323,8 @@ inline void PpcWritePairPsqInline(uint32_t addr, T first, T second)
 MKW_PPC_FORCE_INLINE const uint8_t* PpcTryGetPsqReadableHostInline(uint32_t addr)
 {
 #if MKW_LEAN_MEMORY
-    return MemoryInline::LeanHost(addr);  // memory_access.h: loads need no check
+    // memory_access.h: an address no BAT maps reads 0 (LeanLoadUnmapped), the rest needs no check.
+    return MemoryInline::LeanLoadUnmapped(addr) ? MemoryInline::kLeanZeroRange : MemoryInline::LeanHost(addr);
 #endif
     if (GuestFlat::RequiresCheckedAccess()) [[unlikely]]
         return nullptr;

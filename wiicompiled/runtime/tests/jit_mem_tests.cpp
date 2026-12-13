@@ -593,16 +593,20 @@ void IntegerLoads() {
     }
 }
 
-// Loads below 0x80000000 read 0, as on Dolphin, where no BAT maps them (GuestLoadUnmapped, ppc_interpreter_internal.h). The
-// bytes the lean window folds them onto (MEM1's low memory, MEM1 and MEM2 through their physical views) hold others, and
-// 0x7FFFFFF0 has no backing at all. Both engines agree, and the loaded register is what the same load of zero bytes at a
-// mapped address gives (Brawl Online bug report #571: a mod's hook loaded an object through a null handle at 0x18, the disc
-// magic 0x5D1C9EA3 in MEM1's low memory, and called through it).
+// Loads no BAT maps read 0, as on Dolphin (GuestLoadUnmapped, ppc_interpreter_internal.h): below 0x80000000, 0xAxxxxxxx,
+// 0xBxxxxxxx, and 0xExxxxxxx and 0xFxxxxxxx past the locked cache. The bytes the lean window folds them onto (MEM1's low
+// memory, MEM1 and MEM2 through their physical views, the locked cache from 0xA0000000) hold others, and 0x7FFFFFF0,
+// 0xB03F0000, 0xE0040000, 0xF03F0000 and 0xFFFFFFF0 have no backing at all. Both engines agree, and the loaded register is
+// what the same load of zero bytes at a mapped address gives (Brawl Online bug report #571: a mod's hook loaded an object
+// through a null handle at 0x18, the disc magic 0x5D1C9EA3 in MEM1's low memory, and called through it; #654: R+'s Sora
+// PSA command handler loaded through an argument pointer of 0xF03F0000). The locked cache itself still reads its bytes.
 void UnmappedLoads() {
     constexpr uint32_t kZeroAt = 0x80300400u;
+    constexpr uint32_t kMappedAt = 0x80320040u;  // the same planted bytes as the locked cache's at 0x40
     std::vector<uint8_t> lowMemory(MemoryInline::LeanHost(0x80000000u), MemoryInline::LeanHost(0x80000000u) + 0x1000u);
+    std::vector<uint8_t> lockedCache(MemoryInline::LeanHost(0xE0000000u), MemoryInline::LeanHost(0xE0000000u) + 0x1000u);
     const auto plant = [] {
-        for (uint32_t at : {0x80000000u, 0x80330000u - 0x40u, 0x90100000u - 0x40u}) {
+        for (uint32_t at : {0x80000000u, 0x80330000u - 0x40u, 0x90100000u - 0x40u, 0xE0000000u, kMappedAt - 0x40u}) {
             uint8_t* p = MemoryInline::LeanHost(at);
             for (uint32_t i = 0; i < 0x1000u; ++i) p[i] = static_cast<uint8_t>(0xA5u ^ (i * 7u));
         }
@@ -628,7 +632,8 @@ void UnmappedLoads() {
         compare(c, RunOne(Engine::Jit, c, entry), want, reg);
     };
     for (const LoadKind& k : kLoads) {
-        for (uint32_t ea : {0x00000008u, 0x00000018u, 0x00000FFCu, 0x00330000u, 0x10100000u, 0x7FFFFFF0u}) {
+        for (uint32_t ea : {0x00000008u, 0x00000018u, 0x00000FFCu, 0x00330000u, 0x10100000u, 0x7FFFFFF0u, 0xA0000040u,
+                            0xB03F0000u, 0xE0040000u, 0xF03F0000u, 0xFFFFFFF0u}) {
             const uint32_t w = k.encode(5, 3);
             const bool raZero = (w >> 26) == 31 && ((w >> 16) & 31) == 0;  // the address is r3 alone
             const uint32_t back = raZero ? 0u : static_cast<uint32_t>(kDisp);
@@ -654,7 +659,65 @@ void UnmappedLoads() {
         c.prepare = plant;
         for (uint32_t reg : {29u, 30u, 31u}) run(c, kZeroAt - kDisp, reg);
     }
+    for (uint32_t ea : {0xF03F0000u, 0xA0000040u}) {  // lmw r29, kDisp(r3) above 0x80000000
+        Case c;
+        c.name = "lmw unmapped load " + std::to_string(ea);
+        c.init = BaseContext(7300 + ea);
+        c.init.gpr[3] = ea - kDisp;
+        c.words = {D(46, 29, 3, kDisp), kBlr};
+        c.compareBytes = false;
+        c.prepare = plant;
+        for (uint32_t reg : {29u, 30u, 31u}) run(c, kZeroAt - kDisp, reg);
+    }
+    // the locked cache reads its bytes in both engines: the same load of the same bytes in MEM1
+    for (const LoadKind& k : kLoads) {
+        const uint32_t w = k.encode(5, 3);
+        const bool raZero = (w >> 26) == 31 && ((w >> 16) & 31) == 0;
+        const uint32_t back = raZero ? 0u : static_cast<uint32_t>(kDisp);
+        Case c;
+        c.name = std::string(k.name) + " locked cache load";
+        c.init = BaseContext(7400);
+        c.init.gpr[3] = 0xE0000040u - back;
+        c.words = {w, kBlr};
+        c.compareBytes = false;
+        c.prepare = plant;
+        run(c, kMappedAt - back, 5);
+    }
+    {
+        Case c;
+        c.name = "lmw locked cache load";
+        c.init = BaseContext(7500);
+        c.init.gpr[3] = 0xE0000040u - kDisp;
+        c.words = {D(46, 29, 3, kDisp), kBlr};
+        c.compareBytes = false;
+        c.prepare = plant;
+        for (uint32_t reg : {29u, 30u, 31u}) run(c, kMappedAt - kDisp, reg);
+    }
+    // Translated code's loads (memory_access.h LeanLoadUnmapped): the same addresses read 0 through every helper it calls,
+    // a read range starting there reads zeros, and the locked cache and MEM1 read their bytes.
+    plant();
+    const auto expect = [](bool ok, const char* what, uint32_t ea) {
+        if (!ok && ++g_failures <= 12) std::printf("FAIL translated %s at %08X\n", what, ea);
+    };
+    for (uint32_t ea : {0x00000008u, 0x00000018u, 0x0003E964u, 0x00330000u, 0x10100000u, 0x7FFFFFF0u, 0xA0000040u,
+                        0xB03F0000u, 0xE0040000u, 0xF03F0000u, 0xFFFFFFF0u}) {
+        expect(MemoryInline::FlatRead8(ea) == 0 && MemoryInline::FlatRead16(ea) == 0 && MemoryInline::FlatRead32(ea) == 0,
+               "integer load", ea);
+        expect(MemoryInline::FlatReadFloat32(ea) == 0.0 && MemoryInline::FlatReadFloat64(ea) == 0.0, "float load", ea);
+        uint8_t* range = MemoryInline::ResolveSegmentRange(ea, 0, 16u, false);
+        const auto pair = MemoryInline::SegReadPair32(range, 8u);
+        expect(MemoryInline::SegRead32(range, 0u, ea) == 0 && pair.first == 0 && pair.second == 0, "read range", ea);
+        const double ps = PpcLoadPairPsqFloatFastInline(ea), zero = PpcMakePairedResultInline(0.0f, 0.0f).d;
+        expect(std::memcmp(&ps, &zero, sizeof ps) == 0, "psq_l pair", ea);
+    }
+    for (uint32_t ea : {0xE0000040u, kMappedAt}) {
+        uint32_t want = 0;
+        for (uint32_t i = 0; i < 4; ++i) want = want << 8 | static_cast<uint8_t>(0xA5u ^ ((0x40u + i) * 7u));
+        expect(MemoryInline::FlatRead32(ea) == want, "mapped load", ea);
+        expect(MemoryInline::SegRead32(MemoryInline::ResolveSegmentRange(ea, 0, 4u, false), 0u, ea) == want, "mapped range", ea);
+    }
     std::memcpy(MemoryInline::LeanHost(0x80000000u), lowMemory.data(), lowMemory.size());
+    std::memcpy(MemoryInline::LeanHost(0xE0000000u), lockedCache.data(), lockedCache.size());
 }
 
 // Words and doubles of every class, planted at the address; the register is then stored as a scalar and as a pair.
@@ -1154,7 +1217,7 @@ int main() {
     stage("unmapped stores", UnmappedStores);
     stage("integer loads", IntegerLoads);
     stage("float and quantized loads", FloatLoads);
-    stage("loads below 0x80000000", UnmappedLoads);
+    stage("unmapped loads", UnmappedLoads);
     stage("frames", Frames);
     stage("store groups", StoreGroups);
     stage("wrapping addresses", WrappingAddresses);

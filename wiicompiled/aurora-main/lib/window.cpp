@@ -819,9 +819,11 @@ void set_display_mode(AuroraDisplayMode mode) {
     SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(display, &modeCount);
     const SDL_DisplayMode closest = pick_exclusive_mode(modes, modeCount, *desktop, targetHz);
     SDL_free(modes);
+    // Unchanged only while it is fullscreen on that same screen: move_to_display leaves fullscreen and asks for
+    // Exclusive again on the other screen, whose mode can be the same size and refresh.
     const SDL_DisplayMode* active = SDL_GetWindowFullscreenMode(g_window);
-    if (mode == currentMode && active != nullptr && active->w == closest.w && active->h == closest.h &&
-        active->refresh_rate == closest.refresh_rate) {
+    if (mode == currentMode && get_fullscreen() && active != nullptr && active->displayID == closest.displayID &&
+        active->w == closest.w && active->h == closest.h && active->refresh_rate == closest.refresh_rate) {
       return;
     }
     if (get_fullscreen() && mode != currentMode) {
@@ -853,6 +855,114 @@ void set_display_mode(AuroraDisplayMode mode) {
 }
 
 AuroraDisplayMode get_display_mode() { return g_displayMode.load(std::memory_order_acquire); }
+
+namespace {
+std::vector<SDL_DisplayID> connected_displays() {
+  int count = 0;
+  SDL_DisplayID* ids = SDL_GetDisplays(&count);
+  std::vector<SDL_DisplayID> out;
+  if (ids != nullptr) {
+    out.assign(ids, ids + std::max(count, 0));
+    SDL_free(ids);
+  }
+  return out;
+}
+
+// The screen the game is on now: for a fullscreen window moved by hand, where it is, not the screen it was put on.
+SDL_DisplayID current_display() {
+  if (g_window == nullptr) {
+    return 0;
+  }
+  const SDL_DisplayID display = display_for_window_rect();
+  return display != 0 ? display : SDL_GetDisplayForWindow(g_window);
+}
+} // namespace
+
+int get_display_count() { return g_window != nullptr ? static_cast<int>(connected_displays().size()) : 0; }
+
+int get_window_display() {
+  const SDL_DisplayID display = current_display();
+  const auto ids = connected_displays();
+  const auto it = std::find(ids.begin(), ids.end(), display);
+  return display != 0 && it != ids.end() ? static_cast<int>(it - ids.begin()) : -1;
+}
+
+const char* get_display_name(int index) {
+  const auto ids = connected_displays();
+  if (index < 0 || index >= static_cast<int>(ids.size())) {
+    return "";
+  }
+  const char* name = SDL_GetDisplayName(ids[static_cast<size_t>(index)]);
+  return name != nullptr ? name : "";
+}
+
+void move_to_display(int index) {
+  const auto ids = connected_displays();
+  if (g_window == nullptr || index < 0 || index >= static_cast<int>(ids.size())) {
+    return;
+  }
+  const SDL_DisplayID target = ids[static_cast<size_t>(index)];
+  if (target == current_display()) {
+    return;
+  }
+  const AuroraDisplayMode mode = get_display_mode();
+  const char* name = SDL_GetDisplayName(target);
+  Log.info("Moving the game to screen {} ({})", index + 1, name != nullptr ? name : "");
+  // A fullscreen window goes back to a window, is centred on the other screen, and goes fullscreen again there: the
+  // window's own place is then on that screen too, so going to a window later stays there.
+  if (get_fullscreen()) {
+    if (!SDL_SetWindowFullscreen(g_window, false)) {
+      Log.warn("Failed to leave fullscreen to change screens: {}", SDL_GetError());
+      return;
+    }
+    SDL_SyncWindow(g_window);
+  }
+  TRY_WARN(SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED_DISPLAY(target), SDL_WINDOWPOS_CENTERED_DISPLAY(target)),
+           "Failed to move the window: {}", SDL_GetError());
+  SDL_SyncWindow(g_window);
+  if (mode == AURORA_DISPLAY_MODE_BORDERLESS) {
+    bool success = SDL_SetWindowFullscreenMode(g_window, nullptr);
+    if (success) {
+      success = SDL_SetWindowFullscreen(g_window, true);
+    }
+    if (!success) {
+      Log.warn("Failed to go fullscreen on the other screen: {}", SDL_GetError());
+    }
+  } else if (mode == AURORA_DISPLAY_MODE_EXCLUSIVE) {
+    set_display_mode(AURORA_DISPLAY_MODE_EXCLUSIVE);
+  }
+  update_display_refresh();
+  g_nativeResizePending.store(true, std::memory_order_release);
+  TRY_WARN(push_custom_event(CustomEvent::FutureResize), "Failed to queue the resize after a screen change: {}",
+           SDL_GetError());
+}
+
+bool window_place_on_current_display(bool hasPosition, int32_t x, int32_t y, uint32_t w, uint32_t h, int32_t* outX,
+                                     int32_t* outY) {
+  const SDL_DisplayID display = current_display();
+  if (display == 0 || w == 0 || h == 0 || outX == nullptr || outY == nullptr) {
+    return false;
+  }
+  // The screen SDL opens the window on at the next start: the one nearest its centre, or the main one when it has no
+  // place yet (it is then centred there).
+  SDL_DisplayID placed = SDL_GetPrimaryDisplay();
+  if (hasPosition) {
+    const SDL_Rect rect{x, y, static_cast<int>(w), static_cast<int>(h)};
+    placed = SDL_GetDisplayForRect(&rect);
+  }
+  if (placed == display) {
+    return false;
+  }
+  SDL_Rect bounds{};
+  if (!SDL_GetDisplayUsableBounds(display, &bounds) || bounds.w <= 0 || bounds.h <= 0) {
+    if (!SDL_GetDisplayBounds(display, &bounds)) {
+      return false;
+    }
+  }
+  *outX = bounds.x + std::max(0, (bounds.w - static_cast<int>(w)) / 2);
+  *outY = bounds.y + std::max(0, (bounds.h - static_cast<int>(h)) / 2);
+  return true;
+}
 
 void set_window_size(uint32_t width, uint32_t height) {
   TRY_WARN(SDL_RestoreWindow(g_window), "Failed to un-maximize window: {}", SDL_GetError());

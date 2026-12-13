@@ -1,5 +1,6 @@
 #include "shader_d3d12.hpp"
 
+#include "../fs_helper.hpp"
 #include "../internal.hpp"
 #include "gpu.hpp"
 
@@ -283,7 +284,7 @@ void open_cache() {
   }
   const std::string path =
       override != nullptr ? std::string(override) : std::string(g_config.pipelineCachePath) + "/shader_cache_d3d12.bin";
-  std::FILE* in = std::fopen(path.c_str(), "rb");
+  std::FILE* in = fs_fopen(path, "rb");
   bool valid = false;
   long end = 0;
   if (in != nullptr) {
@@ -308,7 +309,7 @@ void open_cache() {
   }
   if (valid && static_cast<uint64_t>(end) < CacheLimitBytes) {
     // Continue after the last whole record (drops a cut-off one).
-    g_cache.file = std::fopen(path.c_str(), "r+b");
+    g_cache.file = fs_fopen(path, "r+b");
     if (g_cache.file != nullptr && std::fseek(g_cache.file, end, SEEK_SET) != 0) {
       std::fclose(g_cache.file);
       g_cache.file = nullptr;
@@ -316,7 +317,7 @@ void open_cache() {
   }
   if (g_cache.file == nullptr) {
     g_cache.shaders.clear();
-    g_cache.file = std::fopen(path.c_str(), "wb");
+    g_cache.file = fs_fopen(path, "wb");
     const bool ok = g_cache.file != nullptr && std::fwrite(CacheMagic, sizeof(CacheMagic), 1, g_cache.file) == 1 &&
                     std::fwrite(&CacheVersion, sizeof(CacheVersion), 1, g_cache.file) == 1;
     if (!ok) {

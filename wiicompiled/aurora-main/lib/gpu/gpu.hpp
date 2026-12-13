@@ -220,6 +220,10 @@ const char* backend_name() noexcept;
 // libadrenotools in place of the system one. Call before the window is made (SDL loads Vulkan then).
 void load_custom_vulkan_driver() noexcept;
 bool initialize(AuroraBackend backend);
+// Vulkan: writes the pipeline cache's data to UserData/Cache/vulkan_pipeline_cache.bin when it grew since the last
+// save (gpu.cpp, "the Vulkan pipeline cache file"). Any thread but while the device is made or let go; false: nothing
+// written (another backend, no new pipelines, a lost device, a failed write).
+bool save_pipeline_cache() noexcept;
 // ---- a lost device ----
 // A device the driver has taken away (VK_ERROR_DEVICE_LOST, DXGI_ERROR_DEVICE_REMOVED: a driver reset, a GPU fault, a
 // crash in the driver or in something hooked into it). Noted by whichever thread sees it first; the game thread then

@@ -39,6 +39,17 @@ using Socket = SOCKET;
 #include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <csignal>
+#include <ctime>
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+
+#include "fault_report.h"
+#include "host_fault_context.h"
+#endif
 using Socket = int;
 #define INVALID_SOCKET (-1)
 #define closesocket close
@@ -960,6 +971,112 @@ LONG CALLBACK LastChanceHandler(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 }  // namespace
+#elif defined(__linux__)
+namespace {
+// Linux has no last-chance handler to report from. The runtime's SIGSEGV/SIGBUS handler (src/main.cpp,
+// PosixMemoryFaultHandler) resumes the guest memory faults it can; for any other it writes one line to stderr, puts
+// the default action back and leaves the signal pending, so the process ends as soon as the handler returns. stderr
+// is the transcript's pipe, which a thread copies into console.log, and the process was gone before that thread
+// read it: a Linux crash left console.log just stopping (Brawl Online bug report #654: SIGSEGV in a REX match, not
+// one line about it). This handler sits in front of the one before it and only adds to it: when that one ends the
+// process, it says where, as Windows' LastChanceHandler does, and gives the transcript's thread time to copy it.
+constexpr int kCrashSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE};
+struct sigaction s_crashBefore[NSIG];
+std::atomic<int> s_crashReports{0};
+
+void CrashPause(long ms) {
+    timespec t{ms / 1000, (ms % 1000) * 1000000L};
+    while (nanosleep(&t, &t) != 0 && errno == EINTR) {}
+}
+
+// The handler before this one, as the kernel would have run it. True when the process goes on: that handler resumed
+// the fault (a guest page, a JIT store site) or the signal is ignored. False when the default action ends it.
+bool CrashBeforeHandles(int sig, siginfo_t* info, void* context) {
+    const struct sigaction& before = s_crashBefore[sig];
+    if ((before.sa_flags & SA_SIGINFO) != 0) {
+        if (before.sa_sigaction == nullptr) return false;
+        before.sa_sigaction(sig, info, context);
+    } else if (before.sa_handler == SIG_IGN) {
+        return true;
+    } else if (before.sa_handler != SIG_DFL) {
+        before.sa_handler(sig);
+    } else {
+        return false;
+    }
+    // A handler that gives up puts the default action back (the runtime's ReportUnhandledSignalFault).
+    struct sigaction now {};
+    if (sigaction(sig, nullptr, &now) != 0) return false;
+    return (now.sa_flags & SA_SIGINFO) != 0 || now.sa_handler != SIG_DFL;
+}
+
+// Signal-safe first (FaultReport::Message is one write to stderr), then the guest's registers, then the host stack:
+// should one of the later parts fault, the signal is blocked and the kernel ends the process with what was written.
+// An alarm ends it should a part wait on a lock the crashed thread holds.
+void ReportCrash(int sig, siginfo_t* info, void* context) {
+    alarm(5);
+    const auto fault = HostFault::Decode(context);
+    char thread[17] = {};
+    prctl(PR_GET_NAME, thread, 0, 0, 0);
+    const int code = info != nullptr ? info->si_code : 0;
+    FaultReport::Message line;
+    line.Text("[brawl-online] crash: signal ").Decimal(uint64_t(sig)).Text(" code ").Text(code < 0 ? "-" : "")
+        .Decimal(uint64_t(code < 0 ? -int64_t(code) : code))
+        .Text(fault.access == HostFault::Access::Read      ? " (read"
+              : fault.access == HostFault::Access::Write   ? " (write"
+              : fault.access == HostFault::Access::Execute ? " (execute"
+                                                           : " (access")
+        .Text(" at ").Hex(reinterpret_cast<uintptr_t>(info != nullptr ? info->si_addr : nullptr), 16)
+        .Text(") host pc ").Hex(reinterpret_cast<uintptr_t>(fault.instruction), 16)
+        .Text(" thread ").Decimal(uint64_t(syscall(SYS_gettid))).Text(" \"").Text(thread).Text("\"");
+    line.Write();
+    BrawlOnlineBridge::DumpGuestCpu();
+    CrashPause(150);
+    // Host frames as module+offset (llvm-symbolizer --obj=WiiCompiled 0x<offset>); JIT code is in no module.
+    void* frames[40];
+    const int n = backtrace(frames, 40);
+    for (int first = 0; first < n; first += 6) {
+        FaultReport::Message stack;
+        stack.Text(first == 0 ? "[brawl-online] stack:" : "[brawl-online]  ");
+        for (int i = first; i < n && i < first + 6; ++i) {
+            const auto at = reinterpret_cast<uintptr_t>(frames[i]);
+            Dl_info module {};
+            if (dladdr(frames[i], &module) != 0 && module.dli_fname != nullptr && module.dli_fbase != nullptr) {
+                const char* name = std::strrchr(module.dli_fname, '/');
+                stack.Text(" ").Text(name != nullptr ? name + 1 : module.dli_fname).Text("+")
+                    .Hex(at - reinterpret_cast<uintptr_t>(module.dli_fbase), 8);
+            } else {
+                stack.Text(" ").Hex(at, 16);
+            }
+        }
+        stack.Write();
+    }
+    CrashPause(300);
+}
+
+void OnCrashSignal(int sig, siginfo_t* info, void* context) {
+    const int savedErrno = errno;
+    if (!CrashBeforeHandles(sig, info, context)) {
+        if (s_crashReports.fetch_add(1) == 0) ReportCrash(sig, info, context);
+        // The faulting instruction runs again under the default action; a sent signal is sent again.
+        signal(sig, SIG_DFL);
+        if (info == nullptr || info->si_code <= 0) raise(sig);
+    }
+    errno = savedErrno;
+}
+
+void WatchCrashSignals() {
+    // backtrace loads its unwinder on its first call: not in a crashed process.
+    void* warm[2];
+    (void)backtrace(warm, 2);
+    for (const int sig : kCrashSignals) {
+        struct sigaction action {};
+        action.sa_sigaction = OnCrashSignal;
+        action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&action.sa_mask);
+        sigaction(sig, &action, &s_crashBefore[sig]);
+    }
+}
+}  // namespace
 #endif
 
 namespace BrawlOnlineBridge {
@@ -967,6 +1084,8 @@ namespace BrawlOnlineBridge {
 void CoreWatchCrashes() {
 #ifdef _WIN32
     AddVectoredExceptionHandler(0, LastChanceHandler);
+#elif defined(__linux__)
+    WatchCrashSignals();
 #endif
 }
 

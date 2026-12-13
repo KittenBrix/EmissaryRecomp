@@ -196,6 +196,19 @@ void aurora_set_pause_on_focus_lost(bool value);
 void aurora_set_background_input(bool value);
 void aurora_set_display_mode(AuroraDisplayMode mode);
 AuroraDisplayMode aurora_get_display_mode();
+// The screens connected, in the system's order (0 when there is no window).
+int aurora_get_display_count();
+// The screen the game is on now, also after it was moved there by hand (Win+Shift+Arrow); -1 when unknown.
+int aurora_get_window_display();
+// A screen's name as the system gives it ("" when it has none).
+const char* aurora_get_display_name(int index);
+// Moves the game to another screen in the display mode it is in (a window centred on it, or fullscreen there).
+void aurora_move_to_display(int index);
+// Where a window of w x h would sit centred on the screen the game is on now, when the window's place (x, y, or none
+// yet: centred on the main screen) is on another screen. False when it is on that screen already. A fullscreen game
+// remembers its screen this way: the next start opens the window there, and fullscreen follows it.
+bool aurora_window_place_on_current_display(bool hasPosition, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                                            int32_t* outX, int32_t* outY);
 
 typedef enum {
   AURORA_METALFX_DISABLED,

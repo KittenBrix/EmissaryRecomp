@@ -489,8 +489,15 @@ void RunGeneral(CpuContext* ctx, uint32_t entry);
 // word, the disc magic 0x5D1C9EA3), so a load through a null pointer read the OS globals here and 0 there: REX's effect
 // hook at 0x8005FB44 reads three objects off a null handle at 0x8, 0x10 and 0x18, finds 0x5D1C9EA3 at the last and calls
 // through it (Brawl Online bug report #571). Stores there are dropped on the checked path (GuestStoreUnmapped,
-// memory.cpp). Translated code keeps its masked loads: the game's own code, where Dolphin logs no such read.
-inline bool GuestLoadUnmapped(uint32_t ea) { return static_cast<int32_t>(ea) >= 0; }
+// memory.cpp). Above 0x80000000 the BATs map 0x8xxxxxxx and 0x9xxxxxxx (cached) and 0xCxxxxxxx and 0xDxxxxxxx
+// (uncached), and Dolphin adds the locked cache at 0xE0000000 (256 KiB, guest_memory_map.h): 0xAxxxxxxx, 0xBxxxxxxx and
+// the rest of 0xExxxxxxx and 0xFxxxxxxx read 0 there as well, where the mask folds them onto unbacked offsets of the
+// window (R+'s PSA command handler at 0x807A0240 loaded through 0xF03F0000 and ended the process, Brawl Online bug report
+// #654). In the top bits: mapped is 1x0 (0x8, 0x9, 0xC, 0xD), the rest is not. Translated code's loads test the same
+// (memory_access.h LeanLoadUnmapped, which FlatRead* below already applies in the lean build).
+inline bool GuestLoadUnmapped(uint32_t ea) {
+    return (ea & 0xA0000000u) != 0x80000000u && ea - 0xE0000000u >= 0x00040000u;
+}
 inline uint32_t GuestLoad32(uint32_t ea) { return GuestLoadUnmapped(ea) ? 0u : MemoryInline::FlatRead32(ea); }
 inline uint16_t GuestLoad16(uint32_t ea) { return GuestLoadUnmapped(ea) ? uint16_t{0} : MemoryInline::FlatRead16(ea); }
 inline uint8_t GuestLoad8(uint32_t ea) { return GuestLoadUnmapped(ea) ? uint8_t{0} : MemoryInline::FlatRead8(ea); }

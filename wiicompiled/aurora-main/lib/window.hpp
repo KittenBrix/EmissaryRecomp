@@ -49,6 +49,12 @@ void set_fullscreen(bool fullscreen);
 bool get_fullscreen();
 void set_display_mode(AuroraDisplayMode mode);
 AuroraDisplayMode get_display_mode();
+int get_display_count();
+int get_window_display();
+const char* get_display_name(int index);
+void move_to_display(int index);
+bool window_place_on_current_display(bool hasPosition, int32_t x, int32_t y, uint32_t w, uint32_t h, int32_t* outX,
+                                     int32_t* outY);
 void set_window_size(uint32_t width, uint32_t height);
 void set_window_position(uint32_t x, uint32_t y);
 void center_window();

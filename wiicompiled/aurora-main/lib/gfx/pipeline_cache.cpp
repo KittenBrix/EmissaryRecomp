@@ -371,7 +371,7 @@ static bool write_pipeline_cache_record(std::FILE* file, const PipelineCacheWrit
 
 static std::vector<PipelineCacheWrite> read_pipeline_cache_file(const std::string& path) {
   std::vector<PipelineCacheWrite> records;
-  std::FILE* file = std::fopen(path.c_str(), "rb");
+  std::FILE* file = fs_fopen(path, "rb");
   if (file == nullptr) {
     return records;
   }
@@ -448,7 +448,7 @@ static bool prepare_pipeline_cache_file() {
                      return a.firstFrameUsed < b.firstFrameUsed;
                    });
 
-  std::FILE* file = std::fopen(path.c_str(), "wb");
+  std::FILE* file = fs_fopen(path, "wb");
   if (file == nullptr) {
     Log.error("Failed to open pipeline cache '{}' for writing", path);
     pipeline_cache_abort();
@@ -471,22 +471,40 @@ static bool prepare_pipeline_cache_file() {
   return true;
 }
 
+// The driver's pipeline data (gpu::save_pipeline_cache, Vulkan): a pipeline built since the last save marks it, and
+// the writer thread saves it at most every DriverCacheSaveInterval, once nothing is queued (a boot's prewarm is one
+// save at its end), and once more when the cache stops.
+static std::atomic_bool g_driverCacheDirty{false};
+constexpr auto DriverCacheSaveInterval = std::chrono::seconds(20);
+constexpr auto DriverCacheCheckInterval = std::chrono::seconds(2);
+
 static void pipeline_cache_writer() {
 #ifdef TRACY_ENABLE
   tracy::SetThreadName("Pipeline cache writer thread");
 #endif
 
+  auto lastDriverCacheSave = std::chrono::steady_clock::now();
   while (true) {
     std::deque<PipelineCacheWrite> batch;
     {
       std::unique_lock lock{g_pipelineCacheWriterMutex};
-      g_pipelineCacheWriterCv.wait(lock,
-                                   [] { return g_pipelineCacheWriterStop || !g_pipelineCacheWriteQueue.empty(); });
+      g_pipelineCacheWriterCv.wait_for(lock, DriverCacheCheckInterval,
+                                       [] { return g_pipelineCacheWriterStop || !g_pipelineCacheWriteQueue.empty(); });
       if (g_pipelineCacheWriterStop && g_pipelineCacheWriteQueue.empty()) {
         return;
       }
       batch.swap(g_pipelineCacheWriteQueue);
       g_pipelineCachePendingWrites.clear();
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastDriverCacheSave >= DriverCacheSaveInterval && queuedPipelines.load() == 0 &&
+        g_driverCacheDirty.exchange(false, std::memory_order_acq_rel)) {
+      gpu::save_pipeline_cache();
+      lastDriverCacheSave = now;
+    }
+    if (batch.empty()) {
+      continue;
     }
 
     bool ok = true;
@@ -538,6 +556,7 @@ static void compile_pending_pipeline(PendingPipeline pending) {
   const auto buildStart = std::chrono::steady_clock::now();
   auto result = pending.create();
   note_pipeline_build(std::chrono::steady_clock::now() - buildStart);
+  g_driverCacheDirty.store(true, std::memory_order_release);
   std::optional<PipelineCacheWrite> cacheWrite;
   {
     std::lock_guard lock{g_pipelineMutex};
@@ -702,6 +721,10 @@ static void stop_pipeline_cache_writer() {
     }
     g_pipelineCacheWriterCv.notify_one();
     g_pipelineCacheWriterThread.join();
+    // The pipeline workers have stopped (shutdown_pipeline_cache), and the device is still there.
+    if (g_driverCacheDirty.exchange(false, std::memory_order_acq_rel)) {
+      gpu::save_pipeline_cache();
+    }
   } else {
     g_pipelineCacheWriterStop = false;
   }

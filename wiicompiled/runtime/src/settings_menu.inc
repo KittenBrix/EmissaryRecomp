@@ -67,6 +67,31 @@ void OpenFolder(const std::filesystem::path& folder) {
 
 #include "settings_video.inc"  // quality presets, anti-aliasing, V-Sync's automatic setting, picture adjustments
 
+// The screen the game is on, with 2 or more (bug #637). It shows where the game is now, also after it was moved by hand
+// (Win+Shift+Arrow): the row only moves it when changed, and the screen it is on is kept for the next start
+// (WindowPlacementPersistence::FollowFullscreenScreen).
+void MonitorRow(std::vector<MenuRow>& rows) {
+    const int count = aurora_get_display_count();
+    const int current = aurora_get_window_display();
+    if (count < 2 || current < 0) return;
+    // The system's name for each screen; the number too when two have the same one (two of one model) or it has none.
+    const auto name = [count](int index) {
+        std::string own = aurora_get_display_name(index);
+        bool shared = own.empty();
+        for (int i = 0; i < count && !shared; ++i) shared = i != index && own == aurora_get_display_name(i);
+        if (own.size() > 22) own.resize(22);
+        for (char& c : own) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (shared) own += (own.empty() ? "" : " ") + std::to_string(index + 1);
+        return own;
+    };
+    rows.push_back({"Monitor", name(current), "",
+                    [count, current](int step) {
+                        const int next = Cycle(current, step, count);
+                        aurora_move_to_display(next);
+                        WindowPlacementPersistence::FollowFullscreenScreen();
+                    }});
+}
+
 // ---- the rows of each tab ----
 void GraphicsRows(std::vector<MenuRow>& rows) {
     // Most used first: the first 8 rows show without scrolling. Display, Quality, Resolution and Frame rate (with V-Sync,
@@ -81,6 +106,7 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                         g_displayMode = static_cast<int>(aurora_get_display_mode());
                         RuntimeConfigFile::SetDisplayMode(std::string(kDisplayModeConfigNames[static_cast<size_t>(g_displayMode)]));
                     }});
+    MonitorRow(rows);
 #endif
     QualityRow(rows);
     int res = 0;
@@ -359,8 +385,21 @@ void ControlsRows(std::vector<MenuRow>& rows) {
             if (mappings[i].padButton == padButton) return mappings[i].nativeButton;
         return static_cast<uint32_t>(PAD_NATIVE_BUTTON_INVALID);
     };
+    // A GameCube controller has its own layout (IsGameCubePad): the two layouts below are for pads with shoulders and
+    // Back, which it doesn't have (bug report #635: they left its L, R and Z on nothing and B and X on each other), so
+    // its row puts its GameCube layout back instead, and its buttons go by their GameCube names.
+    const bool gameCube = PortIsGameCubePad(port);
+    if (gameCube) {
+        rows.push_back({"Button layout", "GAMECUBE", "", [port](int step) {
+                            if (step != 0) return;
+                            PADRestoreDefaultMapping(port);
+                            for (size_t i = 0; i < kControllerButtons.size(); ++i)
+                                PADSetAltButtonMapping(port, PADButtonMapping{PAD_NATIVE_BUTTON_INVALID, kControllerButtons[i].padButton});
+                            PADSerializeMappings();
+                        }, padHere, -1, {}, true});
+    }
     const bool nintendo = nativeFor(kControllerButtons[0].padButton) == FindNativeButton("east")->nativeButton;
-    rows.push_back({"Button layout", nintendo ? "NINTENDO" : "BY POSITION",
+    if (!gameCube) rows.push_back({"Button layout", nintendo ? "NINTENDO" : "BY POSITION",
                     "By position: A is the bottom face button, as on a GameCube pad. Nintendo: A on the right, B at the bottom, "
                     "as printed on Switch and Wii U pads.",
                     [port, nintendo](int) {
@@ -377,7 +416,8 @@ void ControlsRows(std::vector<MenuRow>& rows) {
     for (size_t i = 0; i < kControllerButtons.size(); ++i) {
         const uint16_t padButton = kControllerButtons[i].padButton;
         const bool waiting = g_rebind.active && g_rebind.kind == RebindKind::Controller && g_rebind.target == padButton;
-        std::string value = waiting ? "PRESS A BUTTON..." : NativeButtonForValue(nativeFor(padButton)).label;
+        const char* gameCubeName = gameCube ? GameCubePadButtonLabel(nativeFor(padButton)) : nullptr;
+        std::string value = waiting ? "PRESS A BUTTON..." : gameCubeName != nullptr ? gameCubeName : NativeButtonForValue(nativeFor(padButton)).label;
         std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
         rows.push_back({std::string("Button: ") + kControllerButtons[i].label, value,
                         padHere ? "A or Enter, then press the controller button to use for it."

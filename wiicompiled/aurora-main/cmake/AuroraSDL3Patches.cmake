@@ -1753,6 +1753,133 @@ void WINDOWS_JoystickDetect(void)
 
     ret = WIN_CoInitialize();
 ]==])
+
+  # Vulkan: pipelines go through a VkPipelineCache kept in a file (Brawl Online bug report #646, 2026-12-12: on Ubuntu
+  # with an NVIDIA RTX A5000, every start built its ~3,900 cached pipelines at 60-120 ms each, 18-35 s of shader
+  # compiling, as if nothing had ever been built before). SDL passed no pipeline cache, so a start was quick only
+  # while the driver's own disk cache still held this game's shaders; that cache is shared with every other program
+  # and Dolphin, has its own size limit and is the driver's to keep or drop. Dolphin keeps its own VkPipelineCache for
+  # the same reason. Aurora names the file in the hint "WiiCompiled.vulkan.pipeline_cache_file" before the device is
+  # made (no hint or an empty one: no cache, as before), and saves the cache's data into it itself
+  # (vkGetPipelineCacheData through the handle in "WiiCompiled.vulkan.pipeline_cache"). The file is a 24-byte header
+  # (magic "WCVKPC1", CRC-32 of the data, its size) and the driver's data; data from another GPU or driver version
+  # (its Vulkan header names the vendor, device and pipelineCacheUUID), a torn or damaged file, or one over 512 MiB
+  # is left out and the cache starts empty. "WiiCompiled.vulkan.pipeline_cache_loaded" is the bytes it started from,
+  # "WiiCompiled.vulkan.pipeline_cache_status" why it started empty.
+  _aurora_sdl3_replace("${_vk}" "Vulkan pipeline cache (renderer field)"
+[==[    VkPhysicalDeviceDriverPropertiesKHR physicalDeviceDriverProperties;
+    VkDevice logicalDevice;
+]==]
+[==[    VkPhysicalDeviceDriverPropertiesKHR physicalDeviceDriverProperties;
+    VkDevice logicalDevice;
+    VkPipelineCache wiiPipelineCache; /* WiiCompiled: AuroraSDL3Patches.cmake, Vulkan pipeline cache */
+]==])
+  _aurora_sdl3_replace("${_vk}" "Vulkan pipeline cache (create)"
+[==[    // FIXME: just move this into this function
+    result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
+    ASSIGN_DRIVER(VULKAN)
+]==]
+[==[    /* WiiCompiled: the pipeline cache, seeded from its file (AuroraSDL3Patches.cmake, Vulkan pipeline cache) */
+    renderer->wiiPipelineCache = VK_NULL_HANDLE;
+    {
+        const char *cachePath = SDL_GetHint("WiiCompiled.vulkan.pipeline_cache_file");
+        if (cachePath != NULL && cachePath[0] != '\0') {
+            size_t fileSize = 0;
+            Uint8 *file = (Uint8 *)SDL_LoadFile(cachePath, &fileSize);
+            const Uint8 *seed = NULL;
+            size_t seedSize = 0;
+            const char *status = "loaded";
+            const VkPhysicalDeviceProperties *gpu = &renderer->physicalDeviceProperties.properties;
+            if (file == NULL) {
+                status = "no file yet";
+            } else if (fileSize < 24 || SDL_memcmp(file, "WCVKPC1", 8) != 0) {
+                status = "not a pipeline cache file";
+            } else {
+                Uint32 crc, header[4];
+                Uint64 size;
+                SDL_memcpy(&crc, file + 8, 4);
+                SDL_memcpy(&size, file + 16, 8);
+                if (size != fileSize - 24) {
+                    status = "torn file (size)";
+                } else if (size > ((Uint64)512 << 20)) {
+                    status = "over 512 MiB";
+                } else if (SDL_crc32(0, file + 24, (size_t)size) != crc) {
+                    status = "damaged file (CRC)";
+                } else if (size < 32) {
+                    status = "no Vulkan header";
+                } else {
+                    SDL_memcpy(header, file + 24, sizeof(header));
+                    if (header[0] < 32 || header[0] > size || header[1] != VK_PIPELINE_CACHE_HEADER_VERSION_ONE) {
+                        status = "unknown Vulkan header";
+                    } else if (header[2] != gpu->vendorID || header[3] != gpu->deviceID ||
+                               SDL_memcmp(file + 24 + 16, gpu->pipelineCacheUUID, VK_UUID_SIZE) != 0) {
+                        status = "another GPU or driver version";
+                    } else {
+                        seed = file + 24;
+                        seedSize = (size_t)size;
+                    }
+                }
+            }
+            VkPipelineCacheCreateInfo cacheInfo;
+            SDL_zero(cacheInfo);
+            cacheInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+            cacheInfo.initialDataSize = seedSize;
+            cacheInfo.pInitialData = seed;
+            VkResult cacheResult = renderer->vkCreatePipelineCache(renderer->logicalDevice, &cacheInfo, NULL,
+                                                                   &renderer->wiiPipelineCache);
+            if (cacheResult != VK_SUCCESS && seedSize != 0) {
+                status = "the driver refused its data";
+                seedSize = 0;
+                cacheInfo.initialDataSize = 0;
+                cacheInfo.pInitialData = NULL;
+                cacheResult = renderer->vkCreatePipelineCache(renderer->logicalDevice, &cacheInfo, NULL,
+                                                              &renderer->wiiPipelineCache);
+            }
+            if (cacheResult != VK_SUCCESS) {
+                status = "vkCreatePipelineCache failed";
+                renderer->wiiPipelineCache = VK_NULL_HANDLE;
+            }
+            SDL_free(file);
+            SDL_SetPointerProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache",
+                                   (void *)renderer->wiiPipelineCache);
+            SDL_SetNumberProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache_loaded", (Sint64)seedSize);
+            SDL_SetStringProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache_status", status);
+        }
+    }
+
+    // FIXME: just move this into this function
+    result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
+    ASSIGN_DRIVER(VULKAN)
+]==])
+  _aurora_sdl3_replace("${_vk}" "Vulkan pipeline cache (graphics pipelines)"
+[==[    // TODO: enable pipeline caching
+    vulkanResult = renderer->vkCreateGraphicsPipelines(
+        renderer->logicalDevice,
+        VK_NULL_HANDLE,
+]==]
+[==[    vulkanResult = renderer->vkCreateGraphicsPipelines(
+        renderer->logicalDevice,
+        renderer->wiiPipelineCache, /* WiiCompiled: AuroraSDL3Patches.cmake, Vulkan pipeline cache */
+]==])
+  _aurora_sdl3_replace("${_vk}" "Vulkan pipeline cache (compute pipelines)"
+[==[    vulkanResult = renderer->vkCreateComputePipelines(
+        renderer->logicalDevice,
+        (VkPipelineCache)VK_NULL_HANDLE,
+]==]
+[==[    vulkanResult = renderer->vkCreateComputePipelines(
+        renderer->logicalDevice,
+        renderer->wiiPipelineCache, /* WiiCompiled: AuroraSDL3Patches.cmake, Vulkan pipeline cache */
+]==])
+  _aurora_sdl3_replace("${_vk}" "Vulkan pipeline cache (destroy)"
+[==[    renderer->vkDestroyDevice(renderer->logicalDevice, NULL);
+    renderer->vkDestroyInstance(renderer->instance, NULL);
+]==]
+[==[    if (renderer->wiiPipelineCache != VK_NULL_HANDLE) { /* WiiCompiled: AuroraSDL3Patches.cmake */
+        renderer->vkDestroyPipelineCache(renderer->logicalDevice, renderer->wiiPipelineCache, NULL);
+    }
+    renderer->vkDestroyDevice(renderer->logicalDevice, NULL);
+    renderer->vkDestroyInstance(renderer->instance, NULL);
+]==])
 endfunction()
 
 # Script mode (FetchContent PATCH_COMMAND).

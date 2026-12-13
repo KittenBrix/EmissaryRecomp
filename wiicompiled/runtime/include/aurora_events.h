@@ -26,6 +26,7 @@ inline uint32_t width = 0;
 inline uint32_t height = 0;
 inline int32_t x = 0;
 inline int32_t y = 0;
+inline bool positionKnown = false;  // x, y came from a window moved this run
 inline std::chrono::steady_clock::time_point changedAt{};
 
 inline void Flush(bool force = false) {
@@ -44,6 +45,31 @@ inline void Flush(bool force = false) {
     }
     sizeDirty = false;
     positionDirty = false;
+}
+
+// A fullscreen game on another screen than its window's saved place (moved there by hand, Win+Shift+Arrow, or with
+// the options menu's Monitor row): the saved place moves to the middle of that screen, so the next start opens on it
+// (bug #637). Its place stays as it was while it is on the same screen.
+inline void FollowFullscreenScreen() {
+    if (aurora_get_display_mode() == AURORA_DISPLAY_MODE_WINDOWED) {
+        return;
+    }
+    int32_t placeX = x, placeY = y;
+    bool hasPlace = positionKnown;
+    if (!hasPlace) {
+        hasPlace = RuntimeConfigFile::WindowPosition(placeX, placeY);
+    }
+    const uint32_t placeW = width != 0 ? width : RuntimeConfigFile::WindowWidth(854);
+    const uint32_t placeH = height != 0 ? height : RuntimeConfigFile::WindowHeight(480);
+    int32_t newX = 0, newY = 0;
+    if (!aurora_window_place_on_current_display(hasPlace, placeX, placeY, placeW, placeH, &newX, &newY)) {
+        return;
+    }
+    x = newX;
+    y = newY;
+    positionKnown = true;
+    positionDirty = true;
+    changedAt = std::chrono::steady_clock::now();
 }
 } // namespace WindowPlacementPersistence
 
@@ -118,8 +144,11 @@ inline void ProcessAuroraEvents(const AuroraEvent* events) {
             if (aurora_get_display_mode() == AURORA_DISPLAY_MODE_WINDOWED) {
                 WindowPlacementPersistence::x = event->windowPos.x;
                 WindowPlacementPersistence::y = event->windowPos.y;
+                WindowPlacementPersistence::positionKnown = true;
                 WindowPlacementPersistence::positionDirty = true;
                 WindowPlacementPersistence::changedAt = std::chrono::steady_clock::now();
+            } else {
+                WindowPlacementPersistence::FollowFullscreenScreen();
             }
             break;
         case AURORA_WINDOW_RESIZED:

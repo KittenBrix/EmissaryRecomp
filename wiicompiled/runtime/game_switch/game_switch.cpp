@@ -8,6 +8,7 @@
 #include "brawl_dirty_memory.h"
 #include "brawl_online_bridge.h"
 #include "det_clock.h"
+#include "env_utf8.h"
 #include "fiber_manager.h"
 #include "guest_code_patch.h"
 #include "guest_memory_map.h"
@@ -517,7 +518,7 @@ Snapshot Take(const CpuContext& ctx, const char* mainSp) {
     Snapshot s;
     s.identity = ProgramIdentity();
     s.card = SdCard::PlainImagePath();
-    if (const char* boot = std::getenv("BRAWL_ONLINE_BOOT_FILE")) s.boot = boot;
+    s.boot = EnvUtf8::Get("BRAWL_ONLINE_BOOT_FILE");  // UTF-8, as the core's boot at a load (env_utf8.h)
     char scene[64] = {};
     if (BrawlOnlineBridge::SceneName(scene, sizeof(scene))) s.scene = scene;
     s.banks.resize(std::size(GuestMemoryMap::kBanks));

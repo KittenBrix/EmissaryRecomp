@@ -8,11 +8,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cwctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -39,6 +41,7 @@
 #include <psapi.h>
 #endif
 
+#include "../fs_helper.hpp"
 #include "../gfx/common.hpp"
 #include "../internal.hpp"
 #include "../system_info.hpp"
@@ -1984,6 +1987,131 @@ void load_custom_vulkan_driver() noexcept {
   SDL_SetPointerProperty(SDL_GetGlobalProperties(), "WiiCompiled.vulkan.loader_handle", handle);
   Log.info("Custom Vulkan driver loaded: {}", full);
 #endif
+// ---- the Vulkan pipeline cache file ----
+
+// SDL_GPU's Vulkan pipelines go through a VkPipelineCache seeded from UserData/Cache/vulkan_pipeline_cache.bin
+// (AuroraSDL3Patches.cmake, "Vulkan pipeline cache"), and its data is saved there again as pipelines are built
+// (gfx/pipeline_cache.cpp: the cache writer thread, at most every 20 s once the build queue is empty, and at the end).
+// Without it a start was quick only while the driver's own disk cache still held this game's pipelines: on Brawl
+// Online bug report #646 (Ubuntu, NVIDIA RTX A5000) every start built its ~3,900 cached pipelines at 60-120 ms each.
+// No Vulkan headers here (see VK_EXT_device_fault): the cache is a non-dispatchable handle, a pointer on 64-bit.
+// AURORA_GFX_FLAGS=novkcache: no cache, as before (A/B).
+namespace {
+using PFN_GetPipelineCacheData = int32_t (*)(void* device, void* cache, size_t* size, void* data);
+constexpr int32_t VkSuccess = 0;
+struct VulkanPipelineCacheFile {
+  void* device = nullptr;
+  void* cache = nullptr;
+  PFN_GetPipelineCacheData get = nullptr;
+  std::string path;
+  size_t savedBytes = 0;
+};
+std::mutex g_vkPipelineCacheMutex;
+VulkanPipelineCacheFile g_vkPipelineCache;
+std::string g_vkPipelineCachePath;
+} // namespace
+
+static void read_vulkan_pipeline_cache(SDL_PropertiesID props) {
+  std::lock_guard lock{g_vkPipelineCacheMutex};
+  g_vkPipelineCache = {};
+  if (g_backendName != "vulkan") {
+    return;
+  }
+  const char* status = SDL_GetStringProperty(props, "WiiCompiled.vulkan.pipeline_cache_status", nullptr);
+  void* cache = SDL_GetPointerProperty(props, "WiiCompiled.vulkan.pipeline_cache", nullptr);
+  void* instance = SDL_GetPointerProperty(props, "WiiCompiled.vulkan.instance", nullptr);
+  void* device = SDL_GetPointerProperty(props, "WiiCompiled.vulkan.device", nullptr);
+  if (status == nullptr || g_vkPipelineCachePath.empty()) {
+    Log.info("Vulkan pipeline cache: off");
+    return;
+  }
+  const auto loaded = static_cast<size_t>(
+      std::max<Sint64>(SDL_GetNumberProperty(props, "WiiCompiled.vulkan.pipeline_cache_loaded", 0), 0));
+  if (cache == nullptr) {
+    Log.warn("Vulkan pipeline cache: none ({})", status);
+    return;
+  }
+  if (loaded > 0) {
+    Log.info("Vulkan pipeline cache: {:.1f} MiB from {}", loaded / 1048576.0, g_vkPipelineCachePath);
+  } else {
+    Log.info("Vulkan pipeline cache: starts empty ({})", status);
+  }
+  using PFN_GetInstanceProcAddr = void* (*)(void*, const char*);
+  using PFN_GetDeviceProcAddr = void* (*)(void*, const char*);
+  const auto getInstanceProc = reinterpret_cast<PFN_GetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+  const auto getDeviceProc = getInstanceProc != nullptr && instance != nullptr
+                                 ? reinterpret_cast<PFN_GetDeviceProcAddr>(getInstanceProc(instance, "vkGetDeviceProcAddr"))
+                                 : nullptr;
+  if (getDeviceProc == nullptr || device == nullptr) {
+    return;
+  }
+  g_vkPipelineCache = {
+      .device = device,
+      .cache = cache,
+      .get = reinterpret_cast<PFN_GetPipelineCacheData>(getDeviceProc(device, "vkGetPipelineCacheData")),
+      .path = g_vkPipelineCachePath,
+      .savedBytes = loaded,
+  };
+}
+
+bool save_pipeline_cache() noexcept {
+  std::lock_guard lock{g_vkPipelineCacheMutex};
+  auto& cache = g_vkPipelineCache;
+  if (cache.get == nullptr || device_lost()) {
+    return false;
+  }
+  const auto started = std::chrono::steady_clock::now();
+  size_t size = 0;
+  if (cache.get(cache.device, cache.cache, &size, nullptr) != VkSuccess || size == 0 || size == cache.savedBytes) {
+    return false;
+  }
+  constexpr size_t HeaderSize = 24;  // "WCVKPC1\0", CRC-32 of the data, 4 zero bytes, the data's size (64 bits)
+  const std::string temp = cache.path + ".tmp";
+  long long driverMs = 0;
+  try {
+    std::vector<uint8_t> file(HeaderSize + size);
+    // VK_INCOMPLETE (5): it grew since the size was read; the next save has it.
+    if (cache.get(cache.device, cache.cache, &size, file.data() + HeaderSize) != VkSuccess) {
+      return false;
+    }
+    file.resize(HeaderSize + size);
+    driverMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    const uint32_t crc = SDL_crc32(0, file.data() + HeaderSize, size);
+    const uint64_t size64 = size;
+    std::memcpy(file.data(), "WCVKPC1", 8);
+    std::memcpy(file.data() + 8, &crc, 4);
+    std::memset(file.data() + 12, 0, 4);
+    std::memcpy(file.data() + 16, &size64, 8);
+    std::FILE* out = fs_fopen(temp, "wb");
+    if (out == nullptr) {
+      Log.warn("Vulkan pipeline cache: could not write {}", temp);
+      return false;
+    }
+    const bool written = std::fwrite(file.data(), file.size(), 1, out) == 1;
+    if (std::fclose(out) != 0 || !written) {
+      Log.warn("Vulkan pipeline cache: could not write {}", temp);
+      std::error_code ignored;
+      std::filesystem::remove(fs_path_from_string(temp), ignored);
+      return false;
+    }
+    std::error_code error;
+    std::filesystem::rename(fs_path_from_string(temp), fs_path_from_string(cache.path), error);
+    if (error) {
+      Log.warn("Vulkan pipeline cache: could not replace {}: {}", cache.path, error.message());
+      std::error_code ignored;
+      std::filesystem::remove(fs_path_from_string(temp), ignored);
+      return false;
+    }
+  } catch (const std::exception& e) {
+    Log.warn("Vulkan pipeline cache: not saved: {}", e.what());
+    return false;
+  }
+  cache.savedBytes = size;
+  const auto took =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+  Log.info("Vulkan pipeline cache: saved {:.1f} MiB in {} ms ({} ms of it the driver's)", size / 1048576.0, took,
+           driverMs);
+  return true;
 }
 
 bool initialize(AuroraBackend auroraBackend) {
@@ -2006,6 +2134,11 @@ bool initialize(AuroraBackend auroraBackend) {
     // Vulkan bounds-checks buffer reads only with robustBufferAccess, which SDL leaves off (AuroraSDL3Patches.cmake
     // turns it on where the device has it). AURORA_GFX_FLAGS=norobust: off, to compare.
     SDL_SetHint("WiiCompiled.vulkan.robust_buffer_access", gfx_flag("norobust") ? "0" : "1");
+    g_vkPipelineCachePath = g_config.pipelineCachePath != nullptr && !gfx_flag("novkcache")
+                                ? fs_path_to_string(fs_path_from_string(g_config.pipelineCachePath) /
+                                                    "vulkan_pipeline_cache.bin")
+                                : std::string();
+    SDL_SetHint("WiiCompiled.vulkan.pipeline_cache_file", g_vkPipelineCachePath.c_str());
 #if defined(__ANDROID__)
     // SDL's Vulkan backend refuses a device without shaderClipDistance unless told it isn't needed, and no Mali GPU
     // has it (Pixel 7's Mali-G710: "SDL_HINT_GPU_DRIVER vulkan unsupported!" at start). aurora's shaders never write
@@ -2046,6 +2179,7 @@ bool initialize(AuroraBackend auroraBackend) {
     Log.info("Graphics driver: {}{}{}", version, info != nullptr ? ", " : "", info != nullptr ? info : "");
   }
   read_device_fault_support(props);
+  read_vulkan_pipeline_cache(props);
   log_foreign_modules("now");
   if (g_backendName == "vulkan" || g_backendName == "direct3d12") {
     g_deviceFacts = g_backendName == "vulkan" ? read_vulkan_device_facts(g_adapterName)
@@ -2113,6 +2247,10 @@ void shutdown() {
   g_depthBuffer = {};
   clear_present_source_override();
   release_surface();
+  {
+    std::lock_guard lock{g_vkPipelineCacheMutex};
+    g_vkPipelineCache = {};
+  }
   if (g_device != nullptr) {
     SDL_DestroyGPUDevice(g_device);
     g_device = nullptr;

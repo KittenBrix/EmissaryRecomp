@@ -3,6 +3,7 @@
 // main loop's hooks into the core. Only the core's headers here (brawlonline.net core/).
 
 #include "brawl_online_bridge.h"
+#include "env_utf8.h"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +38,7 @@
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
 #include "Common/Logging/LogManager.h"
+#include "Common/StringUtil.h"
 #include "Core/Core.h"
 #include "Core/Online/SpecialAssets.h"
 #include "Core/Rollback/GameplayOnlineBackend.h"
@@ -517,9 +519,10 @@ bool MusicPatchApplies() {
     const int known = s_musicPatch.load(std::memory_order_relaxed);
     if (known >= 0) return known != 0;
     const bool applies = [] {
-        const char* boot = std::getenv("BRAWL_ONLINE_BOOT_FILE");
-        if (!boot || !*boot) return true;  // P+ (the launcher names no boot file for it, or P+'s own)
-        std::string name = std::filesystem::path(boot).stem().string();
+        // UTF-8 (env_utf8.h, bug report #641), as StringToPath reads it.
+        const std::string boot = EnvUtf8::Get("BRAWL_ONLINE_BOOT_FILE");
+        if (boot.empty()) return true;  // P+ (the launcher names no boot file for it, or P+'s own)
+        std::string name = PathToString(StringToPath(boot).stem());
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return std::tolower(ch); });
         const bool pplus = name == "project+ netplay launcher";
         if (!pplus) INFO_LOG_FMT(BRAWLBACK, "music setting: not applied, {} is not P+'s Netplay Launcher", boot);
@@ -643,7 +646,8 @@ void CoreGameSwitched(const char* card, const char* boot) {
     // The boot file names the build (its key for mm, the music setting's patch): the rest of the run reads it from here.
     const std::string bootFile = boot ? boot : "";
 #ifdef _WIN32
-    _putenv_s("BRAWL_ONLINE_BOOT_FILE", bootFile.c_str());
+    // Wide: the path is UTF-8, which _putenv_s would take for the ANSI code page (bug report #641).
+    _wputenv_s(L"BRAWL_ONLINE_BOOT_FILE", UTF8ToWString(bootFile).c_str());
 #else
     if (bootFile.empty()) unsetenv("BRAWL_ONLINE_BOOT_FILE");
     else setenv("BRAWL_ONLINE_BOOT_FILE", bootFile.c_str(), 1);

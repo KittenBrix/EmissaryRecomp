@@ -376,6 +376,34 @@ void SetTopBarVisible(bool visible) {
     g_topBarVisible = visible;
 }
 
+// A GameCube controller (a Wii U adapter's port, or another pad SDL types as GameCube). aurora maps it by its own
+// button names (pad.cpp g_defaultButtonsGamecube), not by position: SDL reports its B as west and its X as east, Z as
+// the right shoulder and the triggers' clicks as misc3 / misc4, and it has no left shoulder, Back or Guide.
+bool IsGameCubePad(SDL_Gamepad* pad) {
+    return pad != nullptr && (SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_GAMECUBE ||
+                              (SDL_GetGamepadVendor(pad) == 0x057E && SDL_GetGamepadProduct(pad) == 0x0337));
+}
+
+bool PortIsGameCubePad(uint32_t port) {
+    const int index = PADGetIndexForPort(port);
+    return index >= 0 && IsGameCubePad(PADGetSDLGamepadForIndex(static_cast<uint32_t>(index)));
+}
+
+// The GameCube button names for a GameCube controller's own buttons (IsGameCubePad), as its default mapping has them.
+const char* GameCubePadButtonLabel(uint32_t nativeButton) {
+    static constexpr std::array<std::pair<const char*, const char*>, 12> kNames = {{
+        {"south", "a"}, {"west", "b"}, {"east", "x"}, {"north", "y"}, {"start", "start"}, {"right_shoulder", "z"},
+        {"misc3", "l"}, {"misc4", "r"}, {"dpad_up", "up"}, {"dpad_down", "down"}, {"dpad_left", "left"},
+        {"dpad_right", "right"},
+    }};
+    for (const auto& [native, gameCube] : kNames) {
+        const NativeButtonItem* item = ControllerNames::FindNativeButton(native);
+        if (item != nullptr && PADAxisButtonIdentity(item->nativeButton) == PADAxisButtonIdentity(nativeButton))
+            return ControllerNames::FindGameCubeButton(gameCube)->label;
+    }
+    return nullptr;
+}
+
 void ApplyConfiguredMappings() {
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         const int32_t controllerIndex = PADGetIndexForPort(port);
@@ -393,6 +421,12 @@ void ApplyConfiguredMappings() {
         // the shared bindings on top swaps A/B and X/Y. (Wii Remotes with any
         // extension never reach the PAD layer: the game reads them through KPAD.)
         if (WiiRemoteInput::KindForPort(port) == WiiRemoteInput::Kind::WiiUPro) {
+            continue;
+        }
+        // A GameCube controller likewise (IsGameCubePad): an Xbox or Switch layout's positions on it put B and X on
+        // each other and L, R and Z on buttons it doesn't have (bug report #635). Its own changes are kept in its
+        // .controller file (PADSerializeMappings), which aurora loads when it connects.
+        if (PortIsGameCubePad(port)) {
             continue;
         }
 
@@ -608,6 +642,9 @@ struct RebindState {
     uint32_t mouse = 0;
     std::array<bool, SDL_GAMEPAD_BUTTON_COUNT> buttons{};
     std::array<bool, SDL_GAMEPAD_AXIS_COUNT> axesReady{};
+    // A GameCube controller's trigger pulled past half (PollRebind): its click is the binding when it comes, the
+    // analog trigger only if it is let go without one (a plugged trigger has no click).
+    uint32_t pendingTrigger = PAD_NATIVE_BUTTON_INVALID;
 } g_rebind;
 
 void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secondary = false) {
@@ -657,8 +694,12 @@ void CompleteRebind(uint32_t value) {
             if (alternate[i].padButton == capture.target) alternateValue = alternate[i].nativeButton;
         std::string config = NativeBindingConfig(primaryValue);
         if (alternateValue != PAD_NATIVE_BUTTON_INVALID) config += ',' + NativeBindingConfig(alternateValue);
-        for (size_t i = 0; i < kControllerButtons.size(); ++i)
-            if (kControllerButtons[i].padButton == capture.target) RuntimeConfigFile::SetControllerButton(i, config);
+        // Not a GameCube controller's: the shared [controller] lines don't play on it (ApplyConfiguredMappings), and
+        // its own buttons' names would move other pads' buttons. Its .controller file keeps it (PADSerializeMappings).
+        if (!IsGameCubePad(pad)) {
+            for (size_t i = 0; i < kControllerButtons.size(); ++i)
+                if (kControllerButtons[i].padButton == capture.target) RuntimeConfigFile::SetControllerButton(i, config);
+        }
     } else if (capture.kind == RebindKind::MuteHotkey) {
         g_muteHotkey = static_cast<int32_t>(value);
         RuntimeConfigFile::SetMuteHotkey(g_muteHotkey);
@@ -708,11 +749,23 @@ void PollRebind(bool overControl, bool clear = false) {
                 if (pressed && !g_rebind.buttons[i]) CompleteRebind(i);
                 g_rebind.buttons[i] = pressed;
             }
+            // A GameCube controller's trigger passes half long before it clicks (bug report #635: L and R went on the
+            // analog trigger at half, "LEFT TRIGGER (LT / L2)", unless pulled all the way in one frame), so there the
+            // click (misc3 / misc4, a button above) is the binding; the analog trigger only once let go without one.
+            const bool gameCube = IsGameCubePad(pad);
             for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT && g_rebind.active; ++i) {
                 const int value = SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(i));
+                const bool trigger = i == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || i == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+                const uint32_t binding = PADEncodeAxisButton(i, value < 0);
+                if (gameCube && trigger && std::abs(value) < 8000 && g_rebind.pendingTrigger == PADEncodeAxisButton(i, false)) {
+                    CompleteRebind(g_rebind.pendingTrigger);
+                    break;
+                }
                 if (std::abs(value) < 8000) g_rebind.axesReady[i] = true;
-                if (g_rebind.axesReady[i] && std::abs(value) >= 16384)
-                    CompleteRebind(PADEncodeAxisButton(i, value < 0));
+                if (g_rebind.axesReady[i] && std::abs(value) >= 16384) {
+                    if (!gameCube || !trigger) CompleteRebind(binding);
+                    else if (g_rebind.pendingTrigger == PAD_NATIVE_BUTTON_INVALID && value > 0) g_rebind.pendingTrigger = binding;
+                }
             }
         }
     }

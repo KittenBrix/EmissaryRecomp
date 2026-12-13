@@ -3009,6 +3009,14 @@ void aurora_set_background_input(bool value) {
 }
 void aurora_set_display_mode(AuroraDisplayMode mode) { aurora::window::set_display_mode(mode); }
 AuroraDisplayMode aurora_get_display_mode() { return aurora::window::get_display_mode(); }
+int aurora_get_display_count() { return aurora::window::get_display_count(); }
+int aurora_get_window_display() { return aurora::window::get_window_display(); }
+const char* aurora_get_display_name(int index) { return aurora::window::get_display_name(index); }
+void aurora_move_to_display(int index) { aurora::window::move_to_display(index); }
+bool aurora_window_place_on_current_display(bool hasPosition, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                                            int32_t* outX, int32_t* outY) {
+  return aurora::window::window_place_on_current_display(hasPosition, x, y, w, h, outX, outY);
+}
 void aurora_set_metalfx_spatial(bool enabled) { aurora::g_metalfxRequested.store(enabled); }
 bool aurora_get_metalfx_spatial() { return aurora::g_metalfxRequested.load(); }
 bool aurora_is_metalfx_spatial_supported() { return aurora::g_metalfxSupported.load(); }
