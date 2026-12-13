@@ -674,6 +674,20 @@ final class LauncherGame {
                     if (f.isFile()) add(zip, "emissary-recomp/Logs/" + f.getName(), tail(f));
                 }
             }
+            // The runtime's own logs (runtime main.cpp: the data folder's Logs, a folder per run): the newest two runs,
+            // with the fps log's `pacing:` lines that logcat's last 4000 lines lose over a long match.
+            final File[] runs = new File(GameActivity.dataDir(c), "Logs").listFiles();
+            if (runs != null) {
+                java.util.Arrays.sort(runs, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                for (int i = 0; i < Math.min(2, runs.length); i++) {
+                    final File[] inRun = runs[i].isDirectory() ? runs[i].listFiles() : new File[] {runs[i]};
+                    if (inRun == null) continue;
+                    for (File f : inRun) {
+                        if (f.isFile()) add(zip, "emissary-recomp/RuntimeLogs/" + runs[i].getName()
+                                + (runs[i].isDirectory() ? "/" + f.getName() : ""), tail(f));
+                    }
+                }
+            }
             final File ini = new File(Online.userDir(c), "Config/Dolphin.ini");
             if (ini.isFile()) add(zip, "emissary-recomp/Config/Dolphin.ini", redactIni(readText(ini)).getBytes(StandardCharsets.UTF_8));
             final File config = new File(GameActivity.dataDir(c), "Config.toml");

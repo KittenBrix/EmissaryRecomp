@@ -292,7 +292,7 @@ final class EmissaryPack {
                 .put("manifest", r.manifest == null ? JSONObject.NULL : r.manifest);
     }
 
-    /** The newest release (not a draft or prerelease) with this phone's pack. */
+    /** The newest release (not a draft or, but in a test build with EMISSARY_PACK_PRERELEASES, a prerelease) with this phone's pack. */
     private static void readLatest() {
         latestAt = System.currentTimeMillis();
         try {
@@ -302,7 +302,7 @@ final class EmissaryPack {
             Release best = null;
             for (int i = 0; i < releases.length() && best == null; i++) {
                 final JSONObject r = releases.getJSONObject(i);
-                if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue;
+                if (r.optBoolean("draft") || (r.optBoolean("prerelease") && !BuildConfig.EMISSARY_PACK_PRERELEASES)) continue;
                 final Release release = new Release();
                 release.tag = r.optString("tag_name");
                 release.page = r.optString("html_url");

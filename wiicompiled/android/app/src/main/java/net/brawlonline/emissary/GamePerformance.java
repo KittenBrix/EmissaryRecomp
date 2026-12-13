@@ -20,6 +20,7 @@ final class GamePerformance {
     private GamePerformance() {}
 
     static void onResume(Activity activity) {
+        PerfMonitor.start(activity);  // a test build's performance log only
         try {
             if (wifiLock == null) {
                 final WifiManager wifi = (WifiManager) activity.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -39,6 +40,7 @@ final class GamePerformance {
     }
 
     static void onPause(Activity activity) {
+        PerfMonitor.stop();
         try {
             if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
         } catch (Throwable ignored) {

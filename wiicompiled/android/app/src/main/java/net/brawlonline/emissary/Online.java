@@ -193,6 +193,8 @@ final class Online {
             // UserData/sd.raw, which Android's shared storage can't.
             if (mod != null) env.append("BRAWL_SD_IMAGE=").append(mod.card.getAbsolutePath()).append('\n');
         }
+        // A test build's performance log (PerfMonitor): the runtime's fps log too, a `pacing:` line every 2 s.
+        if (BuildConfig.PERF_LOG) env.append("NSMBW_LOG_FPS=1\n");
         // A developer's own variables (AURORA_GFX_FLAGS, NSMBW_LOG_FPS, ...): files/data/debug.env, NAME=value lines, kept
         // across starts (adb: run-as ... to write it). launch.env is rewritten each start; SDL_main reads it.
         final File debugEnv = new File(data, "debug.env");
@@ -220,6 +222,7 @@ final class Online {
                 Os.unsetenv("BRAWL_ONLINE_BOOT_FILE");
                 Os.unsetenv("BRAWL_SD_IMAGE");
             }
+            if (BuildConfig.PERF_LOG) Os.setenv("NSMBW_LOG_FPS", "1", true);
             // debug.env's values win over the app's own (above): a developer's BRAWL_ONLINE_CORE, say (the
             // performance runs give the core a User folder without the account, so it plays as the harness's do).
             if (debugEnv.isFile()) {
