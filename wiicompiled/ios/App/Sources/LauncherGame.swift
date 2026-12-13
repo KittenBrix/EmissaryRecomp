@@ -191,6 +191,13 @@ enum LauncherGame {
             if !DiscImport.imported() {
                 throw LauncherBridgeError.failed("EINVAL", "Import your Brawl disc first: Settings > Game > Brawl Disc Image.")
             }
+            // Without Project+'s card (a new device) the game would boot plain Brawl: as Android, the launcher
+            // downloads it first and the player presses Play again once it's done.
+            if !ProjectPlusSetup.ready() {
+                ProjectPlusSetup.start(bridge)
+                throw LauncherBridgeError.failed("EAGAIN", "Downloading Project+ first (\(ProjectPlusDownload.downloadBytes >> 20) MB): "
+                    + "its progress is on the Play button. Play again when it's done.")
+            }
             try LauncherGame.startEmissary(replayComm: nil)
             return .object(["status": .string("started")])
         }
