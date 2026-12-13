@@ -53,10 +53,12 @@ whole second top-level build pipeline:
       shadowing the engine's real SDL3 calls at link time - see the `dolphinbridge.exp` export-list fix in
       [[emissaryrecomp-ios-build-notes]], not an aurora/window.cpp bug at all despite looking like one for a long
       time.
-- [ ] Brawl Online's core (`BRAWL_ONLINE_ROOT`, `brawl-online-core-ios.patch`, `BRAWL_ONLINE_APP_VERSION`) is still
-      not wired into the iOS build. **This is a real, outstanding gap** - online play (matchmaking, Direct connect)
-      has not been exercised at all; everything confirmed so far is solo/offline play only. Needed before any
-      multiplayer testing is possible, in addition to a second device/player.
+- [x] Brawl Online's core (`BRAWL_ONLINE_ROOT`, `brawl-online-core-ios.patch`, `BRAWL_ONLINE_APP_VERSION`) **is**
+      wired in and linked - confirmed via `nm` on the merged `libEmissaryRecomp.a`: real `BrawlOnlineCore::*`
+      symbols (`DrivesLoop`, `StageCreate`, `TracePresent`, etc.) are present, and `LauncherGame.swift`'s
+      `Online.prepareLaunch()` (commit `c98b471`) already writes the online `launch.env` the engine's core reads.
+      **What's still unexercised is not the wiring, it's actually *playing* online** - no real matchmaking/Direct
+      session has ever been attempted, since that needs a second signed-in player/device (see section 5).
 - [x] Link time and binary size turned out fine in practice (merged 1639 objects into one archive, builds and links
       on a real device without issue) - no special handling was needed beyond the `-force_load` fix below.
 
@@ -119,9 +121,9 @@ whole second top-level build pipeline:
 
 - [x] iOS Simulator: the launcher shell (no engine - see the Intel-GPU dead-end note above) boots and renders the
       real launcher UI cleanly. Engine/gameplay testing happens only on the real device.
-- [ ] Online against the desktop build / Android: not yet possible - the core isn't wired into the iOS build (see
-      section 1) and there's no second signed-in device/player available (the one other paired Apple device,
-      "Lucas's iPhone", has stayed `unavailable` in `devicectl list devices` every time it's been checked).
+- [ ] Online against the desktop build / Android: the core is wired in and linked (see section 1), but no real
+      session has been attempted - there's no second signed-in device/player available (the one other paired Apple
+      device, "Lucas's iPhone", has stayed `unavailable` in `devicectl list devices` every time it's been checked).
 - [x] A real iPad (free/paid Apple ID signing): boots, disc import, offline play via "Launch Project+"/"PLAY
       OFFLINE" all confirmed working and crash-free over a real multi-minute run, including real Metal frame
       presentation and real AX/DSP audio processing. FPS/thermals over a full 10-minute session were not formally
@@ -135,10 +137,9 @@ The original plan's ordering (macOS -> Simulator title screen -> offline play ->
 engine were both built out substantially in parallel, and real-device testing started well before CI or online
 play were ever reached. As of 2026-12-12, the actual remaining order is:
 
-1. **Wire Brawl Online's core into the iOS build** (section 1) - the only way to ever exercise online/matchmaking
-   code paths, independent of needing a second device to see a real match.
-2. **Confirm touch controls interactively** on a live match (section 3) - the one remaining unverified first-pass
-   port.
-3. **Live multiplayer**, once both of the above are possible and a second device/player is available.
-4. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
+1. **Confirm touch controls interactively** on a live match (section 3) - the one remaining unverified first-pass
+   port, and the only item that doesn't need a second device.
+2. **Live multiplayer**, once a second device/player is available (the core itself is already wired in and linked -
+   see section 1 - this is purely a "need another signed-in player" gap, not a code gap).
+3. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
    FPS/thermal soak test.
