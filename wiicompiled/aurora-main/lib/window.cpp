@@ -37,6 +37,9 @@ void mac_background_app() noexcept;  // window_mac.mm, not built for iOS (no App
 #endif
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <dispatch/dispatch.h>
+#include <pthread.h>
+
 namespace {
 // Set by the embedded-iOS launcher (via EmissaryBridge, not yet written - see main.cpp's
 // EmissaryBridge_Run) before starting the engine, so create_window below hands SDL the launcher's
@@ -781,6 +784,20 @@ SDL_DisplayID display_for_window_rect() {
 } // namespace
 
 void set_display_mode(AuroraDisplayMode mode) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  // SDL's window/fullscreen-mode calls below touch UIKit (UIWindow/UIView) directly, which iOS requires happen on
+  // the main thread - true in both builds that reach here: the standalone WiiCompiled.app (where this already runs
+  // on the main thread, since SDL itself owns UIApplicationMain there) and the embedded build (where
+  // EmissaryBridge_Start runs the whole engine, this included, on its own detached background thread, including
+  // calls from HandleEvents' F11 toggle at runtime, not just startup). Hop to the main thread only when not
+  // already on it - dispatch_sync onto the thread already running deadlocks.
+  if (!pthread_main_np()) {
+    dispatch_sync_f(dispatch_get_main_queue(), &mode, [](void* raw_mode) {
+      set_display_mode(*static_cast<AuroraDisplayMode*>(raw_mode));
+    });
+    return;
+  }
+#endif
   if (g_window == nullptr) {
     return;
   }
