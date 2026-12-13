@@ -43,7 +43,9 @@ enum TouchControls {
     /// The stick's reach: a real controller's gate is about 100 from the center.
     static let stickMax: CGFloat = 100
 
-    private static weak var window: TouchControlsOverlayWindow?
+    /// Strong: a `UIWindowScene` does not retain its windows, so without this the overlay is freed as soon as
+    /// `attach` returns (it never shows and never receives a touch). `detach` lets it go.
+    private static var window: TouchControlsOverlayWindow?
 
     /// Shows the overlay in `scene` - call once the engine's window exists (or is about to) in that scene.
     static func attach(to scene: UIWindowScene) {

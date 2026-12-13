@@ -12,8 +12,10 @@ setup`, `android-launcher` and `android-platform` are retired).
 starts from the real "Launch Project+" tap, reads the user's own disc, renders real frames through Metal and plays
 real audio, with no crash, confirmed over a 2-minute autonomous XCUITest run. This file was last truly current
 2026-12-09, before almost all of the checked-off work below happened; **trust the dated entries below over the
-original unchecked boxes if anything looks inconsistent.** Remaining real gaps: touch-controls interactive
-verification on a live match, live multiplayer (needs a second device/player), the sideload update-check, and CI.
+original unchecked boxes if anything looks inconsistent.** As of 2026-12-13 the on-screen touch controller works
+on the iPad (an A press on it accepted Brawl's "Create a new save file?" prompt, and the game ran on into its intro
+and a 4-player demo match). Remaining real gaps: steering a fighter in a match by touch (not yet tried), live
+multiplayer (needs a second device/player), the sideload update-check, and CI.
 
 ## Goal
 
@@ -99,10 +101,12 @@ whole second top-level build pipeline:
 - [x] `TouchControls`: ported as a floating overlay window (`TouchControls.swift`/`TouchControls.swift`'s
       `TouchControlsView`) above the engine's own SDL window in the same scene, not MFi-first as originally
       planned (MFi/physical-controller support was never separately pursued; the touch overlay was built directly).
-      Build/link/boot-verified; **not yet confirmed interactively on a live match** - the face buttons/stick have no
-      accessibility labels, so the existing XCUITest harness can't drive them; would need raw `XCUICoordinate` taps
-      computed from `TouchControlsView.layoutLandscape`'s own geometry formula against a real loaded match, or a
-      human playing a round. This is the most concrete remaining unverified piece of the whole port.
+      **Confirmed on the iPad 2026-12-13**, after fixing a bug that kept it from ever appearing: the overlay window
+      was held only by a `weak` static, and a `UIWindowScene` does not retain its windows, so it was freed as soon as
+      `attach` returned. With a strong reference it draws over the game, re-lays out to landscape, and a held
+      (0.3 s) press on A at `layoutLandscape`'s A position accepted the game's save-file prompt. A bare XCUITest
+      `tap()` is shorter than one pad poll and the game never sees it; a real thumb, or `press(forDuration:)`,
+      is fine. Not yet tried: moving a fighter with the stick in a match the player controls.
 - [x] `DolphinEngine`: confirmed still correctly not applicable (no JIT on iOS).
 
 ## 4. Builds and releases (CI)
@@ -137,8 +141,9 @@ The original plan's ordering (macOS -> Simulator title screen -> offline play ->
 engine were both built out substantially in parallel, and real-device testing started well before CI or online
 play were ever reached. As of 2026-12-12, the actual remaining order is:
 
-1. **Confirm touch controls interactively** on a live match (section 3) - the one remaining unverified first-pass
-   port, and the only item that doesn't need a second device.
+1. **Steer a fighter by touch** in a match the player starts (section 3): buttons are confirmed reaching the game;
+   the stick and a full character/stage-select flow are not yet tried. The only item that doesn't need a second
+   device.
 2. **Live multiplayer**, once a second device/player is available (the core itself is already wired in and linked -
    see section 1 - this is purely a "need another signed-in player" gap, not a code gap).
 3. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
