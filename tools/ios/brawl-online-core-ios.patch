@@ -29,7 +29,7 @@ index 8514582..dc45a0d 100644
    File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
    File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
 diff --git a/core/include/BrawlOnline/Config/OnlineSettings.h b/core/include/BrawlOnline/Config/OnlineSettings.h
-index b3adc25..fa7c359 100644
+index 50fa1f1..7b11309 100644
 --- a/core/include/BrawlOnline/Config/OnlineSettings.h
 +++ b/core/include/BrawlOnline/Config/OnlineSettings.h
 @@ -60,6 +60,12 @@ extern const Info<int> ONLINE_INPUT_DELAY;
@@ -43,8 +43,8 @@ index b3adc25..fa7c359 100644
 +extern const Info<bool> ONLINE_MATCH_MOBILE;
 +
  // The game's music (the launcher's setting). Off applies P+'s "[P+] Music Off" patch, which
- // zeroes the music volume every frame (docs/gameplay-rollback-status.md, Phase 20).
- extern const Info<bool> ONLINE_MUSIC;
+ // zeroes the music volume every frame (docs/gameplay-rollback-status.md, Phase 20), and on any
+ // build whose plugin is up the same float through g_sndSystem (GameBridge::ApplyMusicOff: REX).
 diff --git a/core/include/BrawlOnline/Online/Chat.h b/core/include/BrawlOnline/Online/Chat.h
 index 9011870..444e7e9 100644
 --- a/core/include/BrawlOnline/Online/Chat.h
@@ -211,7 +211,7 @@ index bb84d75..e4a0029 100644
    o["gameAlive"] = picojson::value(true);
    // ... and plays a 2v2 party's pair room (docs/design/2v2.md, "The pair room").
 diff --git a/core/src/Online/Rooms.cpp b/core/src/Online/Rooms.cpp
-index a23d35c..97cb014 100644
+index a99ff16..e2f4a04 100644
 --- a/core/src/Online/Rooms.cpp
 +++ b/core/src/Online/Rooms.cpp
 @@ -907,6 +907,38 @@ void PollJoinRequest()
@@ -253,7 +253,7 @@ index a23d35c..97cb014 100644
  // input-delay.json (docs/rooms-protocol.md §5): the player changed the launcher's Input Delay
  // while this Dolphin runs. The setting is Dolphin's from now on (Dolphin.ini, which the launcher
  // writes too: Dolphin's own save of its settings keeps it), and a running game takes it from its
-@@ -1772,7 +1804,7 @@ void Thread()
+@@ -1773,7 +1805,7 @@ void Thread()
            const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
            hello_game = GameBuild::Key();
            Send(peer, HelloJson(info.uid, info.play_key, APP_VERSION, APP_PLATFORM, chat_key,
@@ -262,7 +262,7 @@ index a23d35c..97cb014 100644
            s.conn = Conn::Hello;
            ++s.hellos;
            conn_started = now;
-@@ -2063,6 +2095,7 @@ void Thread()
+@@ -2064,6 +2096,7 @@ void Thread()
        next_file = now + FILE_POLL;
        PollJoinRequest();
        PollInputDelayRequest();
