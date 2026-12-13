@@ -31,6 +31,10 @@ void process_display_list_bytes(const uint8_t* data, uint32_t nbytes, bool bigEn
 void process_compiled_display_list_bytes(const uint8_t* data, uint32_t nbytes, const uint8_t* key, uint64_t digest);
 } // namespace aurora::gx::fifo
 
+namespace aurora {
+void note_worker_tid(int slot) noexcept;  // aurora.cpp: this thread's kernel id for Android's performance hints
+} // namespace aurora
+
 namespace aurora::gx::worker {
 struct Batch;
 // A deferred job (gx_worker.hpp): the batches a draw worker hands over for one Job item of the producer's stream,
@@ -419,6 +423,7 @@ void thread_main() {
 #if defined(__linux__)
   pthread_setname_np(pthread_self(), "aurora-gx");
 #endif
+  aurora::note_worker_tid(0);
   for (;;) {
     const uint64_t tail = g_gx.ringTail.load(std::memory_order_relaxed);
     if (tail == g_producer.ringHead.load(std::memory_order_acquire)) {

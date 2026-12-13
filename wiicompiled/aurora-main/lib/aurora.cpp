@@ -1,6 +1,12 @@
 #include <aurora/aurora.h>
 #if defined(__linux__)
 #include <pthread.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+#include <atomic>
+#include <cstdint>
 #endif
 
 #ifdef AURORA_ENABLE_GX
@@ -62,6 +68,7 @@ void report_presentation_health(uint32_t reasons) noexcept;
 #endif
 
 namespace aurora {
+void note_worker_tid(int slot) noexcept;  // the worker threads' kernel ids: below, with aurora_worker_tids
 AuroraConfig g_config;
 uint32_t g_sdlCustomEventsStart;
 char g_gameName[4];
@@ -333,6 +340,7 @@ void frame_worker_main() noexcept {
 #if defined(__linux__)
   pthread_setname_np(pthread_self(), "aurora-frame");  // per-thread CPU in top / schedstat (Android: all else is "SDLThread")
 #endif
+  note_worker_tid(1);
   {
     std::lock_guard lock(g_frameWorker.mutex);
     g_frameWorker.threadId = std::this_thread::get_id();
@@ -1344,6 +1352,7 @@ void presenter_main() noexcept {
 #if defined(__linux__)
   pthread_setname_np(pthread_self(), "aurora-present");  // per-thread CPU in top / schedstat (Android: all else is "SDLThread")
 #endif
+  note_worker_tid(2);
   if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH)) {
     Log.warn("Could not raise the asynchronous presenter thread priority: {}", SDL_GetError());
   }
@@ -2584,6 +2593,30 @@ void aurora_set_frame_worker_wait_callback(AuroraFrameWorkerWaitCallback callbac
 void aurora_wait_for_frame_worker() { aurora::wait_for_frame_worker(); }
 // Wait until the GX thread has decoded everything submitted so far (gx_worker.hpp); no-op when it is off. For runtime
 // code about to reuse memory it handed to GX by pointer.
+// The kernel thread ids of Aurora's worker threads (0 GX decoding, 1 frame worker, 2 presenter), as each starts: Android's
+// performance hint session takes them with the game thread (runtime android_perf_hint.cpp), since a rollback's state load
+// and every frame wait on them (aurora_gx_sync, the frame worker), so a scheduler that leaves them on slow cores slows
+// the game thread too. 0: not started (or not Linux).
+namespace aurora {
+static std::atomic<int32_t> g_workerTids[3]{};
+void note_worker_tid(int slot) noexcept {
+#if defined(__linux__)
+  if (slot >= 0 && slot < 3)
+    g_workerTids[slot].store(static_cast<int32_t>(::syscall(SYS_gettid)), std::memory_order_release);
+#else
+  (void)slot;
+#endif
+}
+} // namespace aurora
+extern "C" int aurora_worker_tids(int32_t* out, int max) {
+  int n = 0;
+  for (const auto& tid : aurora::g_workerTids) {
+    const int32_t value = tid.load(std::memory_order_acquire);
+    if (value > 0 && n < max)
+      out[n++] = value;
+  }
+  return n;
+}
 extern "C" void aurora_gx_sync() { aurora::gx::worker::sync(); }
 // An ordering point, not a wait: everything recorded so far is decoded before anything recorded after (drained; with
 // the GX thread on, handed to it in order). What GXDrawDone does for a copy that only needs FIFO order, without
