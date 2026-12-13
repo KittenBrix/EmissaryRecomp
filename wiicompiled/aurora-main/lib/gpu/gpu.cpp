@@ -1987,6 +1987,8 @@ void load_custom_vulkan_driver() noexcept {
   SDL_SetPointerProperty(SDL_GetGlobalProperties(), "WiiCompiled.vulkan.loader_handle", handle);
   Log.info("Custom Vulkan driver loaded: {}", full);
 #endif
+}
+
 // ---- the Vulkan pipeline cache file ----
 
 // SDL_GPU's Vulkan pipelines go through a VkPipelineCache seeded from UserData/Cache/vulkan_pipeline_cache.bin
