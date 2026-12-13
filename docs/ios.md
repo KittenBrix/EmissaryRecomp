@@ -109,7 +109,12 @@ whole second top-level build pipeline:
       `attach` returned. With a strong reference it draws over the game, re-lays out to landscape, and a held
       (0.3 s) press on A at `layoutLandscape`'s A position accepted the game's save-file prompt. A bare XCUITest
       `tap()` is shorter than one pad poll and the game never sees it; a real thumb, or `press(forDuration:)`,
-      is fine. Not yet tried: moving a fighter with the stick in a match the player controls.
+      is fine. **The stick is confirmed too** (later the same day): overlay presses got from the intro through the
+      title into the main menu and Group, and holding the stick right then down moved the game's own menu
+      selection from Brawl to Rules to Tourney. Not yet tried: a fighter in a match the player starts.
+      Note for testing: once the game runs, `app.coordinate(withNormalizedOffset:)` is measured against the
+      launcher's portrait window and misses; offsets against the game's landscape window
+      (`app.windows` with width > height) land exactly on the controls.
 - [x] `DolphinEngine`: confirmed still correctly not applicable (no JIT on iOS).
 
 ## 4. Builds and releases (CI)
@@ -144,10 +149,12 @@ The original plan's ordering (macOS -> Simulator title screen -> offline play ->
 engine were both built out substantially in parallel, and real-device testing started well before CI or online
 play were ever reached. As of 2026-12-12, the actual remaining order is:
 
-1. **Steer a fighter by touch** in a match the player starts (section 3): buttons are confirmed reaching the game;
-   the stick and a full character/stage-select flow are not yet tried. The only item that doesn't need a second
-   device.
-2. **Live multiplayer**, once a second device/player is available (the core itself is already wired in and linked -
+1. **iPadOS windowed apps:** `UIRequiresFullScreen` makes iPadOS show the game as a scaled-down (about 0.66x)
+   window, with its bottom edge off-screen (where START and the D-pad sit) when windowed multitasking is on. Make
+   the app resizable (drop `UIRequiresFullScreen`, follow scene size changes in SDL and the overlay).
+2. **A fighter in a match by touch** (section 3): buttons and stick are confirmed reaching the game in its menus;
+   a full character/stage-select into a match is not yet done.
+3. **Live multiplayer**, once a second device/player is available (the core itself is already wired in and linked -
    see section 1 - this is purely a "need another signed-in player" gap, not a code gap).
-3. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
+4. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
    FPS/thermal soak test.
