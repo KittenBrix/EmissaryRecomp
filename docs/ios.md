@@ -162,5 +162,11 @@ play were ever reached. As of 2026-12-12, the actual remaining order is:
 
 1. **Live multiplayer**, once a second device/player is available (the core itself is already wired in and linked -
    see section 1 - this is purely a "need another signed-in player" gap, not a code gap).
-2. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
-   FPS/thermal soak test.
+2. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution.
+
+**Soak test, 2026-12-13** (iPad mini A17 Pro, portrait window, 10 minutes of the attract loop's 4-fighter demo
+matches): thermal state nominal throughout; the idle timer stays disabled while the game runs (SDL's
+`SDL_DisableScreenSaver`, aurora calls it - the iOS twin of Android's `FLAG_KEEP_SCREEN_ON`); 110 slow frames
+(> 16.7 ms) in about 36,000, never trending up, clustered at scene loads (49 of them during disc reads; the two
+worst, 566 and 183 ms, both in `end_frame` on a loading frame). Android's other `GamePerformance` pieces (a
+low-latency Wi-Fi lock, sustained performance mode) have no public iOS API.
