@@ -274,7 +274,11 @@ enum LauncherGame {
         }) else {
             throw LauncherBridgeError.failed("EBUSY", "A game is already running.")
         }
-        DispatchQueue.main.async { TouchControls.attach(to: scene) }
+        // No touch controls in a playback (a replay, a spectated game), as on Android (GameActivity.onCreate):
+        // nothing is played, so the game keeps the whole window.
+        if replayComm == nil {
+            DispatchQueue.main.async { TouchControls.attach(to: scene) }
+        }
     }
 
     /// dolphin/emissary/types.ts EmissaryState: EmissaryRecomp is this app, built in (not yet linked, but shipped
