@@ -14,7 +14,10 @@ real audio, with no crash, confirmed over a 2-minute autonomous XCUITest run. Th
 2026-12-09, before almost all of the checked-off work below happened; **trust the dated entries below over the
 original unchecked boxes if anything looks inconsistent.** As of 2026-12-13 the on-screen touch controller works
 on the iPad (an A press on it accepted Brawl's "Create a new save file?" prompt, and the game ran on into its intro
-and a 4-player demo match). Remaining real gaps: steering a fighter in a match by touch (not yet tried), live
+and a 4-player demo match). Since 2026-12-13 the game also survives a trip to the background (Home, app switcher):
+it used to be killed on the way out, when aurora released its Metal surface from the engine thread and SDL tore
+its UIView down off the main thread; on iOS the surface is now kept and frames are skipped while away. Remaining
+real gaps: steering a fighter in a match by touch (not yet tried), live
 multiplayer (needs a second device/player), the sideload update-check, and CI.
 
 ## Goal
