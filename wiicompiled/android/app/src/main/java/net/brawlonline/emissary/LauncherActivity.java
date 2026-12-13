@@ -17,6 +17,7 @@ import android.webkit.WebViewClient;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
@@ -70,6 +71,7 @@ public final class LauncherActivity extends Activity {
     static final String TAG = "BrawlOnlineLauncher";
     /** The page's origin: an https one, so the page has localStorage and a secure context. */
     static final String ORIGIN = "https://launcher.emissary.android";
+    static final String GAME_ASSET_PATH = "/game-asset/";
 
     private WebView webView;
     private LauncherBridge bridge;
@@ -186,6 +188,17 @@ public final class LauncherActivity extends Activity {
         if (path == null || path.isEmpty() || path.equals("/")) path = "/index.html";
         final String ext = path.contains(".") ? path.substring(path.lastIndexOf('.') + 1).toLowerCase() : "";
         final String type = TYPES.containsKey(ext) ? TYPES.get(ext) : "application/octet-stream";
+        // The stock icons taken off the player's disc (StockIcons), where the Android build's GAME_ASSET_BASE_URL
+        // (game_assets/types.ts) points.
+        if (path.startsWith(GAME_ASSET_PATH)) {
+            final File file = StockIcons.file(this, path.substring(GAME_ASSET_PATH.length()));
+            if (file == null) return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null);
+            try {
+                return new WebResourceResponse(type, null, new java.io.FileInputStream(file));
+            } catch (IOException e) {
+                return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null);
+            }
+        }
         try {
             final InputStream in = getAssets().open("launcher" + path);
             final WebResourceResponse response = new WebResourceResponse(type, "utf-8", in);

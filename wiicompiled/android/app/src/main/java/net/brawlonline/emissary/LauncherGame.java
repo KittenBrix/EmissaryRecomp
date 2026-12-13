@@ -54,6 +54,23 @@ final class LauncherGame {
     /** The document checkValidIso last imported. */
     private static volatile String lastImported;
 
+    private static final java.util.concurrent.atomic.AtomicBoolean stocksRunning = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** Takes the stock icons off the disc and card in the background when they are missing or older, then tells the page. */
+    private static void refreshStockIcons(LauncherBridge bridge, Context c) {
+        if (!StockIcons.stale(c) || !stocksRunning.compareAndSet(false, true)) return;
+        new Thread(() -> {
+            try {
+                StockIcons.extract(c);
+                bridge.emit("gameAssets_stateChanged", new JSONObject().put("state", StockIcons.state(c)));
+            } catch (Exception e) {
+                Log.w(LauncherActivity.TAG, "stock icons", e);
+            } finally {
+                stocksRunning.set(false);
+            }
+        }, "stock-icons").start();
+    }
+
     static void register(LauncherBridge bridge) {
         final Context c = bridge.context();
 
@@ -146,7 +163,17 @@ final class LauncherGame {
             bridge.emit("emissary_state", EmissaryPack.state(c, false));
             return success();
         });
-        bridge.handle("gameAssets_getState", p -> new JSONObject().put("status", "NONE").put("manifest", JSONObject.NULL));
+        // The launcher's game assets (game_assets/ipc.ts): on Android only the stock icons (StockIcons), taken off the
+        // disc and card the first time they are asked for and again after either changes. The answers are
+        // {state: GameAssetsState}, as the desktop's; a bare state read as none (blank pictures).
+        bridge.handle("gameAssets_getState", p -> {
+            refreshStockIcons(bridge, c);
+            return new JSONObject().put("state", StockIcons.state(c));
+        });
+        bridge.handle("gameAssets_extract", p -> {
+            StockIcons.extract(c);
+            return new JSONObject().put("state", StockIcons.state(c));
+        });
         bridge.handle("checkForUpdate", p -> new JSONObject().put("updateAvailable", false));
         bridge.handle("requiredLauncherUpdate", p -> new JSONObject().put("version", JSONObject.NULL));
         // Settings > Game > Brawl Disc Image (game_settings.tsx, install_settings_change_listeners.ts validateIsoFile).
@@ -175,6 +202,7 @@ final class LauncherGame {
                     lastImported = path;
                     setIsoPath(bridge, GameActivity.gameDir(c).getAbsolutePath());
                     bridge.emit("emissary_state", EmissaryPack.state(c, false));  // "needs your disc" goes away at once
+                    refreshStockIcons(bridge, c);
                     toast(bridge, "Brawl disc imported.");
                     return new JSONObject().put("path", path).put("valid", "VALID");
                 } catch (Exception e) {  // (a picked document's permission is gone after a restart: SecurityException)
