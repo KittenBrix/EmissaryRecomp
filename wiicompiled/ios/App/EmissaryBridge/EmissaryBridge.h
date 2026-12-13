@@ -56,6 +56,21 @@ EMISSARY_BRIDGE_EXPORT bool EmissaryBridge_IsRunning(void);
 // Android, there's no separate `:game` process to kill here, so this is cooperative rather than forceful.
 EMISSARY_BRIDGE_EXPORT void EmissaryBridge_Stop(void);
 
+// The on-screen touch controller (iOS's TouchControls.swift, the twin of Android's TouchControls.java), a thin
+// pass-through to runtime/include/touch_pad.h's own TouchPad:: functions - no JNI involved here, just a direct
+// call like the rest of this bridge. enabled: the overlay is attached/visible (false also zeroes the held
+// state, same as every finger lifting at once).
+EMISSARY_BRIDGE_EXPORT void EmissaryBridge_SetTouchEnabled(bool enabled);
+
+// The settings' "Control device" is Touch (not a physical controller) - poll a few times a second to show/hide
+// the overlay, same cadence as Android's SELECTED_POLL_MS.
+EMISSARY_BRIDGE_EXPORT bool EmissaryBridge_TouchSelected(void);
+
+// buttons: PAD_BUTTON_*/PAD_TRIGGER_* bits (dolphin/pad.h - TouchControls.swift keeps its own copy of the
+// values, same as TouchControls.java does). Sticks: -127..127, up and right positive. Triggers: 0..255.
+EMISSARY_BRIDGE_EXPORT void EmissaryBridge_SetTouchPad(int buttons, int stickX, int stickY, int substickX,
+                                                        int substickY, int triggerLeft, int triggerRight);
+
 #ifdef __cplusplus
 }
 #endif

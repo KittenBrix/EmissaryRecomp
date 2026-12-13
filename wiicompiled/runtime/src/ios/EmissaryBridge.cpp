@@ -11,6 +11,8 @@
 #include <atomic>
 #include <thread>
 
+#include "touch_pad.h"
+
 // main.cpp (only compiled in under MKW_IOS_EMBEDDED, see the #elif branch beside the standalone iOS main()).
 extern "C" int EmissaryBridge_Run(int argc, char** argv);
 // aurora-main/lib/window.cpp (iOS-only, always compiled in - a no-op setter when never called).
@@ -51,6 +53,19 @@ void EmissaryBridge_Stop(void) {
     SDL_Event event{};
     event.type = SDL_EVENT_QUIT;
     SDL_PushEvent(&event);
+}
+
+void EmissaryBridge_SetTouchEnabled(bool enabled) {
+    TouchPad::SetEnabled(enabled);
+}
+
+bool EmissaryBridge_TouchSelected(void) {
+    return TouchPad::IsSelected();
+}
+
+void EmissaryBridge_SetTouchPad(int buttons, int stickX, int stickY, int substickX, int substickY,
+                                 int triggerLeft, int triggerRight) {
+    TouchPad::SetPad(buttons, stickX, stickY, substickX, substickY, triggerLeft, triggerRight);
 }
 
 #endif  // __APPLE__ && TARGET_OS_IPHONE && MKW_IOS_EMBEDDED

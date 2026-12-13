@@ -256,6 +256,7 @@ enum LauncherGame {
     /// next time it asks - this just logs, for debugging an unexpected exit.
     private static func handleEmissaryExit(_ exitCode: Int) {
         NSLog("EmissaryBridge: game session ended (exit code %d)", exitCode)
+        TouchControls.detach()
     }
 
     /// The common part of launchNetplayDolphin and android:playback: both just differ in whether there's a
@@ -273,6 +274,7 @@ enum LauncherGame {
         }) else {
             throw LauncherBridgeError.failed("EBUSY", "A game is already running.")
         }
+        DispatchQueue.main.async { TouchControls.attach(to: scene) }
     }
 
     /// dolphin/emissary/types.ts EmissaryState: EmissaryRecomp is this app, built in (not yet linked, but shipped
