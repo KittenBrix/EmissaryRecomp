@@ -971,7 +971,7 @@ LONG CALLBACK LastChanceHandler(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 }  // namespace
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)  // Android: no backtrace() before API 33, and the app's own crash handling stays as it was
 namespace {
 // Linux has no last-chance handler to report from. The runtime's SIGSEGV/SIGBUS handler (src/main.cpp,
 // PosixMemoryFaultHandler) resumes the guest memory faults it can; for any other it writes one line to stderr, puts
@@ -1084,7 +1084,7 @@ namespace BrawlOnlineBridge {
 void CoreWatchCrashes() {
 #ifdef _WIN32
     AddVectoredExceptionHandler(0, LastChanceHandler);
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
     WatchCrashSignals();
 #endif
 }
