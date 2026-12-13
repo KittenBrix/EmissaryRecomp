@@ -1,6 +1,6 @@
 // settings_video.inc - how the game looks: quality presets, anti-aliasing (MSAA), anisotropic filtering, V-Sync's
 // automatic setting (off, unless a G-Sync / FreeSync screen would tear; display_refresh.h) and the picture adjustments drawn in the
-// present pass (sharpening, brightness, contrast, vibrance). All of it is display only: nothing here reaches the
+// present pass (the CRT filter, sharpening, brightness, contrast, vibrance). All of it is display only: nothing here reaches the
 // game's memory, so online play is the same whatever each player picks. Included by settings_overlay.cpp inside its
 // anonymous namespace, after the graphics state it shares (resolution, bloom, frame rate) and before
 // settings_menu.inc, whose Graphics tab shows these rows.
@@ -11,6 +11,8 @@ int g_sharpening = RuntimeConfigFile::Sharpening(0);
 int g_brightness = RuntimeConfigFile::Brightness(0);
 int g_contrast = RuntimeConfigFile::Contrast(0);
 int g_vibrance = RuntimeConfigFile::Vibrance(0);
+uint32_t g_crt = RuntimeConfigFile::Crt(0);  // 0 off, 1 TV, 2 PVM, 3 Locals Mode (aurora_set_crt_filter, LocalsMode)
+int g_crowdVolumePercent = static_cast<int>(RuntimeConfigFile::CrowdVolume(1.0f) * 100.0f + 0.5f);
 bool g_vsyncAuto = RuntimeConfigFile::VSyncAuto();
 
 // Each preset sets these together; any other combination is Custom. The frame rate is the player's (it follows the
@@ -100,6 +102,8 @@ int FirstStartQualityPreset() {
 void ApplyPictureAdjustments() {
     aurora_set_picture_adjustments(static_cast<float>(g_sharpening) / 100.0f, 1.0f + static_cast<float>(g_brightness) / 100.0f,
                                    1.0f + static_cast<float>(g_contrast) / 100.0f, 1.0f + static_cast<float>(g_vibrance) / 100.0f);
+    aurora_set_crt_filter(g_crt);
+    LocalsMode::SetEnabled(g_crt == 3);
 }
 
 // At start, after the GPU is known (InitializeRuntimeSettings).
@@ -116,9 +120,11 @@ void InitializeVideoSettings() {
     }
     ApplyPictureAdjustments();
     const int preset = CurrentQualityPreset();
-    RT_LOGF(RT_TAG_CONFIG, "video: quality %s, %.2fx, MSAA %ux, anisotropy %ux, bloom %s, V-Sync %s, sharpening %d%%\n",
+    static constexpr const char* kCrtLogNames[] = {"off", "TV", "PVM", "Locals Mode"};
+    RT_LOGF(RT_TAG_CONFIG, "video: quality %s, %.2fx, MSAA %ux, anisotropy %ux, bloom %s, V-Sync %s, sharpening %d%%, CRT %s\n",
             preset >= 0 ? kQualityPresets[static_cast<size_t>(preset)].name : "CUSTOM", g_resolutionScale, g_msaa, g_anisotropy,
-            BloomOn() ? "on" : "off", g_vsyncAuto ? "auto" : (g_vsync.load() ? "on" : "off"), g_sharpening);
+            BloomOn() ? "on" : "off", g_vsyncAuto ? "auto" : (g_vsync.load() ? "on" : "off"), g_sharpening,
+            kCrtLogNames[g_crt <= 3 ? g_crt : 0]);
 }
 
 // V-Sync's automatic setting, each frame, on every platform: off, so presents never wait for a refresh (Brawl Online
@@ -140,6 +146,8 @@ void UpdateAutoVSync() {
 }
 
 // ---- rows of the options menu's Graphics tab ----
+void PictureAdjustRows(std::vector<MenuRow>& rows);
+
 void QualityRow(std::vector<MenuRow>& rows) {
     const int preset = CurrentQualityPreset();
     rows.push_back({"Quality", preset >= 0 ? kQualityPresets[static_cast<size_t>(preset)].name : "CUSTOM",
@@ -150,7 +158,7 @@ void QualityRow(std::vector<MenuRow>& rows) {
                     }});
 }
 
-void AntiAliasingRows(std::vector<MenuRow>& rows) {
+void AntiAliasingRow(std::vector<MenuRow>& rows) {
     static constexpr const char* kMsaaNames[] = {"OFF", "2X MSAA", "4X MSAA", "8X MSAA"};
     int msaa = 0;
     for (size_t i = 0; i < kMsaaChoices.size(); ++i) if (kMsaaChoices[i] == g_msaa) msaa = static_cast<int>(i);
@@ -158,6 +166,9 @@ void AntiAliasingRows(std::vector<MenuRow>& rows) {
                     "Reduces the amount of aliasing caused by rasterizing 3D graphics, resulting in smoother edges on "
                     "objects. Increases GPU load.",
                     [msaa](int step) { SetMsaa(kMsaaChoices[static_cast<size_t>(Cycle(msaa, step, static_cast<int>(kMsaaChoices.size())))]); }});
+}
+
+void AnisotropyRow(std::vector<MenuRow>& rows) {
     static constexpr const char* kAnisotropyNames[] = {"1X", "2X", "4X", "8X", "16X"};
     int aniso = 0;
     for (size_t i = 0; i < kAnisotropyChoices.size(); ++i) if (kAnisotropyChoices[i] == g_anisotropy) aniso = static_cast<int>(i);
@@ -188,7 +199,39 @@ void VSyncRow(std::vector<MenuRow>& rows) {
                     }});
 }
 
+// The CRT filter and, in Locals Mode, its Crowd Volume: on the Graphics tab between anti-aliasing and anisotropic
+// filtering.
+void CrtRows(std::vector<MenuRow>& rows) {
+    // The CRT filter: off, a consumer TV on the Wii's AV cable (what the game was made to be seen on), a studio monitor
+    // on component, or Locals Mode (the TV in a room at a local, a crowd behind; locals_mode.h), which has a volume of
+    // its own. Sharpening does nothing under any of them, so PictureRows leaves its row out while one is on.
+    static constexpr const char* kCrtNames[] = {"OFF", "TV", "PVM", "LOCALS MODE"};
+    const int crt = static_cast<int>(g_crt <= 3 ? g_crt : 0);
+    rows.push_back({"CRT filter", kCrtNames[crt], "",
+                    [crt](int step) {
+                        g_crt = static_cast<uint32_t>(Cycle(crt, step, 4));
+                        ApplyPictureAdjustments();
+                        RuntimeConfigFile::SetCrt(g_crt);
+                    }});
+    if (g_crt == 3) {
+        rows.push_back({"Crowd Volume", std::to_string(g_crowdVolumePercent) + "%", "Left and right change it.", [](int step) {
+                            if (step == 0) return;
+                            g_crowdVolumePercent = std::clamp(g_crowdVolumePercent + step * 5, 0, 100);
+                            LocalsMode::SetCrowdVolume(g_crowdVolumePercent / 100.0f);
+                            RuntimeConfigFile::SetCrowdVolume(g_crowdVolumePercent / 100.0f);
+                        }, true, g_crowdVolumePercent, [](int value, bool letGo) {
+                            g_crowdVolumePercent = std::clamp(value, 0, 100);
+                            LocalsMode::SetCrowdVolume(g_crowdVolumePercent / 100.0f);
+                            if (letGo) RuntimeConfigFile::SetCrowdVolume(g_crowdVolumePercent / 100.0f);
+                        }});
+    }
+}
+
 void PictureRows(std::vector<MenuRow>& rows) {
+    if (g_crt != 0) {
+        PictureAdjustRows(rows);
+        return;
+    }
     rows.push_back({"Sharpening", std::to_string(g_sharpening) + "%", "Left and right change it.", [](int step) {
                         if (step == 0) return;
                         g_sharpening = std::clamp(g_sharpening + step * 10, 0, 100);
@@ -199,6 +242,11 @@ void PictureRows(std::vector<MenuRow>& rows) {
                         ApplyPictureAdjustments();
                         if (letGo) RuntimeConfigFile::SetSharpening(g_sharpening);
                     }});
+    PictureAdjustRows(rows);
+}
+
+// Brightness, contrast and vibrance (with or without the CRT filter).
+void PictureAdjustRows(std::vector<MenuRow>& rows) {
     const auto adjustRow = [&rows](const char* label, int& value, bool (*save)(int32_t)) {
         rows.push_back({label, value > 0 ? "+" + std::to_string(value) : std::to_string(value), "Left and right change it.",
                         [&value, save](int step) {
