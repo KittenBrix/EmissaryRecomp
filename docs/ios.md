@@ -14,11 +14,10 @@ real audio, with no crash, confirmed over a 2-minute autonomous XCUITest run. Th
 2026-12-09, before almost all of the checked-off work below happened; **trust the dated entries below over the
 original unchecked boxes if anything looks inconsistent.** As of 2026-12-13 the on-screen touch controller works
 on the iPad (an A press on it accepted Brawl's "Create a new save file?" prompt, and the game ran on into its intro
-and a 4-player demo match). Since 2026-12-13 the game also survives a trip to the background (Home, app switcher):
+and a 4-player demo match; later a whole match was set up and played with it). Since 2026-12-13 the game also survives a trip to the background (Home, app switcher):
 it used to be killed on the way out, when aurora released its Metal surface from the engine thread and SDL tore
 its UIView down off the main thread; on iOS the surface is now kept and frames are skipped while away. Remaining
-real gaps: steering a fighter in a match by touch (not yet tried), live
-multiplayer (needs a second device/player), the sideload update-check, and CI.
+real gaps: live multiplayer (needs a second device/player), the sideload update-check, and CI.
 
 ## Goal
 
@@ -123,6 +122,10 @@ whole second top-level build pipeline:
       keeps its touches (the launcher's window is under it). Only while the touch controls show; with a controller
       the game keeps the whole window. Verified on the iPad held in portrait (a 668x1018-pt window): the game
       renders in its band, and A presses and the stick walked it to the character select.
+- [x] **A whole match by touch, 2026-12-13.** In portrait, with only the overlay: A presses from the intro to the
+      Brawl character select, the stick onto Zelda and A to pick her, the stick onto P2's "NONE" and A to make it a
+      CPU ("READY TO FIGHT!"), START to the stage select, A to a stage; in the match, the stick walked Zelda right
+      (off the edge - she lost a stock) and back left, and A attacked. Touch play works end to end.
 - [x] `DolphinEngine`: confirmed still correctly not applicable (no JIT on iOS).
 
 ## 4. Builds and releases (CI)
@@ -157,10 +160,7 @@ The original plan's ordering (macOS -> Simulator title screen -> offline play ->
 engine were both built out substantially in parallel, and real-device testing started well before CI or online
 play were ever reached. As of 2026-12-12, the actual remaining order is:
 
-1. **A fighter in a match by touch** (section 3): buttons and stick are confirmed reaching the game in its menus
-   and on the character select (the stick moves P1's hand); picking a fighter and a stage into a match is not
-   yet done.
-2. **Live multiplayer**, once a second device/player is available (the core itself is already wired in and linked -
+1. **Live multiplayer**, once a second device/player is available (the core itself is already wired in and linked -
    see section 1 - this is purely a "need another signed-in player" gap, not a code gap).
-3. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
+2. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
    FPS/thermal soak test.
