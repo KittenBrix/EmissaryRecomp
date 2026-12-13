@@ -13,7 +13,9 @@
   <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
   <key>LSRequiresIPhoneOS</key><true/>
   <key>UILaunchScreen</key><dict/>
-  <key>UIRequiresFullScreen</key><true/>
+  <!-- No UIRequiresFullScreen: with iPadOS windowed apps on, it made iPadOS show the game as a scaled-down window
+       whose bottom edge (START, the D-pad) ran off the screen. Resizable instead: SDL, aurora and the touch
+       overlay follow the scene's size. -->
   <key>UISupportedInterfaceOrientations</key>
   <array>
     <string>UIInterfaceOrientationLandscapeLeft</string>

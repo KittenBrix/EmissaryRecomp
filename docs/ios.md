@@ -115,6 +115,14 @@ whole second top-level build pipeline:
       Note for testing: once the game runs, `app.coordinate(withNormalizedOffset:)` is measured against the
       launcher's portrait window and misses; offsets against the game's landscape window
       (`app.windows` with width > height) land exactly on the controls.
+- [x] **Resizable windows (iPadOS windowed apps) and portrait, 2026-12-13.** `UIRequiresFullScreen` is gone: with
+      it, iPadOS showed the game as a scaled-down window whose bottom (START, the D-pad) ran off the screen. In a
+      tall window the game now takes the top third and the controls the rest, as Android's
+      `GameActivity.fitSurface` does: `TouchControls` resizes SDL's own `UIWindow` to that band (SDL sizes its view
+      from its window's bounds and reports a resize, which aurora follows), paints the controls' area black and
+      keeps its touches (the launcher's window is under it). Only while the touch controls show; with a controller
+      the game keeps the whole window. Verified on the iPad held in portrait (a 668x1018-pt window): the game
+      renders in its band, and A presses and the stick walked it to the character select.
 - [x] `DolphinEngine`: confirmed still correctly not applicable (no JIT on iOS).
 
 ## 4. Builds and releases (CI)
@@ -149,12 +157,10 @@ The original plan's ordering (macOS -> Simulator title screen -> offline play ->
 engine were both built out substantially in parallel, and real-device testing started well before CI or online
 play were ever reached. As of 2026-12-12, the actual remaining order is:
 
-1. **iPadOS windowed apps:** `UIRequiresFullScreen` makes iPadOS show the game as a scaled-down (about 0.66x)
-   window, with its bottom edge off-screen (where START and the D-pad sit) when windowed multitasking is on. Make
-   the app resizable (drop `UIRequiresFullScreen`, follow scene size changes in SDL and the overlay).
-2. **A fighter in a match by touch** (section 3): buttons and stick are confirmed reaching the game in its menus;
-   a full character/stage-select into a match is not yet done.
-3. **Live multiplayer**, once a second device/player is available (the core itself is already wired in and linked -
+1. **A fighter in a match by touch** (section 3): buttons and stick are confirmed reaching the game in its menus
+   and on the character select (the stick moves P1's hand); picking a fighter and a stage into a match is not
+   yet done.
+2. **Live multiplayer**, once a second device/player is available (the core itself is already wired in and linked -
    see section 1 - this is purely a "need another signed-in player" gap, not a code gap).
-4. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
+3. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
    FPS/thermal soak test.

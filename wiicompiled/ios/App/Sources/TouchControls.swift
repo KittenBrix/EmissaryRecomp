@@ -20,11 +20,11 @@ import UIKit
 ///   edge a quarter of the way out, as it is flicked. A finger that starts on a stick keeps it wherever it goes.
 /// - They show only while Emissary's settings (Controls, Control device) say Touch, the default; set to
 ///   Controller, there are none and every touch goes to the game.
-/// - Portrait layout mirrors Android's geometry (controls below the game) but, unlike Android, does not shrink
-///   the engine's own rendering surface to the top third first - the iPad this has been tested on is used in
-///   landscape for actual play, same as the GameCube originals; revisit if portrait iPhone play becomes a real
-///   target (it would need the embedded SDL window's own size/position changed to match, a bigger change than
-///   this overlay alone).
+/// - In a portrait (or tall) window, as on Android (GameActivity.fitSurface), the game takes the top third and the
+///   controls the rest: SDL's own window is resized to that band (SDL sizes its view from its UIWindow's bounds and
+///   reports the change as a resize, which aurora follows). Unlike Android, only while the controls show: set to
+///   Controller, the game keeps the whole window. Since the app is resizable (no UIRequiresFullScreen), a tall
+///   window is ordinary on an iPad with windowed apps, not only portrait iPhone play.
 enum TouchControls {
     // dolphin/pad.h - kept in sync by hand, same as TouchControls.java's own copy.
     static let padButtonLeft: Int32 = 0x0001
@@ -144,6 +144,9 @@ private final class TouchControlsView: UIView {
     /// The control stick's gate: full tilt at this distance from its center.
     private var stickRadius: CGFloat = 0
     private var dpadOutline = UIBezierPath()
+    /// Where the game is when it has been fitted into part of the window (portrait), in this view's coordinates;
+    /// nil while it fills the window. Outside it the launcher's window would otherwise show and take touches.
+    private var gameRect: CGRect?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -176,6 +179,8 @@ private final class TouchControlsView: UIView {
             EmissaryBridge_SetTouchEnabled(selected)
             setNeedsDisplay()
         }
+        // Also here, not only on layout: SDL's window appears after this overlay, and is not ours to observe.
+        fitGameWindow()
         pollTimer = Timer.scheduledTimer(withTimeInterval: Self.selectedPollInterval, repeats: false) { [weak self] _ in
             self?.pollSelected()
         }
@@ -183,10 +188,30 @@ private final class TouchControlsView: UIView {
 
     // --- layout --------------------------------------------------------------------------------------------
 
+    /// Android's GameActivity.fitSurface: in a tall window with the controls showing, SDL's window (the game) is
+    /// the top third, where `layoutPortrait` leaves room for it; otherwise the whole scene.
+    private func fitGameWindow() {
+        guard let overlay = window, let scene = overlay.windowScene else { return }
+        let game = scene.windows.first { w in
+            w !== overlay && w.rootViewController.map { NSStringFromClass(type(of: $0)) } == "SDL_uikitviewcontroller"
+        }
+        guard let game else { return }
+        let full = scene.coordinateSpace.bounds
+        let fitted = selected && full.height > full.width
+        let target = fitted ? CGRect(x: 0, y: 0, width: full.width, height: (full.height / 3).rounded(.down)) : full
+        if game.frame != target { game.frame = target }
+        let rect: CGRect? = fitted ? convert(target, from: scene.coordinateSpace) : nil
+        if rect != gameRect {
+            gameRect = rect
+            setNeedsDisplay()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.size != lastSize, bounds.width > 1, bounds.height > 1 else { return }
         lastSize = bounds.size
+        fitGameWindow()
         // A turn of the device moves every control: what the fingers held no longer means anything.
         releaseAll()
         let portrait = bounds.height > bounds.width
@@ -285,7 +310,11 @@ private final class TouchControlsView: UIView {
     /// Only true over a control (inflated a little, same as Android's `hit`): false elsewhere lets the touch
     /// fall through to the game's own window (see TouchControlsOverlayWindow.hitTest).
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        selected && hit(point) != nil
+        guard selected else { return false }
+        // Off the fitted game (the controls' own area), every touch is this view's, as on Android: the launcher's
+        // window lies under it there, and must not get the touch.
+        if let gameRect, !gameRect.contains(point) { return true }
+        return hit(point) != nil
     }
 
     private func hit(_ p: CGPoint) -> Control? {
@@ -406,6 +435,12 @@ private final class TouchControlsView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard selected, let ctx = UIGraphicsGetCurrentContext() else { return }
+        if let gameRect {
+            // The controls' area, opaque: the launcher's window is under it.
+            ctx.setFillColor(UIColor.black.cgColor)
+            ctx.fill(bounds)
+            ctx.clear(gameRect)
+        }
         let held = max(lastButtons, 0)
         for c in controls {
             switch c.kind {
