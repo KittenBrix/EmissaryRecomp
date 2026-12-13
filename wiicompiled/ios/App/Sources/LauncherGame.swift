@@ -275,7 +275,7 @@ enum LauncherGame {
             throw LauncherBridgeError.failed("EIO", "no window scene to start the game in")
         }
         let env = try Online.prepareLaunch(replayComm: replayComm)
-        try env.write(to: GameActivity.dataDir.appendingPathComponent("launch.env"), atomically: true, encoding: .utf8)
+        try env.write(to: GameActivity.engineDir.appendingPathComponent("launch.env"), atomically: true, encoding: .utf8)
         let scenePointer = Unmanaged.passUnretained(scene).toOpaque()
         guard EmissaryBridge_Start(scenePointer, { exitCode in
             DispatchQueue.main.async { LauncherGame.handleEmissaryExit(Int(exitCode)) }

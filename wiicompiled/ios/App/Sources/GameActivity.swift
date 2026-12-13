@@ -13,6 +13,19 @@ enum GameActivity {
             ?? fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
+    /// Where the engine keeps its own files: Config.toml, Logs, NAND and the launch.env it reads at start
+    /// (RuntimePlatform::ApplicationDataDirectory("WiiCompiled") = Library/Application Support/WiiCompiled). Android's
+    /// engine data directory and dataDir are one folder; here they are two, so what the engine reads from its own
+    /// (launch.env) has to be written here, and what lives in dataDir (sd.raw, the disc) is named by absolute path.
+    static var engineDir: URL {
+        let fm = FileManager.default
+        let base = (try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
+            ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("WiiCompiled")
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     /// The extracted disc (DiscImport): dataDir/game/{sys,files}, plus ticket.bin/tmd.bin/cert.bin.
     static var gameDir: URL { dataDir.appendingPathComponent("game") }
 

@@ -99,6 +99,11 @@ enum Online {
         try installCodes(online: online, boot: boot)
         try swapNand(online: online)
         var env = "# written by the app at each start (Online.swift)\n"
+        // Project+'s card, where the app keeps it (the app's Documents): the engine looks for UserData/sd.raw in
+        // its own data folder (Library/Application Support/WiiCompiled), which is not that folder as it is on
+        // Android, so it is named here (runtime/src/hle/storage/sd_card.cpp's BRAWL_SD_IMAGE). Without it a start
+        // booted plain Brawl, with no card and none of Project+'s codes.
+        if hasOnlineCard() { env += "BRAWL_SD_IMAGE=\(card.path)\n" }
         if online {
             try prepareUserFolder()
             try setGameConfig()
@@ -107,7 +112,7 @@ enum Online {
             env += "BRAWL_ONLINE_SYS_DIR=\(sysDir.path)\n"
             if playback { env += "BRAWL_ONLINE_REPLAY_COMM=\(replayComm!)\n" }
         }
-        let debugEnv = GameActivity.dataDir.appendingPathComponent("debug.env")
+        let debugEnv = GameActivity.engineDir.appendingPathComponent("debug.env")
         if let text = try? String(contentsOf: debugEnv, encoding: .utf8) {
             env += "# from debug.env\n" + text + "\n"
         }
@@ -121,7 +126,8 @@ enum Online {
     private static func installCodes(online: Bool, boot: URL?) throws {
         guard FileManager.default.fileExists(atPath: card.path) else { return }
         let codeset = online ? "/Project+/NETPLAY.GCT" : offlineCodeset
-        let codes = GameActivity.dataDir.appendingPathComponent("Codes")
+        // In the engine's own folder (gecko.cpp: UserData/Codes), not dataDir's: they are one folder on Android only.
+        let codes = GameActivity.engineDir.appendingPathComponent("Codes")
         let gct: Data?, gc: Data?
         do {
             let image = try Fat32Image(path: card)
@@ -207,7 +213,7 @@ enum Online {
 
     /// Config.toml: the game's own 16:9 mode, as the launcher sets for online play (emissaryConfig in launch.ts).
     private static func setGameConfig() throws {
-        let config = GameActivity.dataDir.appendingPathComponent("Config.toml")
+        let config = GameActivity.engineDir.appendingPathComponent("Config.toml")
         var text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
         text = setTomlValue(text, section: "video", key: "widescreen", value: "true")
         if text.range(of: #"(?m)^\s*aspect_mode\s*=\s*0\s*$"#, options: .regularExpression) != nil {
