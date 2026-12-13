@@ -196,10 +196,17 @@ private final class TouchControlsView: UIView {
             w !== overlay && w.rootViewController.map { NSStringFromClass(type(of: $0)) } == "SDL_uikitviewcontroller"
         }
         guard let game else { return }
+        // Between the launcher's window and this overlay, not left to which became visible last (both are .normal).
+        if game.windowLevel != .normal + 0.5 { game.windowLevel = .normal + 0.5 }
         let full = scene.coordinateSpace.bounds
         let fitted = selected && full.height > full.width
         let target = fitted ? CGRect(x: 0, y: 0, width: full.width, height: (full.height / 3).rounded(.down)) : full
         if game.frame != target { game.frame = target }
+        // SDL sizes its view itself (UIKit_ComputeViewFrame, from the window's bounds when it last looked), so a
+        // full-screen game's view stayed the whole scene inside the smaller window: the picture, centered in it,
+        // ended up behind the controls and the letterbox above it let the launcher show through. Its view
+        // controller's viewDidLayoutSubviews then tells SDL (and aurora) the new size.
+        if let view = game.rootViewController?.view, view.frame != game.bounds { view.frame = game.bounds }
         let rect: CGRect? = fitted ? convert(target, from: scene.coordinateSpace) : nil
         if rect != gameRect {
             gameRect = rect
