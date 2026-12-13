@@ -190,7 +190,7 @@ final class AppUpdate {
 
     /// Presents `alert` over the launcher; false (not shown) while a game runs.
     @discardableResult
-    private func show(_ alert: UIAlertController) -> Bool {
+    func show(_ alert: UIAlertController) -> Bool {
         guard !EmissaryBridge_IsRunning(), let launcher = LauncherViewController.current,
               launcher.viewIfLoaded?.window != nil else { return false }
         var top: UIViewController = launcher
@@ -200,7 +200,7 @@ final class AppUpdate {
     }
 }
 
-private extension UIAlertController {
+extension UIAlertController {
     func withOK() -> UIAlertController {
         addAction(UIAlertAction(title: "OK", style: .default))
         return self

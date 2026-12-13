@@ -155,7 +155,8 @@ enum Online {
     /// Online: the player's NAND moves to NAND.offline (once) and the template is copied in fresh, as the
     /// launcher replaces UserData/NAND before each start. Offline: the online copy goes, the player's comes back.
     private static func swapNand(online: Bool) throws {
-        let data = GameActivity.dataDir
+        // The engine's own NAND (its log: "using managed NAND root: .../WiiCompiled/NAND"), not dataDir's.
+        let data = GameActivity.engineDir
         let nand = data.appendingPathComponent("NAND"), aside = data.appendingPathComponent("NAND.offline")
         let marker = nand.appendingPathComponent(".netplay-save")
         let fm = FileManager.default

@@ -68,15 +68,23 @@ enum ProjectPlusSetup {
         if let error { throw error }
     }
 
-    /// Starts the download without waiting (Play): a failure is logged (the launcher's own screen shows the
-    /// DOWNLOAD_* events as they come in, so there is no toast-equivalent needed here).
+    /// Starts the download without waiting (Play): a failure is told in a dialog (Android's toast), and done
+    /// likewise, since Play's own button shows progress only while the launcher is on screen.
     static func start(_ bridge: LauncherBridge) {
         DispatchQueue.global(qos: .utility).async {
             do {
                 try ensure(bridge)
+                tell("Project+ is ready", "Play starts it.")
             } catch {
                 NSLog("[BrawlOnlineLauncher] Project+ download failed: %@", "\(error)")
+                tell("Project+'s download failed", "\((error as? LocalizedError)?.errorDescription ?? "\(error)")")
             }
+        }
+    }
+
+    private static func tell(_ title: String, _ text: String) {
+        DispatchQueue.main.async {
+            _ = AppUpdate.shared.show(UIAlertController(title: title, message: text, preferredStyle: .alert).withOK())
         }
     }
 
