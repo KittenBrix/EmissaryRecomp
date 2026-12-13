@@ -17,7 +17,7 @@ settings:
     # deploy step in particular) skip actually overwriting the installed binary's content on the device, even
     # when DerivedData's own copy is freshly rebuilt and verified different - reproducibly stale installs
     # otherwise. Bump this on any change that must be guaranteed to actually reach the device.
-    CURRENT_PROJECT_VERSION: '9'
+    CURRENT_PROJECT_VERSION: '12'
     # Swift 5 language mode: Swift 6's strict concurrency checking flags this scaffolding's static mutable state
     # (LauncherHttp.shared, LauncherFiles' handle tables) as Sendable violations. Worth revisiting once the bridge
     # settles; not a correctness issue today (access is already serialized through NSLock/DispatchQueue).
@@ -37,6 +37,14 @@ targets:
         type: folder
         buildPhase: resources
         optional: true
+      # The engine's AX/DSP HLE audio mixer looks for dsp_coef.bin next to the running executable
+      # (AxDspHle::FindDspCoefficientRom in wiicompiled/runtime/src/hle/audio/ax_mix.cpp) - true for the standalone
+      # WiiCompiled.app (CMake copies it there via PublicProducts.cmake) but never arranged for this embedded
+      # build, so it's missing on-device. iOS app bundles are flat (no Contents/Resources split like macOS), so a
+      # plain file resource here lands in the same directory as the BrawlOnlineLauncher executable, same as on the
+      # standalone build.
+      - path: ../../runtime/assets/dsp/dsp_coef.bin
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.brawlonline.emissary
@@ -86,6 +94,17 @@ targets:
           - '-Wl,-U,_func_80283524_eabi'
           - '-Wl,-U,_func_80285A6C_eabi'
           - '-Wl,-U,_func_803F6150_eabi'
+          # libEmissaryRecomp.a's base_registration shard objects (generated/build_shards/base_registration/
+          # registration_NN_*.cpp) each contribute nothing but a _GLOBAL__sub_I_registration_NN_* global
+          # constructor that calls TranslatedFunctionRegistry::Register() - no other object file references any
+          # symbol defined in them. A plain archive dependency link (the `framework: .../libEmissaryRecomp.a`
+          # entry below) only pulls in archive members that resolve some already-undefined symbol, exactly like
+          # any other ld64 static-archive link; with nothing to pull them in for, ld64 silently drops every one
+          # of those ~107 object files and their constructors never run. Confirmed on-device: Finalize() saw only
+          # 317 of the ~120k translated functions registered. -force_load overrides that member-selection
+          # behavior for this one archive, unconditionally linking in every object file it contains (including
+          # the registration shards) so every Register() constructor actually runs before main().
+          - '-Wl,-force_load,$(SRCROOT)/EmissaryBridge/libEmissaryRecomp.a'
     dependencies:
       - framework: DolphinBridge/libdolphinbridge.dylib
         embed: true
