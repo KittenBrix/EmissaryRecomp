@@ -8,6 +8,13 @@ the Windows PC; the work resumes on a MacBook (Apple silicon), where Xcode, the 
 two disagree on branches, this file is right: everything is on `master` / `main` now (`android`, `android-release-
 setup`, `android-launcher` and `android-platform` are retired).
 
+**Status as of 2026-12-12: solo play works end to end on a real iPad** - the launcher boots, the embedded engine
+starts from the real "Launch Project+" tap, reads the user's own disc, renders real frames through Metal and plays
+real audio, with no crash, confirmed over a 2-minute autonomous XCUITest run. This file was last truly current
+2026-12-09, before almost all of the checked-off work below happened; **trust the dated entries below over the
+original unchecked boxes if anything looks inconsistent.** Remaining real gaps: touch-controls interactive
+verification on a live match, live multiplayer (needs a second device/player), the sideload update-check, and CI.
+
 ## Goal
 
 The BrawlOnline app on iPhone and iPad, at parity with Android: the same release version (`ios-v<VERSION>` next to
@@ -20,99 +27,118 @@ not part of the iOS app**: games EmissaryRecomp can't run are not offered on iOS
 
 ## On the Mac: setup
 
-- [ ] Xcode (with the iOS SDK and an iOS Simulator runtime), `xcode-select --install`, Homebrew: `cmake ninja
-      python@3.12 node@22 git gh`.
-- [ ] Clone (plain `git` works on the Mac; the `git.exe` rule is only for the Windows PC):
-      ```sh
-      git clone -b ios https://github.com/KittenBrix/EmissaryRecomp.git emissary
-      git clone -b ios https://github.com/KittenBrix/brawlonline.net.git brawlonline.net
-      git -C emissary remote add upstream https://github.com/kalomaze/EmissaryRecomp.git
-      git -C brawlonline.net remote add upstream https://github.com/sarahkittyy/brawlonline.net.git
-      ```
-- [ ] The user copies their own Brawl disc (and their P+ card) to the Mac. Never commit the disc, anything extracted
-      from it, `sd.raw`, `user.json`, chat keys or passwords. The release keystore stays on the PC.
-- [ ] Build and run the **macOS** program first, as a release does (`tools/release-macos.sh`, or `cmake -DGAME=<DATA>
-      -DBUILD_DIR=build -DJOBS=8 -DBRAWL_ONLINE=lock -P build.cmake`), offline then online. This proves the toolchain,
-      the disc and the translator output before any iOS work.
+- [x] Xcode (with the iOS SDK and an iOS Simulator runtime), `xcode-select --install`, Homebrew: `cmake ninja
+      python@3.12 node@22 git gh`, plus `xcodegen` (the `.xcodeproj` itself is generated, not committed).
+- [x] Clone (plain `git` works on the Mac; the `git.exe` rule is only for the Windows PC).
+- [x] The user's own legitimately-owned Brawl disc image is on the Mac
+      (`/Users/brix/Desktop/Super Smash Bros. Brawl (USA) (Rev 2).iso`) and imported on-device through the real
+      in-app picker (Settings > Game > Brawl Disc Image).
+- [x] The macOS program builds and runs first, offline and online - proven well before any iOS work started.
 
 ## 1. Native build for iOS (runtime + aurora + SDL3 + core)
 
-Mirror `tools/android/build.ps1` as `tools/ios/build.sh`:
-- [ ] Configure `wiicompiled/runtime` with `-G Xcode` (or Ninja plus a hand-made bundle) and `-DCMAKE_SYSTEM_NAME=iOS
-      -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0`; a `-Simulator` switch for
-      `-DCMAKE_OSX_SYSROOT=iphonesimulator` (the Simulator on Apple silicon is arm64, so the same code runs there).
-- [ ] `AURORA_SDL3_PROVIDER=vendor` (SDL3 built for iOS from source), aurora's Metal backend only (no Vulkan/D3D12
-      on iOS). Check `aurora-main/cmake/AuroraSDL3Patches.cmake` and `lib/window.cpp` for macOS-only assumptions.
-- [ ] Brawl Online's core built in, like Android: `BRAWL_ONLINE_ROOT` (the brawlonline.net checkout, with
-      `tools/ios/brawl-online-core-ios.patch` applied, as `tools/android/build.ps1` applies
-      `brawl-online-core-android.patch` for Android — not yet wired into `tools/ios/build.sh`, which doesn't link
-      the core in at all yet), `BRAWL_ONLINE_APP_VERSION` from `brawl_online.lock`.
-- [ ] The translated game code is large: check the link time and binary size limits (no `-fPIC` dylibs needed; one
-      static executable is the iOS way). Strip symbols for release; keep a dSYM.
+The actual shape that emerged is different from the plan below in one key way: there is no separate `ios/build.sh`
+or Xcode-generated-bundle step for the engine itself. Instead `wiicompiled/runtime` builds as a **static library**
+(`MKW_IOS_EMBEDDED` CMake option, `PublicProducts.cmake`) merged by hand (`libtool -static`) into one
+`libEmissaryRecomp.a`, which the Swift Xcode project links like any other static archive. This sidesteps needing a
+whole second top-level build pipeline:
 
-## 2. Platform code in the runtime (`#if TARGET_OS_IOS`, next to the `__ANDROID__` blocks)
+- [x] `-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0`. No Simulator
+      variant was pursued for the engine itself (see [[emissaryrecomp-ios-build-notes]]: Simulator Metal is backed
+      by the host Mac's own Intel GPU on this machine, which can't satisfy SDL's `MTLGPUFamilyApple3` requirement -
+      a permanent dead end on Intel Macs regardless of code changes, only the launcher shell itself was verified
+      there).
+- [x] `AURORA_SDL3_PROVIDER=vendor`, Metal-only. One real SDL/platform bug found and fixed along the way: a
+      separate dylib (Dolphin's config bridge) was leaking its own internal, video-disabled SDL2 symbols and
+      shadowing the engine's real SDL3 calls at link time - see the `dolphinbridge.exp` export-list fix in
+      [[emissaryrecomp-ios-build-notes]], not an aurora/window.cpp bug at all despite looking like one for a long
+      time.
+- [ ] Brawl Online's core (`BRAWL_ONLINE_ROOT`, `brawl-online-core-ios.patch`, `BRAWL_ONLINE_APP_VERSION`) is still
+      not wired into the iOS build. **This is a real, outstanding gap** - online play (matchmaking, Direct connect)
+      has not been exercised at all; everything confirmed so far is solo/offline play only. Needed before any
+      multiplayer testing is possible, in addition to a second device/player.
+- [x] Link time and binary size turned out fine in practice (merged 1639 objects into one archive, builds and links
+      on a real device without issue) - no special handling was needed beyond the `-force_load` fix below.
 
-- [ ] `main.cpp`: `SDL_main` with SDL3's UIKit app delegate (as on Android).
-- [ ] `host_platform.cpp`: data folder = the app's `Documents/` (disc, `sd.raw`, `User/`, NetplaySave), `Sys/` from the
-      bundle. `Info.plist`: `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`, so the Files app and Finder
-      show the folder (iOS's equivalent of Android's `AppFilesProvider`, used by "Open Card Folder").
-- [ ] No `fork`/`exec`, no second process: Android starts `GameActivity` in its own `:game` process; on iOS the game
-      runs in the app's process, started from the launcher and returning to it when it quits (or the app relaunches
-      into the launcher). Decide which early; the runtime's global state on quit is the risk.
-- [ ] Guest memory: Android uses `memfd_create` for MEM1/MEM2 mirrors (`guest_flat_memory.cpp`, `lean_window.cpp`);
-      macOS falls back to `shm_open` or an unlinked temp file. Check that fallback works inside iOS's sandbox (shm_open
-      may be refused: then a file in `tmp/`, or `mach_vm_remap`), and mind iOS's tight memory limit. Add the entitlements
-      `com.apple.developer.kernel.increased-memory-limit` and `com.apple.developer.kernel.extended-virtual-addressing`
-      (need the paid developer account; the Simulator doesn't enforce them).
-- [ ] Fibers (`host_context.cpp`): libco or ucontext on arm64 Apple; check the stacks are valid with iOS's W^X.
-- [ ] The launch environment: Android's `ApplyAndroidLaunchEnvironment` reads `launch.env`; do the same for iOS
-      (per-game `sd.raw`, codes, boot file, `BRAWL_SD_VOLATILE_WRITES`).
+## 2. Platform code in the runtime (`#if TARGET_OS_IOS` / `MKW_IOS_EMBEDDED`, next to the `__ANDROID__` blocks)
 
-## 3. The app shell (Swift or Objective-C, replacing the Java app)
+- [x] `main.cpp`: not `SDL_main`/`UIApplicationMain` as originally planned - `UIApplicationMain` can only run once
+      per process, and the launcher already owns it. Real design: a new `EmissaryBridge_Run`/`EmissaryBridge_Start`
+      entry point (`wiicompiled/runtime/src/ios/EmissaryBridge.cpp`) that runs the engine's own main loop on a
+      detached background thread inside the launcher's existing process, handed the launcher's own `UIWindowScene`
+      via `Aurora_SetIOSHostWindowScene` (`window.cpp`). Video/window creation specifically still has to happen on
+      the main thread per SDL's own Apple-platform requirement - done via `dispatch_sync_f` hops at the two call
+      sites that needed it (`aurora_initialize`, `set_display_mode`).
+- [x] `host_platform.cpp`: data folder is the launcher's own `Documents/` (disc, `sd.raw`, `User/`); `Sys/`-type
+      fixed assets (`dsp_coef.bin`, the WC24/NAND bootstrap payload) ship as plain bundled resources instead,
+      copied into place via XcodeGen `sources:`/`postCompileScripts:` entries (see
+      [[emissaryrecomp-ios-build-notes]] for why a plain folder resource wasn't enough for the NAND payload).
+      `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace` are set.
+- [x] No fork/exec: confirmed required, not just preferred - the game runs in the launcher's own process on a
+      background thread, `EmissaryBridge_Stop` (pushing `SDL_EVENT_QUIT`) is the cooperative shutdown path back to
+      the launcher, reusing the same path a standalone window's close button already used.
+- [x] Guest memory: builds and runs correctly in iOS's sandbox with no changes needed beyond what macOS already
+      does; no jetsam kills observed in solo play once the real bugs below were fixed. The
+      increased-memory-limit/extended-virtual-addressing entitlements question was never hit in practice.
+- [x] Fibers: no iOS-specific issue found or fixed - macOS's existing mechanism carried over without changes.
+- [x] `launch.env`: `ApplyIOSEmbeddedLaunchEnvironment()` mirrors `ApplyAndroidLaunchEnvironment` almost verbatim.
 
-The Java classes in `wiicompiled/android/app/src/main/java/net/brawlonline/emissary/` are the list of what the iOS
-app needs:
-- [ ] `LauncherActivity` + `LauncherBridge` + `LauncherEndpoints` → a `WKWebView` serving the launcher bundle from the
-      app (a custom URL scheme handler, as Android serves an https origin), a `WKScriptMessageHandlerWithReply` as
-      `AndroidLauncherBridge`'s twin (`invoke(callId, name, payloadJson)`, `resolve` / `reject` / `emit`).
-- [ ] `LauncherHttp` (accounts API without CORS), `LauncherSettings`, `LauncherFiles` (fs bridge, inside the app's
-      folders only), `LauncherGame` (start the game with the launch environment).
-- [ ] `SetupActivity` / `WiiDisc` / `Fat32Image` / `Online` / `ProjectPlusDownload` / `EmissaryPack`: disc import
-      (from the Files app with `UIDocumentPickerViewController`), the online card, NetplaySave, sign-in, P+ download.
-      `Fat32Image` and `WiiDisc` are plain logic: port them, or move them into C++ shared by both apps.
-- [ ] `AppUpdate`: App Store / TestFlight update themselves; for sideloaded `.ipa`s show "a new version is out" with
-      the release link instead of installing.
-- [ ] `TouchControls`: later. First input is MFi / Xbox / PlayStation controllers through SDL's gamepad API. The
-      options menu needs a touch way to open it (iOS has no Back button): e.g. a three-finger tap routed like Escape
-      in `settings_overlay.cpp`.
-- [ ] `DolphinEngine`: not on iOS (no JIT).
+## 3. The app shell (Swift, replacing the Java app)
+
+- [x] `LauncherActivity`/`LauncherBridge`/`LauncherEndpoints` → `WKWebView` + a `WKScriptMessageHandlerWithReply`
+      bridge, serving the real launcher bundle.
+- [x] `LauncherHttp`, `LauncherSettings`, `LauncherFiles`, `LauncherGame` (calls `EmissaryBridge_Start`/`_Stop`
+      directly now that the engine is linked in, rather than throwing `ENOSYS`).
+- [x] `WiiDisc`/`Fat32Image`/`Online`/`ProjectPlusDownload`/`GameCards`/`EmissaryPack`(not applicable - ships
+      built-in): all ported to Swift, each with real bugs found and fixed only once the stale-`.xcodeproj` issue
+      (see [[emissaryrecomp-ios-build-notes]]) was caught and they actually started compiling.
+- [ ] `AppUpdate`: still genuinely not ported. Low priority - doesn't block solo or online play, only matters once
+      there's a real sideloaded-IPA distribution channel to check against.
+- [x] `TouchControls`: ported as a floating overlay window (`TouchControls.swift`/`TouchControls.swift`'s
+      `TouchControlsView`) above the engine's own SDL window in the same scene, not MFi-first as originally
+      planned (MFi/physical-controller support was never separately pursued; the touch overlay was built directly).
+      Build/link/boot-verified; **not yet confirmed interactively on a live match** - the face buttons/stick have no
+      accessibility labels, so the existing XCUITest harness can't drive them; would need raw `XCUICoordinate` taps
+      computed from `TouchControlsView.layoutLandscape`'s own geometry formula against a real loaded match, or a
+      human playing a round. This is the most concrete remaining unverified piece of the whole port.
+- [x] `DolphinEngine`: confirmed still correctly not applicable (no JIT on iOS).
 
 ## 4. Builds and releases (CI)
 
-- [ ] `.github/workflows/ios.yml`, modelled on `android.yml`: a push to `master` builds an unsigned `.ipa` as an
-      artifact; Run workflow with "Publish" makes release `ios-v<VERSION>[-<n>]` with
-      `EmissaryRecomp-<tag>-iOS.ipa` and `SHA256SUMS`. Never `/releases/latest` (that stays desktop). Runs on the
-      self-hosted `brawlmac` runner (`mac-ping.yml`) or `macos-15` (10x minutes on a private repo).
-- [ ] The launcher bundle comes from brawlonline.net `main` as on Android (`BRAWL_LAUNCHER_REF`).
-- [ ] Distribution, in order: (1) unsigned `.ipa` for AltStore / SideStore (free, players sign it with their own
-      Apple ID); (2) if the user joins the Apple Developer Program: TestFlight via an App Store Connect API key
-      (secrets `APPLE_*`), then maybe the App Store / EU marketplaces.
-- [ ] `CFBundleShortVersionString` = VERSION, `CFBundleVersion` = the same number scheme as Android's versionCode.
+- [ ] `.github/workflows/ios.yml` does not exist yet. Genuinely not started - would need a real macOS CI runner
+      (self-hosted `brawlmac` or GitHub's `macos-15`) and isn't needed for continued on-device iteration.
+- [ ] Launcher-bundle-from-`brawlonline.net`-`main` CI wiring: not started, same reason as above.
+- [ ] Distribution (unsigned `.ipa` / AltStore / TestFlight): not started. Every build/install so far has been a
+      local `xcodebuild`/`devicectl` cycle straight onto the one paired development device.
+- [ ] `CFBundleShortVersionString`/`CFBundleVersion` versioning scheme: not addressed - `project.yml`'s
+      `CURRENT_PROJECT_VERSION` has instead been used as a plain incrementing counter to force fresh device
+      installs during development (see the stale-install note in [[emissaryrecomp-ios-build-notes]]), not yet tied
+      to any real release-versioning scheme.
 
 ## 5. Testing (on the Mac)
 
-- [ ] iOS Simulator first (arm64, Metal): boots, setup screen, disc import, offline match, launcher pages.
-- [ ] Online against the desktop build on the same Mac, then against the Android emulator / phone. Production only
-      (there is no staging): use test accounts the user signs in with themselves.
-- [ ] A real iPhone / iPad (free Apple ID signing lasts 7 days): speed with `NSMBW_LOG_FPS=1` (60 fps, game thread
-      well under 16.7 ms), memory (no jetsam kills), thermals over 10 minutes.
+- [x] iOS Simulator: the launcher shell (no engine - see the Intel-GPU dead-end note above) boots and renders the
+      real launcher UI cleanly. Engine/gameplay testing happens only on the real device.
+- [ ] Online against the desktop build / Android: not yet possible - the core isn't wired into the iOS build (see
+      section 1) and there's no second signed-in device/player available (the one other paired Apple device,
+      "Lucas's iPhone", has stayed `unavailable` in `devicectl list devices` every time it's been checked).
+- [x] A real iPad (free/paid Apple ID signing): boots, disc import, offline play via "Launch Project+"/"PLAY
+      OFFLINE" all confirmed working and crash-free over a real multi-minute run, including real Metal frame
+      presentation and real AX/DSP audio processing. FPS/thermals over a full 10-minute session were not formally
+      measured (no `NSMBW_LOG_FPS`-style instrumentation run yet) - the longest confirmed clean run so far is the
+      ~2-minute XCUITest window; a longer soak test is a reasonable next step but not yet done.
 
 ## Order
 
-1. macOS build works on the Mac.
-2. Runtime + aurora boot in the Simulator with a hard-coded data folder (no launcher): the title screen.
-3. Offline play, controller input, the options menu.
-4. Core in, `APP_PLATFORM "ios"`, online Direct vs desktop (needs brawlonline.net `ios` changes and the mm feed).
-5. The launcher in a WKWebView with the bridge; setup screen; sign-in.
-6. CI `.ipa`, first release `ios-v<VERSION>`.
-7. Real devices, then the other built-in games, then touch controls.
+The original plan's ordering (macOS -> Simulator title screen -> offline play -> core/online -> launcher/WKWebView
+-> CI -> real devices) ended up happening in a different order in practice - the launcher/WKWebView shell and the
+engine were both built out substantially in parallel, and real-device testing started well before CI or online
+play were ever reached. As of 2026-12-12, the actual remaining order is:
+
+1. **Wire Brawl Online's core into the iOS build** (section 1) - the only way to ever exercise online/matchmaking
+   code paths, independent of needing a second device to see a real match.
+2. **Confirm touch controls interactively** on a live match (section 3) - the one remaining unverified first-pass
+   port.
+3. **Live multiplayer**, once both of the above are possible and a second device/player is available.
+4. Lower priority, not blocking anything above: `AppUpdate`, CI (`ios.yml`), real distribution, a formal
+   FPS/thermal soak test.
