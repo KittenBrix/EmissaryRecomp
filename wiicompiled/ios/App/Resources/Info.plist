@@ -11,6 +11,8 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
   <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+  <!-- AppUpdate.swift: the GitHub repository whose ios-v* releases the app updates from (ios.yml sets it). -->
+  <key>EmissaryUpdateRepo</key><string>$(EMISSARY_UPDATE_REPO)</string>
   <key>LSRequiresIPhoneOS</key><true/>
   <key>UILaunchScreen</key><dict/>
   <!-- No UIRequiresFullScreen: with iPadOS windowed apps on, it made iPadOS show the game as a scaled-down window

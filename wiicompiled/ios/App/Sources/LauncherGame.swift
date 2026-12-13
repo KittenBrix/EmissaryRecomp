@@ -257,6 +257,7 @@ enum LauncherGame {
     private static func handleEmissaryExit(_ exitCode: Int) {
         NSLog("EmissaryBridge: game session ended (exit code %d)", exitCode)
         TouchControls.detach()
+        AppUpdate.shared.launcherShown()  // Android checks in LauncherActivity.onResume, after a game too
     }
 
     /// The common part of launchNetplayDolphin and android:playback: both just differ in whether there's a

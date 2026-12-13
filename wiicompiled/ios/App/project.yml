@@ -23,6 +23,8 @@ settings:
     # settles; not a correctness issue today (access is already serialized through NSLock/DispatchQueue).
     SWIFT_VERSION: '5.0'
     DEVELOPMENT_TEAM: 'G3246VHLZD'
+    # AppUpdate.swift's releases (Info.plist EmissaryUpdateRepo): ios.yml passes its own repository.
+    EMISSARY_UPDATE_REPO: kalomaze/EmissaryRecomp
     CODE_SIGN_STYLE: Automatic
 targets:
   BrawlOnlineLauncher:
