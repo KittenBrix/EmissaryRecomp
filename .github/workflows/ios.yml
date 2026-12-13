@@ -137,6 +137,14 @@ jobs:
           path: client/launcher/release/ios/
           retention-days: 3
           if-no-files-found: error
+      # The game plugin and its manifest (stage:plugin): the app checks one against the other and puts the plugin
+      # on Project+'s card (ProjectPlusDownload.swift).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin
+          path: client/launcher/release/plugins/
+          retention-days: 3
+          if-no-files-found: error
 
   ipa:
     needs: [check, launcher]
@@ -211,6 +219,10 @@ jobs:
         with:
           name: launcher-ios
           path: wiicompiled/ios/App/Resources/launcher
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin
+          path: wiicompiled/ios/App/Resources
       - name: Package
         env:
           VERSION_NAME: ${{ needs.check.outputs.version_name }}

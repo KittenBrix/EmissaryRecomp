@@ -1,3 +1,4 @@
+import UIKit
 import Foundation
 import Network
 
@@ -85,6 +86,11 @@ enum ProjectPlusSetup {
     }
 
     private static func download(_ bridge: LauncherBridge) throws {
+        // iOS suspends an app whose screen locks, and the card is ~1.8 GB: left alone, the iPad auto-locked a few
+        // minutes in and the download stopped there. The screen stays on until it's done (SDL does the same for a
+        // game).
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = true }
+        defer { DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = EmissaryBridge_IsRunning() } }
         event(bridge, ["type": .string("DOWNLOAD_START")])
         var lastShown: TimeInterval = 0
         do {

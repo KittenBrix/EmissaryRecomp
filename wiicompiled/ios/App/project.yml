@@ -39,6 +39,16 @@ targets:
         type: folder
         buildPhase: resources
         optional: true
+      # Brawl Online's game plugin and its manifest (the launcher's npm run stage:plugin; ios.yml's launcher job): what
+      # ProjectPlusDownload puts on Project+'s SD card. Without it the app can't set Project+ up, and Play would
+      # have nothing but plain Brawl to boot. Not committed: a build product, like the launcher bundle.
+      - path: Resources/PPOnline.rel
+        buildPhase: resources
+        optional: true
+      # Its manifest (file, size, sha256), which ProjectPlusDownload checks the plugin against first.
+      - path: Resources/PPOnline.json
+        buildPhase: resources
+        optional: true
       # The engine's AX/DSP HLE audio mixer looks for dsp_coef.bin next to the running executable
       # (AxDspHle::FindDspCoefficientRom in wiicompiled/runtime/src/hle/audio/ax_mix.cpp) - true for the standalone
       # WiiCompiled.app (CMake copies it there via PublicProducts.cmake) but never arranged for this embedded

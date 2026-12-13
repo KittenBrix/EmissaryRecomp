@@ -202,7 +202,15 @@ enum ProjectPlusDownload {
         var position = start, written: Int64 = 0, failures = 0, lastShown: UInt64 = 0
         while position < end {
             do {
-                let body = try rangeRequestBody(from: position, to: end - 1)
+                // One bounded range at a time: URLSession hands a data task's body over only once all of it has
+                // arrived, so asking for the rest of the card at once kept ~1.8 GB in memory, wrote nothing and
+                // showed no progress until the end, and a dropped connection started it all over.
+                // A pool per range: this runs on a background queue, whose pool drains only when the function
+                // returns, so the 16 MB response, its 64 KB slices and the inflater's output (the card is ~1.8 GB
+                // compressed, 2 GB inflated) all stayed alive: the footprint climbed about 2 MB per MB
+                // downloaded, iOS warned at 1.1 GB and killed the app at about 3.3 GB, at 90% of the download.
+                try autoreleasepool {
+                let body = try rangeRequestBody(from: position, to: min(end, position + rangeBytes) - 1)
                 for chunk in body {
                     if cancel() { throw DownloadError("cancelled") }
                     position += UInt64(chunk.count)
@@ -219,6 +227,7 @@ enum ProjectPlusDownload {
                             + "\(card.compressedSize >> 20) MB", Int64(position - start), card.compressedSize)
                     }
                 }
+                }
             } catch let e as DownloadError where e.description == "cancelled" {
                 throw e
             } catch {
@@ -233,8 +242,11 @@ enum ProjectPlusDownload {
         }
     }
 
-    /// A single ranged GET's body, split into chunks as Android reads it off the socket (so the caller can check
-    /// cancel() and report progress between chunks) rather than buffered whole (the card is ~1.8 GB compressed).
+    /// The most of the card one request asks for (downloadCard).
+    private static let rangeBytes: UInt64 = 16 << 20
+
+    /// A ranged GET's body (at most `rangeBytes`), in ~64 KB chunks so the caller checks cancel() and reports
+    /// progress between them, as Android does reading off the socket.
     private static func rangeRequestBody(from: UInt64, to: UInt64) throws -> [Data] {
         var request = URLRequest(url: urlZip)
         request.setValue("bytes=\(from)-\(to)", forHTTPHeaderField: "Range")
@@ -242,8 +254,6 @@ enum ProjectPlusDownload {
         request.timeoutInterval = 30
         let (data, status) = try syncRequest(request)
         guard status == 206 else { throw DownloadError("Project+'s release answered HTTP \(status)") }
-        // Chunked for the caller's cancel()/progress checks between pieces (the actual network read already
-        // happened above; this just re-slices what URLSession buffered for us into ~64 KB pieces).
         var chunks: [Data] = []
         var at = 0
         let chunkSize = 1 << 16
@@ -411,6 +421,7 @@ private final class InflateStream {
                 }
                 let produced = bufferSize - stream.dst_size
                 if produced > 0 { output.append(buffer, count: produced) }
+
                 if status == COMPRESSION_STATUS_ERROR {
                     throw ProjectPlusDownload.DownloadError("bad SD card data")
                 }

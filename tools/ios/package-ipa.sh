@@ -8,7 +8,8 @@
 #
 # Writes <folder>/EmissaryRecomp-<tag>-iOS.ipa. Expects what the app links and bundles to be in place first:
 # EmissaryBridge/libEmissaryRecomp.a (the engine, MKW_IOS_EMBEDDED), DolphinBridge/libdolphinbridge.dylib and
-# Resources/launcher (brawlonline.net's launcher bundle), as for any device build. VersionCode is the Android
+# Resources/launcher (brawlonline.net's launcher bundle) and Resources/PPOnline.rel with PPOnline.json (its game
+# plugin and manifest; the app puts the plugin on Project+'s SD card), as for any device build. VersionCode is the Android
 # versionCode scheme (major*1000000 + minor*10000 + patch*100 + n): it becomes CFBundleVersion, and the app's update
 # check (AppUpdate.swift) compares release tags with it.
 set -euo pipefail
@@ -27,7 +28,8 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n $tag && -n $version_name && $version_code =~ ^[0-9]+$ && -n $out ]] ||
     { echo "usage: $0 -Tag <tag> -VersionName <name> -VersionCode <number> -Out <folder>" >&2; exit 1; }
-for need in EmissaryBridge/libEmissaryRecomp.a DolphinBridge/libdolphinbridge.dylib Resources/launcher/index.html; do
+for need in EmissaryBridge/libEmissaryRecomp.a DolphinBridge/libdolphinbridge.dylib Resources/launcher/index.html \
+    Resources/PPOnline.rel Resources/PPOnline.json; do
     [[ -f "$app_dir/$need" ]] || { echo "missing $app_dir/$need (see this script's header)" >&2; exit 1; }
 done
 command -v xcodegen >/dev/null || { echo "xcodegen not found on PATH" >&2; exit 1; }
