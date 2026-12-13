@@ -10,7 +10,10 @@ import android.os.Bundle;
 import android.os.Process;
 import android.system.Os;
 import android.util.Log;
+import android.os.PowerManager;
+import android.view.Display;
 import android.view.KeyEvent;
+import android.view.Surface;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -87,6 +90,7 @@ public final class GameActivity extends SDLActivity {
         }
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        requestFastDisplay();
         // The on-screen GameCube controller (TouchControls: shown while the settings' control device is Touch; its
         // own setting): over the game in landscape, under it in portrait, where the game takes the top third. Never in a
         // playback (a replay, a spectated game): nothing plays, so the game has the whole screen.
@@ -108,6 +112,42 @@ public final class GameActivity extends SDLActivity {
                 SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_ESCAPE);
                 SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_ESCAPE);
             });
+        }
+    }
+
+    /**
+     * The display at its fastest refresh, and the CPU and GPU clocks kept steady (bug reports #640, #655: choppy at a
+     * steady 60/120 on the FPS counter). Nothing asked for a refresh rate, so One UI's adaptive refresh ran the game at
+     * 60 Hz: with frame interpolation at 120 every other inserted frame was dropped, unevenly, and motion juddered.
+     */
+    private void requestFastDisplay() {
+        try {
+            final Display display = getWindowManager().getDefaultDisplay();
+            final Display.Mode current = display.getMode();
+            Display.Mode best = current;
+            for (Display.Mode m : display.getSupportedModes()) {
+                if (m.getPhysicalWidth() == current.getPhysicalWidth()
+                        && m.getPhysicalHeight() == current.getPhysicalHeight()
+                        && m.getRefreshRate() > best.getRefreshRate()) {
+                    best = m;
+                }
+            }
+            final WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.preferredDisplayModeId = best.getModeId();
+            lp.preferredRefreshRate = best.getRefreshRate();
+            getWindow().setAttributes(lp);
+            if (mSurface != null && mSurface.getHolder().getSurface() != null
+                    && mSurface.getHolder().getSurface().isValid()) {
+                mSurface.getHolder().getSurface().setFrameRate(best.getRefreshRate(),
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            }
+            final PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isSustainedPerformanceModeSupported()) {
+                getWindow().setSustainedPerformanceMode(true);
+            }
+            Log.i(TAG, "display: asked for " + best.getRefreshRate() + " Hz (was " + current.getRefreshRate() + " Hz)");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not set the display's refresh rate", e);
         }
     }
 
@@ -181,6 +221,8 @@ public final class GameActivity extends SDLActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
+        // The surface exists by now (in onCreate it may not yet): its frame rate is set again.
+        if (hasFocus && !mBrokenLibraries) requestFastDisplay();
     }
 
     @Override
