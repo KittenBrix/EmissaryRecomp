@@ -110,10 +110,13 @@ final class LauncherGame {
         };
         bridge.handle("emissary_getState", p -> {
             final JSONObject state = EmissaryPack.state(c, p.optBoolean("refresh"));
-            // Settings > Add-ons "Update automatically", as the desktop's update_watch: a newer pack while the game
-            // isn't running is downloaded now; Play keeps using the one installed until it is in place.
+            // Settings > Add-ons "Update automatically" (on unless the player turned it off, as on the desktop), as the
+            // desktop's update_watch: a newer pack while the game isn't running is downloaded now, on an unmetered
+            // network only (on mobile data Play's own check, ensureCurrent, takes it); Play keeps using the one
+            // installed until it is in place.
             if ("updateAvailable".equals(state.optString("status"))
-                    && Boolean.TRUE.equals(bridge.settings.value("emissaryAutoUpdate"))) {
+                    && !Boolean.FALSE.equals(bridge.settings.value("emissaryAutoUpdate"))
+                    && ProjectPlusSetup.automatic(c)) {
                 new Thread(() -> {
                     try {
                         EmissaryPack.install(c, progress);
