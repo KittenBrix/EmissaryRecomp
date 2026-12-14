@@ -115,11 +115,30 @@ private final class Finger {
     var control: Control?
     var x: CGFloat = 0
     var y: CGFloat = 0
+    /// A hold on Start that has opened the menu: the finger is spent (Start lets go) until it lifts.
+    var menuTimer: Timer?
 }
 
 private final class TouchControlsView: UIView {
     /// How often the settings' control device is checked (the in-game menu changes it).
     private static let selectedPollInterval: TimeInterval = 0.25
+    /// How long Start is held to open the menu.
+    private static let menuHold: TimeInterval = 0.8
+
+    /// Escape into SDL's own queue (SDL is linked into the engine). SDL_KeyboardEvent: type at 0, scancode at 24,
+    /// key at 28, down at 36.
+    private static func pushEscape() {
+        for down in [true, false] {
+            var event = [UInt8](repeating: 0, count: 128)
+            event.withUnsafeMutableBytes { raw in
+                raw.storeBytes(of: UInt32(down ? 0x300 : 0x301), toByteOffset: 0, as: UInt32.self)
+                raw.storeBytes(of: UInt32(41), toByteOffset: 24, as: UInt32.self)    // SDL_SCANCODE_ESCAPE
+                raw.storeBytes(of: UInt32(0x1B), toByteOffset: 28, as: UInt32.self)  // SDLK_ESCAPE
+                raw.storeBytes(of: down, toByteOffset: 36, as: Bool.self)
+                _ = SDL_PushEvent(raw.baseAddress!)
+            }
+        }
+    }
 
     private let a = Control(.button, "A", TouchControls.padButtonA, UIColor(argb: 0xFF35D07F))
     private let b = Control(.button, "B", TouchControls.padButtonB, UIColor(argb: 0xFFFF5A4E))
@@ -345,7 +364,18 @@ private final class TouchControlsView: UIView {
             f.control = hit(p)
             f.x = p.x
             f.y = p.y
-            fingers[ObjectIdentifier(t)] = f
+            let key = ObjectIdentifier(t)
+            fingers[key] = f
+            // Holding Start opens the game's options menu, as it does on a real controller (settings_overlay.cpp
+            // takes Escape for it; Android sends the same from its Back gesture).
+            if f.control === start {
+                f.menuTimer = Timer.scheduledTimer(withTimeInterval: Self.menuHold, repeats: false) { [weak self, weak f] _ in
+                    guard let self, let f, f.control === self.start else { return }
+                    f.control = nil
+                    Self.pushEscape()
+                    self.afterTouch()
+                }
+            }
         }
         afterTouch()
     }
@@ -356,6 +386,7 @@ private final class TouchControlsView: UIView {
             let p = t.location(in: self)
             f.x = p.x
             f.y = p.y
+            if f.control !== start { f.menuTimer?.invalidate() }
             // Sliding from one face button onto another presses that one instead (A to B, B to Y...).
             if let c = f.control, faceButtons.contains(where: { $0 === c }) {
                 for alt in faceButtons where alt !== c && alt.bounds.contains(p) {
@@ -368,7 +399,7 @@ private final class TouchControlsView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for t in touches { fingers.removeValue(forKey: ObjectIdentifier(t)) }
+        for t in touches { fingers.removeValue(forKey: ObjectIdentifier(t))?.menuTimer?.invalidate() }
         afterTouch()
     }
 
@@ -382,6 +413,7 @@ private final class TouchControlsView: UIView {
     }
 
     private func releaseAll() {
+        fingers.values.forEach { $0.menuTimer?.invalidate() }
         fingers.removeAll()
         if selected { send() }
     }
@@ -566,3 +598,5 @@ private extension UIColor {
         self.init(red: r, green: g, blue: b, alpha: a)
     }
 }
+
+@_silgen_name("SDL_PushEvent") private func SDL_PushEvent(_ event: UnsafeMutableRawPointer) -> Bool
