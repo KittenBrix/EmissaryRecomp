@@ -12,6 +12,8 @@ final class LauncherEndpoints {
         bridge.handle("android:httpAbort", LauncherHttp::abort);
         LauncherGame.register(bridge);
         GameCards.register(bridge);
+        LauncherNotifications.register(bridge);
+        HighlightRecorder.register(bridge);
         // launcher/src/settings/ipc.ts
         bridge.handle("updateSettings", payload -> {
             final org.json.JSONArray updates = payload.getJSONArray("updates");

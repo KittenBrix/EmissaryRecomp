@@ -20,6 +20,20 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- With it, Android 12 and newer install the app's own updates without a second confirmation. -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- LauncherNotifications: DMs, invites, friend requests and a found match while the app is in the background. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- HighlightRecorder: a highlight video is a screen capture, recorded by a foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+
+    <!-- Dolphin's own manifest (merged in) asks for these; the app uses none of them: no microphone (Wii Speak), no
+         shared storage (the app keeps its files in its own folders, the videos go through MediaStore), and no Android
+         TV programme guide (Dolphin's TV channels). Removed so players aren't asked for them. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="com.android.providers.tv.permission.READ_EPG_DATA" tools:node="remove" />
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" tools:node="remove" />
 
     <application
         android:allowBackup="false"
@@ -65,6 +79,17 @@
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- HighlightRecorder: Android's "Start recording?" (no window of its own) and the recorder. -->
+        <activity
+            android:name=".HighlightRecorder$Consent"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".HighlightRecorder$Service_"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <!-- The app's game files (the games' SD cards) in the phone's Files app: AppFilesProvider. -->
         <provider
             android:name=".AppFilesProvider"
