@@ -18,6 +18,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -193,10 +196,15 @@ final class AppUpdate {
         final CountDownLatch done = new CountDownLatch(1);
         final boolean[] found = {false};
         u.main.post(() -> u.buttonCheck(found, done));
+        boolean answered = false;
         try {
-            done.await(BUTTON_WAIT_MS, TimeUnit.MILLISECONDS);
+            answered = done.await(BUTTON_WAIT_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+        if (!answered) {  // a slow connection: the check goes on and says what it finds; not "No update available"
+            u.main.post(() -> u.toast("Still checking for updates..."));
+            return true;
         }
         return found[0];
     }
@@ -210,7 +218,9 @@ final class AppUpdate {
             return;
         }
         if (state == State.DOWNLOADING || state == State.INSTALLING) {
-            if (release != null) {
+            if (state == State.DOWNLOADING && progressText != null) {
+                showProgress();
+            } else if (release != null) {
                 toast("Brawl Online " + release.version() + " is downloading. It asks to install when it's done.");
             }
             found[0] = true;
@@ -233,9 +243,7 @@ final class AppUpdate {
         if (!read) {
             toast("Couldn't check for updates. Check the connection and try again.");
         } else if (r != null) {
-            if (state == State.DOWNLOADING) {
-                toast("Downloading Brawl Online " + r.version() + ". It asks to install when it's done.");
-            }
+            if (state == State.DOWNLOADING) showProgress();
         } else if (ahead != null) {
             tellDesktopAhead(ahead);
         } else {
@@ -458,12 +466,15 @@ final class AppUpdate {
     private void download(Release r) {
         state = State.DOWNLOADING;
         deleteDownloads(r);
-        toast("Downloading BrawlOnline " + r.version() + " (" + megabytes(r.apkSize) + ")");
+        progressTitle = "Downloading Brawl Online " + r.version();
+        progressText = "Starting (" + megabytes(r.apkSize) + ")";
+        progressPercent = 0;
+        showProgress();
         new Thread(() -> {
             String error = null;
             final File part = new File(updateDir(), r.file() + ".part");
             try {
-                fetchTo(r.apkUrl, part);
+                fetchTo(r.apkUrl, part, r.apkSize, (have, total) -> main.post(() -> progress(have, total)));
                 final File done = downloaded(r);
                 if (!part.renameTo(done)) throw new Exception("could not rename " + part);
             } catch (Exception e) {
@@ -473,6 +484,7 @@ final class AppUpdate {
             final String failed = error;
             main.post(() -> {
                 state = State.IDLE;
+                hideProgress();
                 if (failed != null) {
                     lastCheck = 0;  // the next time the launcher shows, it goes on from where it stopped
                     toast("The update's download stopped (" + failed + "); it goes on next time.");
@@ -483,8 +495,12 @@ final class AppUpdate {
         }, "app-update-download").start();
     }
 
-    /** Downloads `url` into `part`, going on from its end when it is there (a Range request). */
-    private static void fetchTo(String url, File part) throws Exception {
+    interface Bytes {
+        void at(long have, long total);
+    }
+
+    /** Downloads `url` into `part`, going on from its end when it is there (a Range request); `bytes` every ~1%. */
+    private static void fetchTo(String url, File part, long size, Bytes bytes) throws Exception {
         final long have = part.isFile() ? part.length() : 0;
         final HttpURLConnection conn = open(url);
         if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-");
@@ -494,9 +510,20 @@ final class AppUpdate {
             if (status == 416 && have > 0) return;  // already whole
             if (status != HttpURLConnection.HTTP_OK && !append) throw new Exception("HTTP " + status);
             Log.i(TAG, (append ? "resuming at " + have + " bytes: " : "downloading: ") + url);
+            long have2 = append ? have : 0;
+            final long total = size > 0 ? size : (append ? have : 0) + Math.max(0, conn.getContentLengthLong());
+            long told = -1;
             try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part, append)) {
                 final byte[] buf = new byte[1 << 16];
-                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    out.write(buf, 0, n);
+                    have2 += n;
+                    final long step = total > 0 ? have2 * 100 / total : have2 >> 20;
+                    if (step != told) {
+                        told = step;
+                        bytes.at(have2, total);
+                    }
+                }
             }
         } finally {
             conn.disconnect();
@@ -704,6 +731,58 @@ final class AppUpdate {
         if (activity.isFinishing() || activity.isDestroyed()) return;
         if (dialog != null && dialog.isShowing()) dialog.dismiss();
         dialog = builder.setCancelable(true).show();
+    }
+
+    // --- download progress: a dialog with a bar; Hide keeps the download going (the button shows it again) -------------
+
+    private String progressTitle;
+    private String progressText;
+    private int progressPercent;
+    private AlertDialog progressDialog;
+    private ProgressBar progressBar;
+    private TextView progressLabel;
+
+    private void progress(long have, long total) {
+        if (state != State.DOWNLOADING) return;
+        progressPercent = total > 0 ? (int) Math.min(100, have * 100 / total) : 0;
+        progressText = total > 0 ? megabytes(have) + " of " + megabytes(total) + " (" + progressPercent + "%)"
+                : megabytes(have);
+        if (progressDialog != null && progressDialog.isShowing()) {
+            progressBar.setIndeterminate(total <= 0);
+            progressBar.setProgress(progressPercent);
+            progressLabel.setText(progressText);
+        }
+    }
+
+    private void showProgress() {
+        if (activity.isFinishing() || activity.isDestroyed() || progressTitle == null) return;
+        if (progressDialog != null && progressDialog.isShowing()) return;
+        final float dp = activity.getResources().getDisplayMetrics().density;
+        final LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final int pad = (int) (24 * dp);
+        box.setPadding(pad, (int) (12 * dp), pad, 0);
+        progressBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        progressBar.setProgress(progressPercent);
+        progressLabel = new TextView(activity);
+        progressLabel.setText(progressText);
+        progressLabel.setPadding(0, (int) (8 * dp), 0, 0);
+        box.addView(progressBar);
+        box.addView(progressLabel);
+        progressDialog = new AlertDialog.Builder(activity)
+                .setTitle(progressTitle)
+                .setView(box)
+                .setPositiveButton("Hide", null)
+                .setCancelable(true)
+                .show();
+    }
+
+    private void hideProgress() {
+        if (progressDialog != null && progressDialog.isShowing()) progressDialog.dismiss();
+        progressDialog = null;
+        progressTitle = null;
+        progressText = null;
     }
 
     private void toast(String text) {
