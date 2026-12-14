@@ -117,6 +117,8 @@ private final class Finger {
     var y: CGFloat = 0
     /// A hold on Start that has opened the menu: the finger is spent (Start lets go) until it lifts.
     var menuTimer: Timer?
+    /// Landed on no control: it is the game's own touch (its menus take taps), sent as a mouse press.
+    var forwarded = false
 }
 
 private final class TouchControlsView: UIView {
@@ -215,6 +217,7 @@ private final class TouchControlsView: UIView {
             w !== overlay && w.rootViewController.map { NSStringFromClass(type(of: $0)) } == "SDL_uikitviewcontroller"
         }
         guard let game else { return }
+        gameWindow = game
         // Between the launcher's window and this overlay, not left to which became visible last (both are .normal).
         if game.windowLevel != .normal + 0.5 { game.windowLevel = .normal + 0.5 }
         let full = scene.coordinateSpace.bounds
@@ -337,6 +340,9 @@ private final class TouchControlsView: UIView {
     /// fall through to the game's own window (see TouchControlsOverlayWindow.hitTest).
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         guard selected else { return false }
+        // Every touch is this view's while the controls show: those off the controls go to the game from here
+        // (forwardMouse), not through the game's window, which the menus' taps never reached.
+        if gameWindow != nil { return true }
         // Off the fitted game (the controls' own area), every touch is this view's, as on Android: the launcher's
         // window lies under it there, and must not get the touch.
         if let gameRect, !gameRect.contains(point) { return true }
@@ -366,6 +372,7 @@ private final class TouchControlsView: UIView {
             f.y = p.y
             let key = ObjectIdentifier(t)
             fingers[key] = f
+            if f.control == nil, forwardMouse(.down, p, t) { f.forwarded = true }
             // Holding Start opens the game's options menu, as it does on a real controller (settings_overlay.cpp
             // takes Escape for it; Android sends the same from its Back gesture).
             if f.control === start {
@@ -386,6 +393,7 @@ private final class TouchControlsView: UIView {
             let p = t.location(in: self)
             f.x = p.x
             f.y = p.y
+            if f.forwarded { _ = forwardMouse(.move, p, t) }
             if f.control !== start { f.menuTimer?.invalidate() }
             // Sliding from one face button onto another presses that one instead (A to B, B to Y...).
             if let c = f.control, faceButtons.contains(where: { $0 === c }) {
@@ -399,7 +407,11 @@ private final class TouchControlsView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for t in touches { fingers.removeValue(forKey: ObjectIdentifier(t))?.menuTimer?.invalidate() }
+        for t in touches {
+            guard let f = fingers.removeValue(forKey: ObjectIdentifier(t)) else { continue }
+            f.menuTimer?.invalidate()
+            if f.forwarded { _ = forwardMouse(.up, t.location(in: self), t) }
+        }
         afterTouch()
     }
 
@@ -410,6 +422,47 @@ private final class TouchControlsView: UIView {
     private func afterTouch() {
         if selected { send() }
         setNeedsDisplay()
+    }
+
+    private enum MouseStep { case down, move, up }
+    /// The game's window, once found (fitGameWindow).
+    private weak var gameWindow: UIWindow?
+
+    /// A touch off the controls as the mouse SDL makes of a finger (SDL_TOUCH_MOUSEID): the game window's own
+    /// coordinates, into SDL's queue. SDL_MouseMotionEvent: windowID 16, which 20, state 24, x 28, y 32, xrel 36, yrel 40;
+    /// SDL_MouseButtonEvent: windowID 16, which 20, button 24, down 25, clicks 26, x 28, y 32.
+    private func forwardMouse(_ step: MouseStep, _ p: CGPoint, _ touch: UITouch) -> Bool {
+        guard let game = gameWindow, let list = SDL_GetWindows(nil) else { return false }
+        defer { SDL_free(list) }
+        guard let sdl = list.pointee else { return false }
+        let at = convert(p, to: game)
+        var event = [UInt8](repeating: 0, count: 128)
+        event.withUnsafeMutableBytes { raw in
+            let windowID = SDL_GetWindowID(sdl)
+            func common(_ type: UInt32) {
+                raw.storeBytes(of: type, toByteOffset: 0, as: UInt32.self)
+                raw.storeBytes(of: windowID, toByteOffset: 16, as: UInt32.self)
+                raw.storeBytes(of: UInt32.max, toByteOffset: 20, as: UInt32.self)  // SDL_TOUCH_MOUSEID
+                raw.storeBytes(of: Float(at.x), toByteOffset: 28, as: Float.self)
+                raw.storeBytes(of: Float(at.y), toByteOffset: 32, as: Float.self)
+            }
+            if step == .move {
+                common(0x400)
+                raw.storeBytes(of: UInt32(1), toByteOffset: 24, as: UInt32.self)
+                _ = SDL_PushEvent(raw.baseAddress!)
+                return
+            }
+            if step == .down {  // the pointer goes there first, as a mouse's does
+                common(0x400)
+                _ = SDL_PushEvent(raw.baseAddress!)
+            }
+            common(step == .down ? 0x401 : 0x402)
+            raw.storeBytes(of: UInt8(1), toByteOffset: 24, as: UInt8.self)
+            raw.storeBytes(of: step == .down, toByteOffset: 25, as: Bool.self)
+            raw.storeBytes(of: UInt8(1), toByteOffset: 26, as: UInt8.self)
+            _ = SDL_PushEvent(raw.baseAddress!)
+        }
+        return true
     }
 
     private func releaseAll() {
@@ -600,3 +653,7 @@ private extension UIColor {
 }
 
 @_silgen_name("SDL_PushEvent") private func SDL_PushEvent(_ event: UnsafeMutableRawPointer) -> Bool
+
+@_silgen_name("SDL_GetWindows") private func SDL_GetWindows(_ count: UnsafeMutablePointer<Int32>?) -> UnsafeMutablePointer<OpaquePointer?>?
+@_silgen_name("SDL_GetWindowID") private func SDL_GetWindowID(_ window: OpaquePointer?) -> UInt32
+@_silgen_name("SDL_free") private func SDL_free(_ memory: UnsafeMutableRawPointer?)
