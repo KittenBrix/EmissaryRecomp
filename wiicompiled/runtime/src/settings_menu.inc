@@ -16,10 +16,10 @@ struct MenuRow {
     bool centered = false;  // a slider whose middle is its zero (brightness): filled from the middle
 };
 
-enum MenuTab { kTabResume, kTabGraphics, kTabAudio, kTabControls, kTabGameplay, kTabCheats, kTabMods, kTabOnline,
-               kTabSystem, kTabQuit, kTabCount };
-constexpr const char* kTabNames[kTabCount] = {"RESUME", "GRAPHICS", "AUDIO", "CONTROLS", "GAMEPLAY", "CHEATS", "MODS",
-                                              "ONLINE", "SYSTEM", "QUIT GAME"};
+enum MenuTab { kTabResume, kTabGraphics, kTabAudio, kTabControls, kTabFun, kTabGameplay, kTabCheats, kTabMods,
+               kTabOnline, kTabSystem, kTabQuit, kTabCount };
+constexpr const char* kTabNames[kTabCount] = {"RESUME", "GRAPHICS", "AUDIO", "CONTROLS", "FUN", "GAMEPLAY", "CHEATS",
+                                              "MODS", "ONLINE", "SYSTEM", "QUIT GAME"};
 // Rows the list shows at once: 8 in a 16:9 window, more in one taller for its width (FitMenuToWindow).
 constexpr int kMinVisibleRows = 8, kMaxVisibleRows = 16;
 int g_visibleRows = kMinVisibleRows;
@@ -153,7 +153,6 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                             : "Fill Window uses the whole screen, ultrawide included (up to 32:9): more of the stage to the sides, the HUD kept in the middle 16:9, never stretched.",
                     [aspect](int step) { SetAspectMode(kAspects[static_cast<size_t>(Cycle(aspect, step, static_cast<int>(kAspects.size())))].mode); }});
     AntiAliasingRow(rows);
-    CrtRows(rows);
     AnisotropyRow(rows);
     const bool bloom = (g_disabledPostProcessingPaths & 0x10u) == 0;
     rows.push_back({"Bloom", OnOff(bloom), "The glow around bright light. Applies from the next scene.", [bloom](int) {
@@ -198,6 +197,18 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                     }});
     rows.push_back({"HD texture packs", "OPEN FOLDER", "Put a pack's RSBE01 folder (Dolphin's layout) in here, then restart.",
                     [](int step) { if (step == 0) OpenFolder(RuntimeConfigFile::ApplicationDataDirectory() / "texture_replacements"); }});
+}
+
+// Looks that change the game's own: the CRT filter (with Locals Mode's crowd) and the outlines around the characters.
+void FunRows(std::vector<MenuRow>& rows) {
+    CrtRows(rows);
+    static constexpr const char* kOutlines[] = {"OFF", "THIN", "THICK"};
+    const int outlines = RuntimeConfigFile::Outlines();
+    rows.push_back({"3DS Outlines", kOutlines[outlines], "Mimic the cel shading used in Smash 3DS", [outlines](int step) {
+                        const int next = Cycle(outlines, step, 3);
+                        RuntimeConfigFile::SetOutlines(next);
+                        ApplyOutlineStyle(next);
+                    }});
 }
 
 void VolumeRow(std::vector<MenuRow>& rows, const char* label, int& percent, void (*apply)(float), bool (*save)(float)) {
@@ -555,7 +566,8 @@ void SystemRows(std::vector<MenuRow>& rows) {
 // started without the core's stop). The mod support underneath stays; only its menus are left out.
 bool TabShown(int tab) {
 #if MKW_BRAWL_ONLINE_CORE
-    return tab == kTabResume || tab == kTabGraphics || tab == kTabAudio || tab == kTabControls || tab == kTabQuit;
+    return tab == kTabResume || tab == kTabGraphics || tab == kTabAudio || tab == kTabControls || tab == kTabFun ||
+           tab == kTabQuit;
 #else
     (void)tab;
     return true;
@@ -577,6 +589,7 @@ std::vector<MenuRow> TabRows(int tab) {
     case kTabGraphics: GraphicsRows(rows); break;
     case kTabAudio: AudioRows(rows); break;
     case kTabControls: ControlsRows(rows); break;
+    case kTabFun: FunRows(rows); break;
 #if !MKW_BRAWL_ONLINE_CORE
     case kTabGameplay: GameplayRows(rows); break;
     case kTabCheats: CheatRows(rows); break;

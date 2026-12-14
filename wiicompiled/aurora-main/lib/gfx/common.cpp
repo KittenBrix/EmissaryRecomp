@@ -2,6 +2,7 @@
 #include "../gx/shader_info.hpp"
 
 #include "clear.hpp"
+#include "outline.hpp"
 #include "depth_peek.hpp"
 #include "efb_ram_copy.hpp"
 #include "../internal.hpp"
@@ -1465,6 +1466,34 @@ void after_submit() noexcept {
   efb_ram::after_submit();
 }
 
+// A draw's uniforms for an interpolated presentation slot, or null for its own.
+static const Range* interpolated_uniforms(const gx::DrawData& data, int32_t interpolatedFrame) {
+  if (interpolatedFrame >= 0 && static_cast<size_t>(interpolatedFrame) < data.interpolatedUniformRanges.size() &&
+      data.interpolatedUniformRanges[interpolatedFrame].size != 0) {
+    return &data.interpolatedUniformRanges[interpolatedFrame];
+  }
+  return nullptr;
+}
+
+// The outline shells of a character model's run of draws (the same DrawData::hullGroup, from `first`), drawn before
+// the run itself; returns the run's end. A shell is only drawn with its model's own draw ready (a skipped unready
+// pipeline must not leave a shell on its own).
+static size_t render_hull_run(const CommandList& commands, size_t first, const PassContext& ctx,
+                              gx::DrawEncodeState& state, bool requireReady, int32_t interpolatedFrame) {
+  const uint32_t group = commands[first].data.draw.gx.hullGroup;
+  size_t end = first;
+  for (; end < commands.size(); ++end) {
+    const Command& cmd = commands[end];
+    if (cmd.type != CommandType::Draw || cmd.data.draw.type != ShaderType::GX || cmd.data.draw.gx.hullGroup != group)
+      break;
+    const gx::DrawData& data = cmd.data.draw.gx;
+    if (data.hullPipeline != 0 && pipeline_would_bind(data.pipeline, requireReady)) {
+      outline::render_hull(data, ctx, state, requireReady, interpolated_uniforms(data, interpolatedFrame));
+    }
+  }
+  return end;
+}
+
 static void render_pass_impl(const PassContext& ctx, const std::vector<RenderPass>& renderPasses, u32 idx,
                              int32_t interpolatedFrame, DebugFrameData& debugFrame) {
   // Per-invocation, not per-process: two encoders can be recording at once.
@@ -1480,7 +1509,9 @@ static void render_pass_impl(const PassContext& ctx, const std::vector<RenderPas
   SDL_BindGPUVertexStorageBuffers(ctx.pass, 0, storageBuffers.data(), storageBuffers.size());
   SDL_BindGPUFragmentSamplers(ctx.pass, 0, emptyTextures.raw.data(), emptyTextures.count);
 
-  for (const auto& cmd : renderPasses[idx].commands) {
+  const CommandList& commands = renderPasses[idx].commands;
+  size_t hullRunEnd = 0; // the character model run whose shells were drawn (render_hull_run) ends here
+  for (const auto& cmd : commands) {
 #ifdef AURORA_GFX_DEBUG_GROUPS
     {
       size_t firstDiff = lastDebugGroupStack.size();
@@ -1535,13 +1566,16 @@ static void render_pass_impl(const PassContext& ctx, const std::vector<RenderPas
       const auto& draw = cmd.data.draw;
       switch (draw.type) {
       case ShaderType::GX: {
-        const gfx::Range* uniformOverride = nullptr;
-        if (interpolatedFrame >= 0 &&
-            static_cast<size_t>(interpolatedFrame) < draw.gx.interpolatedUniformRanges.size() &&
-            draw.gx.interpolatedUniformRanges[interpolatedFrame].size != 0) {
-          uniformOverride = &draw.gx.interpolatedUniformRanges[interpolatedFrame];
-        }
-        gx::render(draw.gx, ctx, encodeState, renderPasses[idx].requireReadyPipelines, uniformOverride);
+        if (draw.gx.hullGroup != 0)
+          UNLIKELY {
+            const size_t at = static_cast<size_t>(&cmd - commands.data());
+            if (at >= hullRunEnd) {
+              hullRunEnd = render_hull_run(commands, at, ctx, encodeState, renderPasses[idx].requireReadyPipelines,
+                                           interpolatedFrame);
+            }
+          }
+        gx::render(draw.gx, ctx, encodeState, renderPasses[idx].requireReadyPipelines,
+                   interpolated_uniforms(draw.gx, interpolatedFrame));
       } break;
       case ShaderType::Clear:
         clear::render(draw.clear, ctx, encodeState.currentPipeline);
@@ -1561,6 +1595,14 @@ static void render_pass_impl(const PassContext& ctx, const std::vector<RenderPas
     SDL_PopGPUDebugGroup(ctx.cmd);
   }
 #endif
+}
+
+bool pipeline_would_bind(PipelineRef ref, bool requireReady) {
+  if (!skip_unready_pipelines() || requireReady) {
+    return true; // bind_pipeline waits for it
+  }
+  gpu::GraphicsPipeline pipeline;
+  return try_pipeline(ref, pipeline) && pipeline;
 }
 
 bool bind_pipeline(PipelineRef ref, const PassContext& ctx, PipelineRef& currentPipeline, bool requireReady) {
