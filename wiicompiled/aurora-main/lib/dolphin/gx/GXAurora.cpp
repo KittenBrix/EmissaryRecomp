@@ -34,6 +34,11 @@ void GXPushDebugGroup(const char* label) {
 
 void GXPopDebugGroup() { GX_WRITE_AURORA(GX_LOAD_AURORA_DEBUG_GROUP_POP); }
 
+void GXSetOutlineScope(u8 character) {
+  GX_WRITE_AURORA(GX_LOAD_AURORA_OUTLINE_SCOPE);
+  GX_WRITE_U8(character ? 1 : 0);
+}
+
 void GXInsertDebugMarker(const char* label) {
   GX_WRITE_AURORA(GX_LOAD_AURORA_DEBUG_MARKER_INSERT);
   GXWriteString(label);

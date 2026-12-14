@@ -2957,6 +2957,13 @@ void aurora_set_outline_style(float widthFraction, float painterly) {
 #endif
 }
 bool aurora_get_disable_copy_filter() { return aurora::g_config.disableCopyFilter; }
+bool aurora_get_outlines_on() {
+#ifdef AURORA_ENABLE_GX
+  return aurora::gfx::outline::hulls_on();
+#else
+  return false;
+#endif
+}
 void aurora_set_background_input(bool value) {
   aurora::g_config.allowJoystickBackgroundEvents = value;
   aurora::window::set_background_input(value);

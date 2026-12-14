@@ -3651,7 +3651,8 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount,
       .expandedPrimitive = prim == GX_LINES || prim == GX_LINESTRIP || prim == GX_POINTS,
       .bindGroups = bindGroups,
       .dstAlpha = pipelineState.dstAlpha,
-      .hullPipeline = pipelineState.hullRef,
+      .hullPipeline = g_gxState.outlineScope ? pipelineState.hullRef : 0,
+      .hullGroup = g_gxState.outlineScope ? g_gxState.outlineGroup : 0,
   });
   if (draw_dump_active()) UNLIKELY {
     dump_draw('U', prim, fmt, vtxCount, vertRange, &pipelineState, &ranges, &uniformRanges.current);
@@ -4150,6 +4151,15 @@ bool handle_aurora(const u8* data, u32& pos, u32 size, bool bigEndian) {
     pos += 8;
   } else if (subCmd == GX_LOAD_AURORA_INVALIDATE_TEX_ALL) {
     invalidate_static_texture_cache();
+  } else if (subCmd == GX_LOAD_AURORA_OUTLINE_SCOPE) {
+    CHECK(pos + 1 <= size, "GX_LOAD_AURORA_OUTLINE_SCOPE read overrun");
+    const bool character = data[pos] != 0;
+    pos += 1;
+    if (g_gxState.outlineScope != character) {
+      g_gxState.outlineScope = character;
+      if (character) g_gxState.outlineGroup = g_gxState.outlineGroup == UINT32_MAX ? 1 : g_gxState.outlineGroup + 1;
+      g_gxState.stateDirty = true; // a merged draw must not run across the change
+    }
   } else if (subCmd == GX_LOAD_AURORA_DEBUG_GROUP_PUSH) {
     auto label = read_string(data, pos, size, bigEndian);
     gfx::push_debug_group(std::move(label));

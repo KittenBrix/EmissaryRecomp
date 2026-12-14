@@ -18,11 +18,15 @@ struct DrawData {
   bool expandedPrimitive;
   GXBindGroups bindGroups;
   uint32_t dstAlpha;
-  // The outline shell drawn right after this draw, from the same vertices and uniforms (gfx/outline.hpp); 0 for none.
+  // The outline shell drawn for this draw, from the same vertices and uniforms (gfx/outline.hpp); 0 for none.
   gfx::PipelineRef hullPipeline = 0;
+  // The character model the draw is part of (GX_LOAD_AURORA_OUTLINE_SCOPE; 0: none). The shells of a model's run of
+  // draws are drawn before the run, so what the model draws over itself without depth (Game & Watch's coloured
+  // border, blended parts) stays on top of them.
+  uint32_t hullGroup = 0;
 };
 
-constexpr uint32_t GXPipelineConfigVersion = 21;
+constexpr uint32_t GXPipelineConfigVersion = 20;
 
 constexpr GXFogType effective_pipeline_fog_type(GXFogType fogType, GXZTexOp zTextureOp,
                                                 bool zCompLocBeforeTex, GXBlendMode blendMode,

@@ -178,9 +178,13 @@ uint32_t aurora_get_queued_pipeline_count();
 
 // Controls whether display copies bypass the Wii's vertical copy filter.
 void aurora_set_disable_copy_filter(bool disabled);
-// Experimental Smash-for-3DS outlines: width relative to picture height (0 disables), brush swell in [0, 1].
-void aurora_set_outline_style(float widthFraction, float painterly);
 bool aurora_get_disable_copy_filter();
+
+// Smash-for-3DS outlines around playable characters: width relative to picture height (0 disables), brush swell in
+// [0, 1]. The game marks a character's draws with GXSetOutlineScope; only those get one.
+void aurora_set_outline_style(float widthFraction, float painterly);
+// Whether outlines are on (any width): the game need not mark its draws otherwise.
+bool aurora_get_outlines_on();
 
 // Guest-RAM write tracking. `generation` changes whenever guest RAM covering a host range was
 // written (or returns AURORA_GUEST_WRITE_UNTRACKED); `notify` reports writes aurora made itself.

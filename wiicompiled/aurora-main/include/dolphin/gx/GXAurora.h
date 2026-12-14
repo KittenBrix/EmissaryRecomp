@@ -63,6 +63,12 @@ extern "C" {
 
 #define GX_LOAD_AURORA_INVALIDATE_TEX_ALL 0x0035
 
+/**
+ * Marks the draws that follow as a playable character's (1) or not (0), for the outline option (gfx/outline.hpp):
+ * only a character's draws get an outline shell. Followed by one u8.
+ */
+#define GX_LOAD_AURORA_OUTLINE_SCOPE 0x0040
+
 
 /*
  * Debug marker stuff
@@ -78,6 +84,11 @@ void GXPushDebugGroup(const char* label);
  * Pop a debug group previously pushed via GXPushDebugGroup().
  */
 void GXPopDebugGroup();
+
+/**
+ * The draws from here on are a playable character's (GX_TRUE) or not (GX_FALSE); see GX_LOAD_AURORA_OUTLINE_SCOPE.
+ */
+void GXSetOutlineScope(u8 character);
 
 /**
  * Sends a debug marker to the backend graphics API. These may show in debugging tools such as RenderDoc.

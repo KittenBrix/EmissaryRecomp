@@ -211,8 +211,7 @@ void VSyncRow(std::vector<MenuRow>& rows) {
                     }});
 }
 
-// The CRT filter and, in Locals Mode, its Crowd Volume: on the Graphics tab between anti-aliasing and anisotropic
-// filtering.
+// The CRT filter and, in Locals Mode, its Crowd Volume: first on the FUN tab.
 void CrtRows(std::vector<MenuRow>& rows) {
     // The CRT filter: off, a consumer TV on the Wii's AV cable (what the game was made to be seen on), a studio monitor
     // on component, or Locals Mode (the TV in a room at a local, a crowd behind; locals_mode.h), which has a volume of

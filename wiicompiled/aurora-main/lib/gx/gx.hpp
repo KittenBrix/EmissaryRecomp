@@ -462,6 +462,9 @@ struct GXState {
   // palette from row 0 up, so the next shape's palette clears it. Draws with per-vertex indices then read the
   // twenty-slot layout (ShaderConfig::pnMtxTexRows), the normal matrices of slots 10..19 from texRowNrmMtxs.
   bool pnMtxTexRows = false;
+  // The draws are a playable character's (GX_LOAD_AURORA_OUTLINE_SCOPE): only theirs get an outline shell.
+  bool outlineScope = false;
+  u32 outlineGroup = 0; // counts the scopes opened: each character model's draws share one (DrawData::hullGroup)
   // The normal matrices loaded for position matrices in rows 30..59: XF 0x45A..0x4B3, where normal matrix k of a
   // palette goes (0x400 + 9 * k). The console's normal memory ends at 0x45F, so on it (and in Dolphin) these vertices
   // light with other rows' normals; here they light with their own.
