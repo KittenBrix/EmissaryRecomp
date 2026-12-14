@@ -39,6 +39,8 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -70,6 +72,14 @@ final class AppUpdate {
     private static final long CHECK_EVERY_MS = 15 * 60 * 1000;
     /** While the desktop is ahead of this app: its Android build is on its way. */
     private static final long CHECK_SOON_MS = 2 * 60 * 1000;
+    /**
+     * Back in the launcher after at least this long away (a game, most often): matchmaking may just have turned the
+     * phone away for its version, so the releases are read again now (at most every BACK_RECHECK_MS).
+     */
+    private static final long BACK_AFTER_MS = 30 * 1000;
+    private static final long BACK_RECHECK_MS = 60 * 1000;
+    /** How long the update button waits for its check before the launcher hears "nothing found". */
+    private static final long BUTTON_WAIT_MS = 20 * 1000;
     private static final String DESKTOP_FEED = "https://brawlonline.net/updates/launcher/latest.yml";
     private static final Pattern FEED_VERSION = Pattern.compile("(?m)^version:\\s*[\"']?(\\d+\\.\\d+\\.\\d+)");
     private static final Pattern VERSION = Pattern.compile("^(\\d+)\\.(\\d+)\\.(\\d+)");
@@ -108,6 +118,9 @@ final class AppUpdate {
     private String desktopAhead; // the desktop's version while it is newer than this app and no release matches it
     private boolean askedPermission;
     private AlertDialog dialog;
+    private long pausedAt;           // when the launcher went away (onPause), 0 while it shows
+    private CountDownLatch buttonDone; // the update button's check under way: counted down with its answer
+    private boolean[] buttonFound;
 
     AppUpdate(Activity activity) {
         this.activity = activity;
@@ -119,6 +132,8 @@ final class AppUpdate {
 
     void onResume() {
         resumed = true;
+        final long away = pausedAt == 0 ? 0 : android.os.SystemClock.elapsedRealtime() - pausedAt;
+        pausedAt = 0;
         if (state == State.READY) {
             offerInstall();
             return;
@@ -126,13 +141,15 @@ final class AppUpdate {
         if (state != State.IDLE) return;
         final long now = android.os.SystemClock.elapsedRealtime();
         final long every = desktopAhead != null ? CHECK_SOON_MS : CHECK_EVERY_MS;
-        if (lastCheck != 0 && now - lastCheck < every) return;
+        final boolean back = away >= BACK_AFTER_MS && now - lastCheck >= BACK_RECHECK_MS;
+        if (lastCheck != 0 && now - lastCheck < every && !back) return;
         lastCheck = now;
         check();
     }
 
     void onPause() {
         resumed = false;
+        pausedAt = android.os.SystemClock.elapsedRealtime();
         main.removeCallbacks(checkSoon);
     }
 
@@ -150,6 +167,76 @@ final class AppUpdate {
         dialog = null;
     }
 
+    // --- the update button -----------------------------------------------------------------------------------------
+
+    /**
+     * The launcher's update button (the logo at the top left: checkForUpdate, on a bridge thread). Reads the releases
+     * and the desktop's version now, whatever the time since the last check. A newer Brawl Online for Android
+     * downloads (on mobile data it asks first) and then asks to install over this one, keeping its settings and
+     * files; one already downloaded asks at once. While the desktop is ahead and its Android build isn't out yet,
+     * the player is told so again. True when the player was told something here (the launcher then doesn't say
+     * "up to date").
+     */
+    static boolean checkFromButton() {
+        final AppUpdate u = current.get();
+        if (u == null) return false;
+        final CountDownLatch done = new CountDownLatch(1);
+        final boolean[] found = {false};
+        u.main.post(() -> u.buttonCheck(found, done));
+        try {
+            done.await(BUTTON_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return found[0];
+    }
+
+    private void buttonCheck(boolean[] found, CountDownLatch done) {
+        declined = null;
+        if (state == State.READY) {
+            offerInstall();
+            found[0] = true;
+            done.countDown();
+            return;
+        }
+        if (state == State.DOWNLOADING || state == State.INSTALLING) {
+            if (release != null) {
+                toast("Brawl Online " + release.version() + " is downloading. It asks to install when it's done.");
+            }
+            found[0] = true;
+            done.countDown();
+            return;
+        }
+        if (buttonDone != null) buttonDone.countDown();  // an earlier press still waiting: this one answers
+        buttonFound = found;
+        buttonDone = done;
+        if (state == State.IDLE) {
+            lastCheck = android.os.SystemClock.elapsedRealtime();
+            check();
+        }  // CHECKING: the check under way answers the button
+    }
+
+    /** The button's check is done: tell the player what it found, and the launcher whether anything was. */
+    private void answerButton(Release r, String ahead, boolean read) {
+        if (buttonDone == null) return;
+        boolean told = true;
+        if (!read) {
+            toast("Couldn't check for updates. Check the connection and try again.");
+        } else if (r != null) {
+            if (state == State.DOWNLOADING) {
+                toast("Downloading Brawl Online " + r.version() + ". It asks to install when it's done.");
+            }
+        } else if (ahead != null) {
+            tellDesktopAhead(ahead);
+        } else {
+            told = false;
+        }
+        buttonFound[0] = told;
+        buttonDone.countDown();
+        buttonDone = null;
+        buttonFound = null;
+    }
+
     // --- checking -------------------------------------------------------------------------------------------------
 
     private void check() {
@@ -165,10 +252,12 @@ final class AppUpdate {
             }
             final String ahead = found == null && read ? desktopAhead() : null;
             final Release r = found;
+            final boolean wasRead = read;
             main.post(() -> {
                 desktopAhead = ahead;
                 onChecked(r);
                 if (ahead != null) desktopAhead(ahead);
+                answerButton(r, ahead, wasRead);
             });
         }, "app-update-check").start();
     }
@@ -238,10 +327,14 @@ final class AppUpdate {
         main.removeCallbacks(checkSoon);
         if (resumed) main.postDelayed(checkSoon, CHECK_SOON_MS);
         if (desktop.equals(prefs.getString("told_desktop", null))) return;
+        tellDesktopAhead(desktop);
+    }
+
+    private void tellDesktopAhead(String desktop) {
         prefs.edit().putString("told_desktop", desktop).apply();
         show(new AlertDialog.Builder(activity)
                 .setTitle("Brawl Online " + desktop + " is out")
-                .setMessage("Matchmaking takes this phone again once BrawlOnline " + desktop + " for Android is out. "
+                .setMessage("Matchmaking takes this phone again once Brawl Online " + desktop + " for Android is out. "
                         + "It's on its way: the app gets it as soon as it's published (by itself on Wi-Fi) and then "
                         + "asks to install it.")
                 .setPositiveButton("OK", null));
@@ -272,7 +365,7 @@ final class AppUpdate {
             if (!r.tag.equals(prefs.getString("told", null))) {
                 prefs.edit().putString("told", r.tag).apply();
                 show(new AlertDialog.Builder(activity)
-                        .setTitle("BrawlOnline " + r.version() + " is out")
+                        .setTitle("Brawl Online " + r.version() + " is out")
                         .setMessage("This copy is a local build, signed with a debug key, so it can't update itself. "
                                 + "To get releases from now on, uninstall it and install the release's APK.")
                         .setPositiveButton("Open the release", (d, w) -> openPage(r))
@@ -288,7 +381,7 @@ final class AppUpdate {
         } else if (!r.tag.equals(declined)) {
             show(new AlertDialog.Builder(activity)
                     .setTitle("Update available")
-                    .setMessage("BrawlOnline " + r.version() + " is out (" + megabytes(r.apkSize)
+                    .setMessage("Brawl Online " + r.version() + " is out (" + megabytes(r.apkSize)
                             + "). You're on mobile data: download it now?")
                     .setPositiveButton("Download", (d, w) -> download(r))
                     .setNegativeButton("On Wi-Fi", (d, w) -> declined = r.tag));
@@ -400,7 +493,7 @@ final class AppUpdate {
                 file.delete();
                 if (signedOtherwise) {
                     show(new AlertDialog.Builder(activity)
-                            .setTitle("BrawlOnline " + r.version() + " can't update this copy")
+                            .setTitle("Brawl Online " + r.version() + " can't update this copy")
                             .setMessage("The release is signed with another key than this copy of the app, so Android "
                                     + "won't install it over it. Uninstall this one, then install the release's APK.")
                             .setPositiveButton("Open the release", (d, w) -> openPage(r))
@@ -449,7 +542,7 @@ final class AppUpdate {
         if (release.tag.equals(declined)) return;
         show(new AlertDialog.Builder(activity)
                 .setTitle("Update ready")
-                .setMessage("BrawlOnline " + release.version() + " is downloaded. Installing closes the app for a "
+                .setMessage("Brawl Online " + release.version() + " is downloaded. Installing closes the app for a "
                         + "moment; open it again when it's done.")
                 .setPositiveButton("Install", (d, w) -> install())
                 .setNegativeButton("Later", (d, w) -> declined = release.tag));

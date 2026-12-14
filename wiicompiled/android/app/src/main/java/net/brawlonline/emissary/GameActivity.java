@@ -57,7 +57,7 @@ public final class GameActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         if (!EmissaryPack.available(this)) {
             // The add-on isn't downloaded (the launcher checks before it starts this; a shortcut may not).
-            Toast.makeText(this, "EmissaryRecomp isn't downloaded: get it in BrawlOnline's Settings > Add-ons.",
+            Toast.makeText(this, "EmissaryRecomp isn't downloaded: get it in Brawl Online's Settings > Add-ons.",
                     Toast.LENGTH_LONG).show();
             super.onCreate(savedInstanceState);
             finish();

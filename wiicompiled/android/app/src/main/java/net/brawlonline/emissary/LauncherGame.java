@@ -174,7 +174,29 @@ final class LauncherGame {
             StockIcons.extract(c);
             return new JSONObject().put("state", StockIcons.state(c));
         });
-        bridge.handle("checkForUpdate", p -> new JSONObject().put("updateAvailable", false));
+        // The update button (the logo at the top left, sidebar.tsx LogoButton). 1: Brawl Online itself, the desktop's
+        // newest version built for Android (AppUpdate: downloads it and asks to install it over this one). 2:
+        // EmissaryRecomp's Android pack, as Settings > Add-ons updates it, downloaded now unless the game is running.
+        // updateAvailable false makes the launcher say there's no update.
+        bridge.handle("checkForUpdate", p -> {
+            boolean found = AppUpdate.checkFromButton();
+            final JSONObject pack = EmissaryPack.state(c, true);
+            if ("updateAvailable".equals(pack.optString("status"))) {
+                found = true;
+                final JSONObject latest = pack.optJSONObject("latest");
+                final String version = latest == null ? "" : " " + latest.optString("version");
+                bridge.activity().runOnUiThread(() -> android.widget.Toast.makeText(c,
+                        "Updating Emissary" + version + ".", android.widget.Toast.LENGTH_LONG).show());
+                new Thread(() -> {
+                    try {
+                        EmissaryPack.install(c, progress);
+                    } catch (IOException | JSONException e) {
+                        Log.w("LauncherGame", "EmissaryRecomp update from the update button: " + e.getMessage());
+                    }
+                }, "emissary-update").start();
+            }
+            return new JSONObject().put("updateAvailable", found);
+        });
         bridge.handle("requiredLauncherUpdate", p -> new JSONObject().put("version", JSONObject.NULL));
         // Settings > Game > Brawl Disc Image (game_settings.tsx, install_settings_change_listeners.ts validateIsoFile).
         // A document the picker gave (showOpenDialog: content://) is imported, its progress the launcher's "Verifying";
