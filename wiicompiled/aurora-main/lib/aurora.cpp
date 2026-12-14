@@ -1009,8 +1009,31 @@ struct PresentHold {
   static constexpr size_t MinSamples = 20;
   static constexpr double MaxHoldMs = 8.0;
   static constexpr double StallMs = 1000.0 * 1001.0 / 60000.0;
+  // On a screen that follows the frames (G-Sync, FreeSync) each refresh lasts as long as the gap before the next
+  // picture, so the hold itself must not jump: the 99th percentile of 120 arrivals is the third latest of the last two
+  // seconds, and as one of those left the window the hold dropped by up to several ms from one frame to the next. That
+  // frame came that much early (with Interpolate its inserted frame as little as 1-4 ms after the picture before), a
+  // short refresh the screen shows as a flicker, several times a second in a busy match (Brawl Online bug report #706,
+  // Samsung Odyssey G40B 240 Hz). There the hold rises at once (a frame later than it shows late anyway) and falls by at
+  // most this much a frame (0.05 ms: 8 ms back to 1 ms in ~2.3 s, steps no screen shows). AURORA_VRR_HOLD_FALL_US (A/B
+  // runs): the fall in microseconds a frame, 0 for the plain percentile. Fixed-rate screens keep the plain percentile.
+  static constexpr double VrrFallMs = 0.05;
   std::array<double, Window> arrivals{};
   size_t count = 0;
+  double vrrOffset = -1.0;  // the hold last used on a screen that follows the frames (-1: none)
+
+  double vrr_offset(double percentile) {
+    static const double fallMs = [] {
+      const char* v = std::getenv("AURORA_VRR_HOLD_FALL_US");
+      return v != nullptr ? std::atof(v) / 1000.0 : VrrFallMs;
+    }();
+    if (fallMs <= 0.0 || g_displayVariableRefresh.load(std::memory_order_acquire) != 1) {
+      vrrOffset = -1.0;
+      return percentile;
+    }
+    vrrOffset = vrrOffset < 0.0 ? percentile : (std::max)(percentile, vrrOffset - fallMs);
+    return vrrOffset;
+  }
 
   std::optional<double> offset_ms() const {
     const size_t n = (std::min)(count, Window);
@@ -1050,14 +1073,16 @@ struct PresentHold {
     }();
     if (!enabled || dueNanos == 0) {
       count = 0;
+      vrrOffset = -1.0;
       return now;
     }
     const PresentClock::time_point due{std::chrono::nanoseconds{dueNanos}};
     const double arrival = std::chrono::duration<double, std::milli>(now - due).count();
     PresentClock::time_point held = now;
-    if (const auto offset = offset_ms()) {
+    if (const auto percentile = offset_ms()) {
+      const double offset = vrr_offset(*percentile);
       const auto target = due + std::chrono::duration_cast<PresentClock::duration>(
-                                    std::chrono::duration<double, std::milli>(*offset));
+                                    std::chrono::duration<double, std::milli>(offset));
       // AURORA_PRESENT_HOLD_MAX_MS (A/B runs): the longest hold (8 ms, as Dolphin's).
       static const double maxHoldMs = [] {
         const char* v = std::getenv("AURORA_PRESENT_HOLD_MAX_MS");
