@@ -240,6 +240,14 @@ PPC_NATIVE_OVERRIDE_VOID(801f1d10, GX__SetDispCopyGamma_HLE, (uint32_t g), (g));
 //
 // Deterministic timing (Brawl Online) only: without it the copy also paces the game to the retrace, which stays there.
 // BRAWL_EARLY_PRESENT=0: present at the copy, as before.
+//
+// A mod that draws after the frame end and before the display copy draws over the picture the copy takes, after the
+// early present showed it: P+'s Debug Mode draws its hitboxes, hurtboxes, ECBs and stage collisions there (its
+// renderDebug calls run first in the next frame's tasks, Brawl Online bug report #663), as does Project Punch's
+// training menu. A guest draw in that window (GX_HLE_NoteGuestDraw: GXBegin, GXCallDisplayList, a draw command in the
+// FIFO) presents at the copy again, as before the early present, until 120 copies come with no such draw; the first
+// five switches and returns are logged. Dolphin does the same (PresentStats::OnGuestDraw). Brawl itself draws nothing
+// there.
 namespace {
 bool EarlyPresentOn() {
     static const bool on = [] {
@@ -254,9 +262,15 @@ bool EarlyPresentOn() {
 
 constexpr uint8_t kBpPeTokenInt = 0x48;         // GXSetDrawSync's first write (then PE_TOKEN, 0x47)
 constexpr uint32_t kFrameEndToken = 0xFFE0;     // gfApplication's frame end (0x80023C70)
+constexpr int kCopyPresentsAfterLateDraw = 120;
+constexpr uint32_t kLateDrawSwitchesLogged = 5;
 // Game thread only (the g3d native draw worker replays GX calls too, and never these).
 bool s_copyAwaitsFrameEnd = false;  // the last display copy was not presented: the next frame end presents
 bool s_frameEndTokenSeen = false;   // the frame end's token went down the FIFO; its GXFlush follows
+bool s_afterFrameEnd = false;       // a frame end's token went down the FIFO and no display copy since
+int s_copyPresentsLeft = 0;         // display copies still presented at the copy: the game drew after a frame end
+uint32_t s_lateDrawSwitches = 0;   // logged switches to the copy's presents
+uint32_t s_lateDrawReturns = 0;    // logged returns to the early present
 
 // Ends the Aurora frame with its overlay and presents it (or not, in a rollback's re-run). Join the frame worker at its
 // DONE phase first (not the cheaper SEALED phase GXDrawDone waits for): ImGui's draw lists, owned by Aurora's render
@@ -275,8 +289,21 @@ bool GX_HLE_PresentsAtFrameEnd() { return EarlyPresentOn(); }
 void GX_HLE_NoteDrawSyncToken(uint32_t bpWord) {
     if ((bpWord >> 24) == kBpPeTokenInt && (bpWord & 0xFFFFu) == kFrameEndToken && !t_gxDrawWorker &&
         EarlyPresentOn()) {
-        s_frameEndTokenSeen = true;
+        s_afterFrameEnd = true;
+        if (s_copyPresentsLeft == 0) s_frameEndTokenSeen = true;
     }
+}
+
+void GX_HLE_NoteGuestDraw() {
+    if (!s_afterFrameEnd || t_gxDrawWorker || IsDisplayListActive()) return;
+    if (s_copyPresentsLeft == 0 && s_lateDrawSwitches < kLateDrawSwitchesLogged) {
+        ++s_lateDrawSwitches;
+        RT_LOGF(RT_TAG_GX,
+                "Frame-end present: the game draws after its end-of-render token (a mod's overlay); frames are "
+                "presented at the display copy until %d copies come without such a draw (%u)\n",
+                kCopyPresentsAfterLateDraw, s_lateDrawSwitches);
+    }
+    s_copyPresentsLeft = kCopyPresentsAfterLateDraw;
 }
 
 void GX_HLE_FrameEndFlush() {
@@ -295,8 +322,11 @@ void GX_HLE_FrameEndFlush() {
 extern "C" void GX__CopyDisp_HLE(uint32_t da, uint32_t c) {
     HZ_PHASE(kHzCopyDispTicks);
     EnsureAuroraFrameActive();
-    // Its picture was presented at the frame end before it (early present): only the copy's clear.
-    const bool presentedEarly = EarlyPresentOn() && !s_copyAwaitsFrameEnd;
+    // Its picture was presented at the frame end before it (early present): only the copy's clear. Not when the game
+    // drew over that picture since (GX_HLE_NoteGuestDraw): the copy shows it again, with those draws.
+    const bool copyPresents = s_copyPresentsLeft > 0;
+    s_afterFrameEnd = false;
+    const bool presentedEarly = !copyPresents && EarlyPresentOn() && !s_copyAwaitsFrameEnd;
     // GX copies are FIFO-ordered on hardware. Drain submitted draws before
     // resolving the EFB so high-level copies see the same contents. An ordering point, not GXDrawDone: with Aurora's
     // GX thread on the copy is queued behind those draws, so waiting for them here would only stall this thread.
@@ -316,6 +346,16 @@ extern "C" void GX__CopyDisp_HLE(uint32_t da, uint32_t c) {
         VI_HLE_DisplayCopyNotPresented();
         s_copyAwaitsFrameEnd = true;
         return;
+    }
+    // Back to the early present after the last of those copies: the next frame end presents its picture and its copy
+    // then only clears, as when a copy was not presented.
+    if (copyPresents && --s_copyPresentsLeft == 0) {
+        s_copyAwaitsFrameEnd = true;
+        if (s_lateDrawReturns < kLateDrawSwitchesLogged) {
+            ++s_lateDrawReturns;
+            RT_LOGF(RT_TAG_GX, "Frame-end present: %d copies without a draw after the token; frames are presented at "
+                               "the frame end again (%u)\n", kCopyPresentsAfterLateDraw, s_lateDrawReturns);
+        }
     }
     // Present now so post-copy draws don't leak into this frame.
     PresentFrame(/*atDisplayCopy=*/true);

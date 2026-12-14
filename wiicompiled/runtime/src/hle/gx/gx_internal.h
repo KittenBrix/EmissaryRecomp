@@ -541,6 +541,9 @@ void DownloadEfbCopiesForRange(uint32_t addr, uint32_t size);
 // GXFlush after it, where the frame's picture is presented.
 void GX_HLE_NoteDrawSyncToken(uint32_t bpWord);
 void GX_HLE_FrameEndFlush();
+// A guest draw (GXBegin, GXCallDisplayList, a draw command in the FIFO): after a frame end and before the display copy,
+// the frames are presented at the copy for a while (gx_copy.cpp, a mod's overlay such as P+'s Debug Mode hitboxes).
+void GX_HLE_NoteGuestDraw();
 GXTlutObj* CreateHostTlutObj(uint32_t addr);
 void MarkHostTlutObjConstructed(uint32_t addr);
 GXTlutObj* GetHostTlutObj(uint32_t addr);

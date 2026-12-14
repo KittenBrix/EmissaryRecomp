@@ -439,6 +439,7 @@ extern "C" void GX__Begin_HLE(uint32_t t, uint32_t vf, uint32_t nv) {
         WriteDisplayListData((u16)nv, 2);
         return;
     }
+    GX_HLE_NoteGuestDraw();
     ServiceDeferredTimingDuringGxWork();
     ApplyAuroraVtxStateForBegin(static_cast<GXVtxFmt>(vf));
     // For the first vertex store's publication (gx_fifo.cpp BeginPublicationCurrent); none outside an active frame
