@@ -104,6 +104,8 @@ final class AppUpdate {
         String page;
         /** A test build's version to show (its tag is the same for every build), else null. */
         String label;
+        /** The release's changelog as plain text (its notes before the first "---" line), or "". */
+        String notes = "";
 
         String version() {
             return label != null ? label : tag.substring("android-v".length());
@@ -295,6 +297,7 @@ final class AppUpdate {
             release.tag = tag;
             release.versionCode = code;
             release.page = r.optString("html_url");
+            release.notes = changelog(r.optString("body"));
             final JSONArray assets = r.optJSONArray("assets");
             for (int j = 0; assets != null && j < assets.length(); j++) {
                 final JSONObject a = assets.getJSONObject(j);
@@ -315,6 +318,31 @@ final class AppUpdate {
         Log.i(TAG, "newest release: " + (best == null ? "none" : best.tag + " (" + best.versionCode + ")")
                 + ", this app " + installed);
         return best != null && best.versionCode > installed ? best : null;
+    }
+
+    /**
+     * The changelog in a release's notes, as plain text for the install popup: what comes before the first "---" line
+     * (android.yml writes the robot's changelog there, then the install notes), when it starts with a "#" heading.
+     * "## Heading" lines become "Heading:", "- item" lines "\u2022 item", the "# Title" line is left out (the popup
+     * names the version), and it is cut at about 1500 characters.
+     */
+    static String changelog(String body) {
+        if (body == null || !body.startsWith("# ")) return "";
+        final StringBuilder out = new StringBuilder();
+        for (String line : body.replace("\r", "").split("\n")) {
+            if (line.trim().equals("---")) break;
+            String t = line.trim();
+            if (t.startsWith("# ")) continue;
+            if (t.startsWith("## ")) t = t.substring(3).trim() + ":";
+            else if (t.startsWith("- ") || t.startsWith("* ")) t = "\u2022 " + t.substring(2).trim();
+            if (t.isEmpty() && (out.length() == 0 || out.toString().endsWith("\n\n"))) continue;
+            if (out.length() + t.length() > 1500) {
+                out.append("\u2026");
+                break;
+            }
+            out.append(t).append('\n');
+        }
+        return out.toString().trim();
     }
 
     /**
@@ -615,7 +643,8 @@ final class AppUpdate {
         show(new AlertDialog.Builder(activity)
                 .setTitle("Update ready")
                 .setMessage("Brawl Online " + release.version() + " is downloaded. Installing closes the app for a "
-                        + "moment; open it again when it's done.")
+                        + "moment; open it again when it's done."
+                        + (release.notes.isEmpty() ? "" : "\n\nWhat's new:\n" + release.notes))
                 .setPositiveButton("Install", (d, w) -> install())
                 .setNegativeButton("Later", (d, w) -> declined = release.tag));
     }
