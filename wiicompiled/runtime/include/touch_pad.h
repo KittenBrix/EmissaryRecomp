@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <dolphin/pad.h>
 
 // The app's on-screen GameCube controller (Android's TouchControls.java, iOS's TouchControls.swift): A B X Y Z
@@ -24,5 +25,14 @@ void SetEnabled(bool enabled);
 // buttons: PAD_BUTTON_*/PAD_TRIGGER_* bits. Sticks: -127..127, up and right positive (the GameCube's).
 // Triggers: 0..255. Called whenever the overlay's held state changes (a finger moves/lifts).
 void SetPad(int buttons, int stickX, int stickY, int substickX, int substickY, int triggerLeft, int triggerRight);
+
+// The on-screen controls as they are held now, for the menus (which read controllers themselves, not the game's
+// pad). false while the controls are not attached or the control device is not touch.
+struct Held {
+    uint16_t buttons;  // PAD_BUTTON_* bits
+    int8_t stickX, stickY;
+    uint8_t triggerLeft, triggerRight;
+};
+bool GetHeld(Held* out);
 
 }  // namespace TouchPad

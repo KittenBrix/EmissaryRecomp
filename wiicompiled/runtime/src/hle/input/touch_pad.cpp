@@ -67,6 +67,18 @@ void SetPad(int buttons, int stickX, int stickY, int substickX, int substickY, i
     g_buttons.store(static_cast<uint32_t>(buttons) & 0xFFFF, std::memory_order_release);
 }
 
+bool GetHeld(Held* out) {
+    if (!g_enabled.load(std::memory_order_acquire) || !Selected()) return false;
+    const uint32_t sticks = g_sticks.load(std::memory_order_acquire);
+    const uint32_t triggers = g_triggers.load(std::memory_order_acquire);
+    out->buttons = static_cast<uint16_t>(g_buttons.load(std::memory_order_acquire));
+    out->stickX = Byte(sticks, 0);
+    out->stickY = Byte(sticks, 1);
+    out->triggerLeft = static_cast<uint8_t>(triggers & 0xFF);
+    out->triggerRight = static_cast<uint8_t>((triggers >> 8) & 0xFF);
+    return true;
+}
+
 void Apply(PADStatus* statuses) {
     if (!g_enabled.load(std::memory_order_acquire) || !Selected()) return;
     PADStatus& port = statuses[0];
