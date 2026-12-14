@@ -1561,6 +1561,25 @@ bool recover_lost_device() noexcept {
     gpu::shutdown();
     ok = gpu::initialize(next);
 #if defined(_WIN32) && defined(AURORA_GPU_D3D12_SHADERS)
+    // Direct3D 12 again for a few seconds after a loss on it: a driver that is still resetting gives no device yet
+    // (SDL: "direct3d12 unsupported"), and a Vulkan device made then sits in the same driver's reset for ~4 s anyway.
+    // Moving to Vulkan after a Direct3D 12 loss was followed by the game freezing in NVIDIA's Vulkan present minutes
+    // later, more than once (Brawl Online bug reports #534 #603 #604 #684).
+    if (!ok && lostOn == BACKEND_D3D12 && next == BACKEND_D3D12) {
+      constexpr auto kD3d12RetryFor = std::chrono::seconds(5);
+      constexpr auto kD3d12RetryEvery = std::chrono::milliseconds(250);
+      const auto retryStarted = std::chrono::steady_clock::now();
+      int tries = 1;
+      while (!ok && std::chrono::steady_clock::now() - retryStarted < kD3d12RetryFor) {
+        gpu::shutdown();
+        std::this_thread::sleep_for(kD3d12RetryEvery);
+        ok = gpu::initialize(next);
+        ++tries;
+      }
+      Log.error("{} on D3D12 after {} tries in {} ms", ok ? "A new device" : "Still no device", tries,
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - retryStarted)
+                    .count());
+    }
     // The other API when this one gives no device (or no swapchain on the window).
     if (!ok && (next == BACKEND_VULKAN || next == BACKEND_D3D12)) {
       const AuroraBackend other = next == BACKEND_VULKAN ? BACKEND_D3D12 : BACKEND_VULKAN;
