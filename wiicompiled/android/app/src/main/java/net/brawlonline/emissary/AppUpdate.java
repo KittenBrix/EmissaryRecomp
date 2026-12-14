@@ -86,6 +86,9 @@ final class AppUpdate {
     private static final String APK_SUFFIX = "-Android-arm64.apk";
     private static final Pattern RELEASE_TAG = Pattern.compile("^android-v(\\d{1,3})\\.(\\d{1,2})\\.(\\d{1,2})(?:-(\\d{1,2}))?$");
     private static final String PREFS = "app_update";
+    /** A test build's release notes: "versionCode: N" and "brawlOnline: X.Y.Z" (the fork's android-test-build.yml). */
+    private static final Pattern TEST_CODE = Pattern.compile("(?m)^versionCode:\\s*(\\d+)");
+    private static final Pattern TEST_VERSION = Pattern.compile("(?m)^\\s*brawlOnline:\\s*(\\d+\\.\\d+\\.\\d+)");
 
     /** A published release this app could update to. */
     static final class Release {
@@ -96,9 +99,16 @@ final class AppUpdate {
         long apkSize;
         String sumsUrl;
         String page;
+        /** A test build's version to show (its tag is the same for every build), else null. */
+        String label;
 
         String version() {
-            return tag.substring("android-v".length());
+            return label != null ? label : tag.substring("android-v".length());
+        }
+
+        /** The download's file here: a test build's carries its versionCode, its asset's name being the same each time. */
+        String file() {
+            return label != null ? versionCode + "-" + apkName : apkName;
         }
     }
 
@@ -245,7 +255,8 @@ final class AppUpdate {
             Release found = null;
             boolean read = false;
             try {
-                found = newest(BuildConfig.UPDATE_FEED);
+                found = BuildConfig.UPDATE_TEST_RELEASE.isEmpty() ? newest(BuildConfig.UPDATE_FEED)
+                        : testBuild(BuildConfig.UPDATE_TEST_RELEASE);
                 read = true;
             } catch (Exception e) {
                 Log.w(TAG, "releases unread (" + BuildConfig.UPDATE_FEED + "): " + e);
@@ -296,6 +307,40 @@ final class AppUpdate {
         Log.i(TAG, "newest release: " + (best == null ? "none" : best.tag + " (" + best.versionCode + ")")
                 + ", this app " + installed);
         return best != null && best.versionCode > installed ? best : null;
+    }
+
+    /**
+     * A test build (EMISSARY_UPDATE_TEST_TAG): the one prerelease its workflow replaces with each build, with the
+     * build's versionCode in its notes; the APK is checked as a release's is (SHA256SUMS, the same signing key).
+     */
+    private Release testBuild(String url) throws Exception {
+        final JSONObject r = new JSONObject(new String(get(url, 1 << 20), StandardCharsets.UTF_8));
+        final String notes = r.optString("body");
+        final Matcher code = TEST_CODE.matcher(notes);
+        if (r.optBoolean("draft") || !code.find()) return null;
+        final Matcher version = TEST_VERSION.matcher(notes);
+        final Release release = new Release();
+        release.tag = r.optString("tag_name");
+        release.versionCode = Long.parseLong(code.group(1));
+        release.label = (version.find() ? version.group(1) : "") + " test (" + release.versionCode + ")";
+        release.page = r.optString("html_url");
+        final JSONArray assets = r.optJSONArray("assets");
+        for (int j = 0; assets != null && j < assets.length(); j++) {
+            final JSONObject a = assets.getJSONObject(j);
+            final String name = a.optString("name");
+            final String url2 = a.optString("browser_download_url");
+            if (!url2.startsWith("https://")) continue;
+            if (name.endsWith("-arm64.apk")) {
+                release.apkName = name;
+                release.apkUrl = url2;
+                release.apkSize = a.optLong("size");
+            } else if (name.equals("SHA256SUMS")) {
+                release.sumsUrl = url2;
+            }
+        }
+        final long installed = installedVersionCode();
+        Log.i(TAG, "test build: " + release.versionCode + ", this app " + installed);
+        return release.apkUrl != null && release.sumsUrl != null && release.versionCode > installed ? release : null;
     }
 
     /** The desktop's version when it is newer than this app's Brawl Online version (its versionName), else null. */
@@ -397,7 +442,7 @@ final class AppUpdate {
     }
 
     private File downloaded(Release r) {
-        return new File(updateDir(), r.apkName);
+        return new File(updateDir(), r.file());
     }
 
     /** Deletes every download but `keep`'s (an older release's, a newer one's left half done). */
@@ -405,7 +450,7 @@ final class AppUpdate {
         final File[] files = updateDir().listFiles();
         if (files == null) return;
         for (File f : files) {
-            if (keep != null && (f.getName().equals(keep.apkName) || f.getName().equals(keep.apkName + ".part"))) continue;
+            if (keep != null && (f.getName().equals(keep.file()) || f.getName().equals(keep.file() + ".part"))) continue;
             if (f.delete()) Log.i(TAG, "deleted " + f.getName());
         }
     }
@@ -416,7 +461,7 @@ final class AppUpdate {
         toast("Downloading BrawlOnline " + r.version() + " (" + megabytes(r.apkSize) + ")");
         new Thread(() -> {
             String error = null;
-            final File part = new File(updateDir(), r.apkName + ".part");
+            final File part = new File(updateDir(), r.file() + ".part");
             try {
                 fetchTo(r.apkUrl, part);
                 final File done = downloaded(r);

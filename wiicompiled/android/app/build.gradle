@@ -24,6 +24,11 @@ android {
         buildConfigField 'String', 'UPDATE_FEED',
                 '"' + (updateFeed ?: "https://api.github.com/repos/${updateRepo}/releases?per_page=30") + '"'
         buildConfigField 'boolean', 'UPDATE_FEED_OVERRIDDEN', updateFeed ? 'true' : 'false'
+        // EMISSARY_UPDATE_TEST_TAG (a test build only): AppUpdate reads that one release of EMISSARY_UPDATE_REPO, which
+        // the test workflow replaces with each build (a prerelease, its versionCode in its notes), instead of releases.
+        def updateTestTag = System.getenv('EMISSARY_UPDATE_TEST_TAG') ?: ''
+        buildConfigField 'String', 'UPDATE_TEST_RELEASE',
+                '"' + (updateTestTag ? "https://api.github.com/repos/${updateRepo}/releases/tags/${updateTestTag}" : '') + '"'
         // EmissaryPack's releases (EmissaryRecomp's, where its Android pack is): EMISSARY_PACK_FEED, a feed URL to test
         // with (a debug build may read one over http from 127.0.0.1).
         def packFeed = System.getenv('EMISSARY_PACK_FEED') ?: 'https://api.github.com/repos/kalomaze/EmissaryRecomp/releases?per_page=20'
