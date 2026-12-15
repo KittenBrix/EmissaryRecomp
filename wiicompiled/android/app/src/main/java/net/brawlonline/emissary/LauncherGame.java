@@ -766,6 +766,10 @@ final class LauncherGame {
                     }
                 }
             }
+            // The launcher's endpoints with no handler here (LauncherBridge.unhandled), each with the number of runs
+            // that asked for it: the screens that don't work on Android yet.
+            final File unhandled = new File(c.getFilesDir(), "launcher-unhandled.txt");
+            if (unhandled.isFile()) add(zip, "launcher-unhandled.txt", unhandledSummary(readText(unhandled)).getBytes(StandardCharsets.UTF_8));
             final File ini = new File(Online.userDir(c), "Config/Dolphin.ini");
             if (ini.isFile()) add(zip, "emissary-recomp/Config/Dolphin.ini", redactIni(readText(ini)).getBytes(StandardCharsets.UTF_8));
             final File config = new File(GameActivity.dataDir(c), "Config.toml");
@@ -778,6 +782,20 @@ final class LauncherGame {
             add(zip, "logcat.txt", log.toByteArray());
         }
         return bytes.toByteArray();
+    }
+
+    /** launcher-unhandled.txt's lines counted: "name  runs", most asked first. */
+    static String unhandledSummary(String text) {
+        final java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+        for (String line : text.split("\n")) {
+            final String name = line.trim();
+            if (!name.isEmpty()) counts.merge(name, 1, Integer::sum);
+        }
+        final java.util.List<java.util.Map.Entry<String, Integer>> rows = new java.util.ArrayList<>(counts.entrySet());
+        rows.sort((a, b) -> !a.getValue().equals(b.getValue()) ? Integer.compare(b.getValue(), a.getValue()) : a.getKey().compareTo(b.getKey()));
+        final StringBuilder out = new StringBuilder("Launcher endpoints with no handler on Android (runs that asked for it):\n");
+        for (java.util.Map.Entry<String, Integer> row : rows) out.append(row.getKey()).append("  ").append(row.getValue()).append('\n');
+        return out.toString();
     }
 
     private static String systemText(Context c) {
