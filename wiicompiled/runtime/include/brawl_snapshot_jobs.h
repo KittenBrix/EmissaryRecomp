@@ -12,14 +12,23 @@ class SnapshotJobs {
     std::vector<std::thread> workers;
 public:
     static constexpr size_t Chunks=5, SaveChunks=2*Chunks; // Five save chunks for each of Dolphin's two RAM banks.
+    static constexpr size_t Helpers=6;
     SnapshotJobs() {
         context.activate();
+        // Every worker goes into context.task[] before any helper thread starts. A helper steals from
+        // task[0..task_count), and one started while the loop was still adding workers could see the
+        // new count before the new entry (ARM orders the two stores freely): it read task[k] as null
+        // and crashed at null + offsetof(queue) = 0x80000 (macOS crash reports, v0.7.23, M1 Pro, at a
+        // ranked match's first save). Starting a thread orders everything written before it, so with
+        // the list complete first no helper can see it half filled.
         dispatch=context.initialize_worker(0,nullptr);
+        std::array<job::JobTaskThread*,Helpers> helpers{};
+        for(uint64_t i=1;i<=Helpers;++i)
+            helpers[i-1]=context.initialize_worker(static_cast<int64_t>(i*0x9e3779b97f4a7c15ULL),nullptr);
         try {
-            for(uint64_t i=1;i<=6;++i) {
-                auto* worker=context.initialize_worker(static_cast<int64_t>(i*0x9e3779b97f4a7c15ULL),nullptr);
+            workers.reserve(Helpers);
+            for(auto* worker:helpers)
                 workers.emplace_back([worker]{worker->wait_for_termination();});
-            }
         } catch(...) {
             context.deactivate();
             for(auto& worker:workers)worker.join();
