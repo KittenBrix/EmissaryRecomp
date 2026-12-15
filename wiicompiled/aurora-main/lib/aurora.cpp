@@ -11,6 +11,7 @@
 
 #ifdef AURORA_ENABLE_GX
 #include "gfx/common.hpp"
+#include "gfx/outline.hpp"
 #include "gfx/efb_ram_copy.hpp"
 #include "gfx/pipeline_cache.hpp"
 #include "gfx/texture_replacement.hpp"
@@ -1023,8 +1024,31 @@ struct PresentHold {
   static constexpr size_t MinSamples = 20;
   static constexpr double MaxHoldMs = 8.0;
   static constexpr double StallMs = 1000.0 * 1001.0 / 60000.0;
+  // On a screen that follows the frames (G-Sync, FreeSync) each refresh lasts as long as the gap before the next
+  // picture, so the hold itself must not jump: the 99th percentile of 120 arrivals is the third latest of the last two
+  // seconds, and as one of those left the window the hold dropped by up to several ms from one frame to the next. That
+  // frame came that much early (with Interpolate its inserted frame as little as 1-4 ms after the picture before), a
+  // short refresh the screen shows as a flicker, several times a second in a busy match (Brawl Online bug report #706,
+  // Samsung Odyssey G40B 240 Hz). There the hold rises at once (a frame later than it shows late anyway) and falls by at
+  // most this much a frame (0.05 ms: 8 ms back to 1 ms in ~2.3 s, steps no screen shows). AURORA_VRR_HOLD_FALL_US (A/B
+  // runs): the fall in microseconds a frame, 0 for the plain percentile. Fixed-rate screens keep the plain percentile.
+  static constexpr double VrrFallMs = 0.05;
   std::array<double, Window> arrivals{};
   size_t count = 0;
+  double vrrOffset = -1.0;  // the hold last used on a screen that follows the frames (-1: none)
+
+  double vrr_offset(double percentile) {
+    static const double fallMs = [] {
+      const char* v = std::getenv("AURORA_VRR_HOLD_FALL_US");
+      return v != nullptr ? std::atof(v) / 1000.0 : VrrFallMs;
+    }();
+    if (fallMs <= 0.0 || g_displayVariableRefresh.load(std::memory_order_acquire) != 1) {
+      vrrOffset = -1.0;
+      return percentile;
+    }
+    vrrOffset = vrrOffset < 0.0 ? percentile : (std::max)(percentile, vrrOffset - fallMs);
+    return vrrOffset;
+  }
 
   std::optional<double> offset_ms() const {
     const size_t n = (std::min)(count, Window);
@@ -1064,14 +1088,16 @@ struct PresentHold {
     }();
     if (!enabled || dueNanos == 0) {
       count = 0;
+      vrrOffset = -1.0;
       return now;
     }
     const PresentClock::time_point due{std::chrono::nanoseconds{dueNanos}};
     const double arrival = std::chrono::duration<double, std::milli>(now - due).count();
     PresentClock::time_point held = now;
-    if (const auto offset = offset_ms()) {
+    if (const auto percentile = offset_ms()) {
+      const double offset = vrr_offset(*percentile);
       const auto target = due + std::chrono::duration_cast<PresentClock::duration>(
-                                    std::chrono::duration<double, std::milli>(*offset));
+                                    std::chrono::duration<double, std::milli>(offset));
       // AURORA_PRESENT_HOLD_MAX_MS (A/B runs): the longest hold (8 ms, as Dolphin's).
       static const double maxHoldMs = [] {
         const char* v = std::getenv("AURORA_PRESENT_HOLD_MAX_MS");
@@ -1579,6 +1605,25 @@ bool recover_lost_device() noexcept {
     gpu::shutdown();
     ok = gpu::initialize(next);
 #if defined(_WIN32) && defined(AURORA_GPU_D3D12_SHADERS)
+    // Direct3D 12 again for a few seconds after a loss on it: a driver that is still resetting gives no device yet
+    // (SDL: "direct3d12 unsupported"), and a Vulkan device made then sits in the same driver's reset for ~4 s anyway.
+    // Moving to Vulkan after a Direct3D 12 loss was followed by the game freezing in NVIDIA's Vulkan present minutes
+    // later, more than once (Brawl Online bug reports #534 #603 #604 #684).
+    if (!ok && lostOn == BACKEND_D3D12 && next == BACKEND_D3D12) {
+      constexpr auto kD3d12RetryFor = std::chrono::seconds(5);
+      constexpr auto kD3d12RetryEvery = std::chrono::milliseconds(250);
+      const auto retryStarted = std::chrono::steady_clock::now();
+      int tries = 1;
+      while (!ok && std::chrono::steady_clock::now() - retryStarted < kD3d12RetryFor) {
+        gpu::shutdown();
+        std::this_thread::sleep_for(kD3d12RetryEvery);
+        ok = gpu::initialize(next);
+        ++tries;
+      }
+      Log.error("{} on D3D12 after {} tries in {} ms", ok ? "A new device" : "Still no device", tries,
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - retryStarted)
+                    .count());
+    }
     // The other API when this one gives no device (or no swapchain on the window).
     if (!ok && (next == BACKEND_VULKAN || next == BACKEND_D3D12)) {
       const AuroraBackend other = next == BACKEND_VULKAN ? BACKEND_D3D12 : BACKEND_VULKAN;
@@ -3002,7 +3047,19 @@ const AuroraBackend* aurora_get_available_backends(size_t* count) {
 void aurora_set_log_level(AuroraLogLevel level) { aurora::g_config.logLevel = level; }
 void aurora_set_pause_on_focus_lost(bool value) { aurora::g_config.pauseOnFocusLost = value; }
 void aurora_set_disable_copy_filter(bool disabled) { aurora::g_config.disableCopyFilter = disabled; }
+void aurora_set_outline_style(float widthFraction, float painterly) {
+#ifdef AURORA_ENABLE_GX
+  aurora::gfx::outline::set_style(widthFraction, painterly);
+#endif
+}
 bool aurora_get_disable_copy_filter() { return aurora::g_config.disableCopyFilter; }
+bool aurora_get_outlines_on() {
+#ifdef AURORA_ENABLE_GX
+  return aurora::gfx::outline::hulls_on();
+#else
+  return false;
+#endif
+}
 void aurora_set_background_input(bool value) {
   aurora::g_config.allowJoystickBackgroundEvents = value;
   aurora::window::set_background_input(value);

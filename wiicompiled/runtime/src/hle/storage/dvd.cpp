@@ -35,6 +35,7 @@ extern "C" void GxNotifyGuestRamDmaWrite(uint32_t addr, uint32_t size);
 #include <iostream>
 #include <fstream>
 #include <mutex>
+#include <condition_variable>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -167,11 +168,167 @@ bool ReadImageExtent(const DiscImage::DiscFile& file, uint64_t offset, uint32_t 
     return true;
 }
 
-bool ReadHostFile(const fs::path& path, uint64_t offset, uint32_t length, std::vector<uint8_t>& destination,
-                  DvdReadContract::HostReadFailure& failure) {
+// Memory the cached files must leave free. The cache is private memory, so on a PC already short of RAM it pushes
+// the game's own code and everything else out to the page file and every page fault waits on the disk: bug #530
+// (7.3 GiB, 0.6-0.9 GiB free, 9-13 GiB committed) froze 15 s at a time, the window "not responding".
+constexpr uint64_t kFreeMemoryReserveBytes = 2ull << 30;
+
+uint64_t AvailablePhysicalBytes() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    return ::GlobalMemoryStatusEx(&status) ? static_cast<uint64_t>(status.ullAvailPhys) : 0ull;
+#else
+    return UINT64_MAX;
+#endif
+}
+
+// Files the game reads in pieces: the music it streams, one piece every second or so for the whole match. The
+// preload fills its 1 GiB in disc order, and on Brawl's disc effect/ and fighter/ use it up, so stage/ and sound/
+// (314 songs, 1 GiB) are never in it. Each piece of a song was then read from the disc on the game thread: bug #691
+// (disc image on a hard disk) waited 100-450 ms for one piece every second or two, a stutter at a steady interval
+// all match long. The second piece read of such a file now has all of it read on a worker thread (a Brawl song is
+// 0.04-8.4 MB), and its later reads come from memory. Past kWholeFilesBytes the least recently read file goes.
+constexpr uint64_t kWholeFileMaxBytes = 64ull << 20;
+constexpr uint64_t kWholeFilesBytes = 256ull << 20;
+
+struct WholeFile {
+    FileBytes bytes;  // null until it is read
+    uint32_t pieceReads = 0;
+    uint64_t lastUse = 0;
+    bool queued = false;  // stays set after a failed read, so a file is tried once
+};
+
+struct WholeFileJob {
+    fs::path path;
+    fs::path image;              // empty: an extracted file
+    DiscImage::DiscFile file{};  // in the image
+    uint64_t size = 0;
+};
+
+std::mutex g_wholeFileMutex;
+std::condition_variable g_wholeFileWake;
+std::unordered_map<fs::path::string_type, WholeFile> g_wholeFiles;
+std::deque<WholeFileJob> g_wholeFileJobs;
+uint64_t g_wholeFileBytes = 0;
+uint64_t g_wholeFileClock = 0;
+bool g_wholeFileWorker = false;
+
+void ReadWholeFiles() {
+    std::unique_ptr<DiscImage::FileSystem> reader;  // readers are per thread
+    fs::path readerImage;
+    uint32_t logged = 0;
+    for (;;) {
+        WholeFileJob job;
+        {
+            std::unique_lock lock(g_wholeFileMutex);
+            g_wholeFileWake.wait(lock, [] { return !g_wholeFileJobs.empty(); });
+            job = std::move(g_wholeFileJobs.front());
+            g_wholeFileJobs.pop_front();
+        }
+        const auto start = std::chrono::steady_clock::now();
+        std::shared_ptr<std::vector<uint8_t>> bytes;
+        if (AvailablePhysicalBytes() >= kFreeMemoryReserveBytes + job.size) {
+            bytes = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(job.size));
+            bool ok = false;
+            if (!job.image.empty()) {
+                if (!reader || readerImage != job.image) {
+                    reader = DvdRoot::OpenImage(job.image);
+                    readerImage = job.image;
+                    if (reader) {
+                        reader->AllowWorkers(false);
+                    }
+                }
+                ok = reader && reader->Read(job.file, 0, static_cast<size_t>(job.size), bytes->data());
+            } else if (std::ifstream file(job.path, std::ios::binary); file) {
+                ok = static_cast<bool>(
+                    file.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(job.size)));
+            }
+            if (!ok) {
+                bytes.reset();
+            }
+        }
+        const auto ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        {
+            std::lock_guard lock(g_wholeFileMutex);
+            WholeFile& entry = g_wholeFiles[job.path.native()];
+            if (bytes) {
+                entry.bytes = bytes;
+                entry.lastUse = ++g_wholeFileClock;
+                g_wholeFileBytes += job.size;
+                while (g_wholeFileBytes > kWholeFilesBytes) {
+                    WholeFile* oldest = nullptr;
+                    for (auto& [key, other] : g_wholeFiles) {
+                        if (other.bytes && &other != &entry && (!oldest || other.lastUse < oldest->lastUse)) {
+                            oldest = &other;
+                        }
+                    }
+                    if (!oldest) {
+                        break;
+                    }
+                    g_wholeFileBytes -= oldest->bytes->size();
+                    *oldest = WholeFile{};
+                }
+            }
+        }
+        if (logged < 64) {
+            ++logged;
+            RT_LOG(RT_TAG_DVD) << "read whole: " << RuntimeConfigFile::PathToUtf8(job.path) << ", "
+                               << (job.size >> 10) << " KiB in " << ms << " ms"
+                               << (bytes ? "" : " (not kept: memory running short or the read failed)")
+                               << std::endl;
+        }
+    }
+}
+
+// The file's bytes when a worker has read all of it. A read in pieces counts towards having it read.
+FileBytes WholeFileFor(const fs::path& path, uint64_t offset, uint32_t length, uint64_t fileSize) {
+#if defined(__ANDROID__)
+    (void)path, (void)offset, (void)length, (void)fileSize;
+    return nullptr;
+#else
+    std::lock_guard lock(g_wholeFileMutex);
+    auto it = g_wholeFiles.find(path.native());
+    if (it != g_wholeFiles.end() && it->second.bytes) {
+        it->second.lastUse = ++g_wholeFileClock;
+        return it->second.bytes;
+    }
+    const bool piece = offset != 0 || length < fileSize;
+    if (!piece || fileSize == 0 || fileSize > kWholeFileMaxBytes) {
+        return nullptr;
+    }
+    WholeFile& entry = it != g_wholeFiles.end() ? it->second : g_wholeFiles[path.native()];
+    if (entry.queued || ++entry.pieceReads < 2) {
+        return nullptr;
+    }
+    entry.queued = true;
+    WholeFileJob job;
+    job.path = path;
+    job.size = fileSize;
+    if (const DiscImage::DiscFile* file = ImageFile(path)) {
+        job.image = g_dvdRoot;
+        job.file = *file;
+    }
+    g_wholeFileJobs.push_back(std::move(job));
+    if (!g_wholeFileWorker) {
+        g_wholeFileWorker = true;
+        std::thread(ReadWholeFiles).detach();
+    }
+    g_wholeFileWake.notify_one();
+    return nullptr;
+#endif
+}
+
+bool ReadHostFile(const fs::path& path, uint64_t fileSize, uint64_t offset, uint32_t length,
+                  std::vector<uint8_t>& destination, DvdReadContract::HostReadFailure& failure) {
     const auto start = std::chrono::steady_clock::now();
     bool ok = false;
-    if (const FileBytes bytes = CachedFile(path)) {
+    FileBytes bytes = CachedFile(path);
+    if (!bytes) {
+        bytes = WholeFileFor(path, offset, length, fileSize);
+    }
+    if (bytes) {
         failure = DvdReadContract::HostReadFailure::None;
         if (offset >= bytes->size()) {
             failure = DvdReadContract::HostReadFailure::BadOffset;
@@ -198,16 +355,8 @@ bool ReadHostFile(const fs::path& path, uint64_t offset, uint32_t length, std::v
 void StartReadCachePreload() {
 #if defined(_WIN32)
     constexpr uint64_t kCacheLimitBytes = 1ull << 30;  // mods can be larger than the disc; stop at 1 GiB
-    // The cache is private memory, so on a PC already short of RAM it pushes the game's own code and
-    // everything else out to the page file and every page fault waits on the disk: bug #530 (7.3 GiB,
-    // 0.6-0.9 GiB free, 9-13 GiB committed) froze 15 s at a time, the window "not responding". Only
-    // what stays clear of this reserve is cached; the disc is read as the game asks for it otherwise.
-    constexpr uint64_t kFreeMemoryReserveBytes = 2ull << 30;
-    const auto availablePhysical = [] {
-        MEMORYSTATUSEX status{};
-        status.dwLength = sizeof(status);
-        return ::GlobalMemoryStatusEx(&status) ? static_cast<uint64_t>(status.ullAvailPhys) : 0ull;
-    };
+    // Only what stays clear of kFreeMemoryReserveBytes is cached; the disc is read as the game asks for it otherwise.
+    const auto availablePhysical = [] { return AvailablePhysicalBytes(); };
     const uint64_t availableAtStart = availablePhysical();
     const uint64_t cacheLimit =
         availableAtStart > kFreeMemoryReserveBytes
@@ -1227,7 +1376,7 @@ extern "C" int32_t DVDReadPrio_HLE(uint32_t fileInfoPtr, uint32_t bufferPtr, int
 
     std::vector<uint8_t> tempBuf;
     DvdReadContract::HostReadFailure failure;
-    if (!ReadHostFile(entry.hostPath, uOffset, uLength, tempBuf, failure)) {
+    if (!ReadHostFile(entry.hostPath, entry.size, uOffset, uLength, tempBuf, failure)) {
         return DvdReadFatal(fileInfoPtr, HostPathText(entry.hostPath), offset, uLength,
                             DvdReadContract::Describe(failure));
     }
@@ -1294,7 +1443,7 @@ extern "C" int32_t DVD__ReadAbsAsyncPrio_HLE(uint32_t cmdBlockPtr,
         } else {
             std::vector<uint8_t> tempBuf;
             DvdReadContract::HostReadFailure failure;
-            if (!ReadHostFile(readInfo.entry->hostPath,
+            if (!ReadHostFile(readInfo.entry->hostPath, readInfo.entry->size,
                                             readInfo.fileOffset,
                                             readInfo.readLength,
                                             tempBuf,
@@ -1413,7 +1562,7 @@ extern "C" int32_t DVDLowRead_HLE(uint32_t buffer, uint32_t length, uint32_t off
 
     std::vector<uint8_t> tempBuf;
     DvdReadContract::HostReadFailure failure;
-    if (!ReadHostFile(readInfo.entry->hostPath,
+    if (!ReadHostFile(readInfo.entry->hostPath, readInfo.entry->size,
                                     readInfo.fileOffset,
                                     readInfo.readLength,
                                     tempBuf,

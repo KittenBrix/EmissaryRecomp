@@ -745,6 +745,481 @@ static bool D3D12_Submit(
     }]==])
   endif ()
 
+  # Direct3D 12, a new device after a driver reset (Brawl Online bug report #684: an RTX 4070 whose driver reset in
+  # matches went on on Vulkan every time, never on Direct3D 12, and the game later froze in NVIDIA's Vulkan present).
+  # A process gets one D3D12 device per adapter, and a device stays alive while any object made on it does: while one
+  # is, D3D12CreateDevice on that adapter fails with DXGI_ERROR_DEVICE_REMOVED, which D3D12_PrepareDriver reports as
+  # "direct3d12 unsupported". D3D12_DestroyDevice destroyed only its pools. The textures, buffers, samplers and
+  # pipelines the app still held stayed, and so did whatever was queued for destruction: D3D12_Wait gives up on a
+  # removed device before it cleans the submitted command buffers, so their objects' reference counts never come
+  # down, and the queues are freed without their objects being destroyed. A fence the app never gave back stayed too.
+  # SDL now keeps a table of every D3D12 object it makes (one renderer at a time, as aurora makes them), and
+  # destroying the device destroys whatever of it is still in the table. On a removed device the command buffers still
+  # out are cleaned first (an allocator or list reset that fails because the device is gone no longer stops it), so
+  # their uniform buffers, descriptor heaps and fences go back to the pools that are destroyed next.
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (live table)"
+[==[static void D3D12_INTERNAL_ReleaseStagingDescriptorHandle(
+    D3D12StagingDescriptor *cpuDescriptor)
+{]==]
+[==[/* WiiCompiled (AuroraSDL3Patches.cmake): every D3D12 object SDL made and has not destroyed, so that destroying the
+   device destroys them all (a removed device stays alive while any of its objects does, and D3D12CreateDevice then
+   fails on its adapter). One renderer at a time. */
+typedef enum D3D12WiiLiveKind
+{
+    D3D12_WII_LIVE_TEXTURE = 1,
+    D3D12_WII_LIVE_BUFFER,
+    D3D12_WII_LIVE_SAMPLER,
+    D3D12_WII_LIVE_GRAPHICS_PIPELINE,
+    D3D12_WII_LIVE_COMPUTE_PIPELINE,
+    D3D12_WII_LIVE_COMMAND_BUFFER,
+    D3D12_WII_LIVE_FENCE,
+    D3D12_WII_LIVE_DESCRIPTOR_HEAP,
+    D3D12_WII_LIVE_KIND_COUNT
+} D3D12WiiLiveKind;
+
+static SDL_HashTable *d3d12WiiLive = NULL; /* made with the renderer (D3D12_CreateDevice), destroyed with it */
+
+static void D3D12_INTERNAL_WiiLive(const void *object, D3D12WiiLiveKind kind)
+{
+    if (object != NULL && d3d12WiiLive != NULL) {
+        SDL_InsertIntoHashTable(d3d12WiiLive, object, (const void *)(uintptr_t)kind, true);
+    }
+}
+
+static void D3D12_INTERNAL_WiiGone(const void *object)
+{
+    if (object != NULL && d3d12WiiLive != NULL) {
+        SDL_RemoveFromHashTable(d3d12WiiLive, object);
+    }
+}
+
+typedef struct D3D12WiiLiveItem
+{
+    void *object;
+    D3D12WiiLiveKind kind;
+} D3D12WiiLiveItem;
+
+typedef struct D3D12WiiLiveList
+{
+    D3D12WiiLiveItem *items;
+    Uint32 count;
+    Uint32 capacity;
+} D3D12WiiLiveList;
+
+static bool SDLCALL D3D12_INTERNAL_WiiCollectLive(void *userdata, const SDL_HashTable *table, const void *key, const void *value)
+{
+    D3D12WiiLiveList *list = (D3D12WiiLiveList *)userdata;
+    (void)table;
+    if (list->count == list->capacity) {
+        const Uint32 capacity = list->capacity != 0 ? list->capacity * 2 : 256;
+        D3D12WiiLiveItem *items = (D3D12WiiLiveItem *)SDL_realloc(list->items, capacity * sizeof(D3D12WiiLiveItem));
+        if (items == NULL) {
+            return false;
+        }
+        list->items = items;
+        list->capacity = capacity;
+    }
+    list->items[list->count].object = (void *)key;
+    list->items[list->count].kind = (D3D12WiiLiveKind)(uintptr_t)value;
+    list->count += 1;
+    return true;
+}
+
+/* A copy of the table (destroying an object changes it). Free items with SDL_free. */
+static D3D12WiiLiveList D3D12_INTERNAL_WiiLiveObjects(void)
+{
+    D3D12WiiLiveList list;
+    SDL_zero(list);
+    if (d3d12WiiLive != NULL) {
+        SDL_IterateHashTable(d3d12WiiLive, D3D12_INTERNAL_WiiCollectLive, &list);
+    }
+    return list;
+}
+
+static void D3D12_INTERNAL_WiiFreeHeldObjects(D3D12Renderer *renderer);
+static void D3D12_INTERNAL_WiiFreeLeftovers(D3D12Renderer *renderer);
+
+static void D3D12_INTERNAL_ReleaseStagingDescriptorHandle(
+    D3D12StagingDescriptor *cpuDescriptor)
+{]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (buffer gone)"
+[==[static void D3D12_INTERNAL_DestroyBuffer(
+    D3D12Buffer *buffer)
+{
+    if (!buffer) {
+        return;
+    }
+]==]
+[==[static void D3D12_INTERNAL_DestroyBuffer(
+    D3D12Buffer *buffer)
+{
+    if (!buffer) {
+        return;
+    }
+    D3D12_INTERNAL_WiiGone(buffer); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (texture gone)"
+[==[static void D3D12_INTERNAL_DestroyTexture(
+    D3D12Texture *texture)
+{
+    if (!texture) {
+        return;
+    }
+]==]
+[==[static void D3D12_INTERNAL_DestroyTexture(
+    D3D12Texture *texture)
+{
+    if (!texture) {
+        return;
+    }
+    D3D12_INTERNAL_WiiGone(texture); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (sampler gone)"
+[==[static void D3D12_INTERNAL_DestroySampler(
+    D3D12Sampler *sampler)
+{
+]==]
+[==[static void D3D12_INTERNAL_DestroySampler(
+    D3D12Sampler *sampler)
+{
+    D3D12_INTERNAL_WiiGone(sampler); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (graphics pipeline gone)"
+[==[static void D3D12_INTERNAL_DestroyGraphicsPipeline(
+    D3D12GraphicsPipeline *graphicsPipeline)
+{
+]==]
+[==[static void D3D12_INTERNAL_DestroyGraphicsPipeline(
+    D3D12GraphicsPipeline *graphicsPipeline)
+{
+    D3D12_INTERNAL_WiiGone(graphicsPipeline); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (compute pipeline gone)"
+[==[static void D3D12_INTERNAL_DestroyComputePipeline(
+    D3D12ComputePipeline *computePipeline)
+{
+]==]
+[==[static void D3D12_INTERNAL_DestroyComputePipeline(
+    D3D12ComputePipeline *computePipeline)
+{
+    D3D12_INTERNAL_WiiGone(computePipeline); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (descriptor heap gone)"
+[==[static void D3D12_INTERNAL_DestroyDescriptorHeap(D3D12DescriptorHeap *descriptorHeap)
+{
+    if (!descriptorHeap) {
+        return;
+    }
+]==]
+[==[static void D3D12_INTERNAL_DestroyDescriptorHeap(D3D12DescriptorHeap *descriptorHeap)
+{
+    if (!descriptorHeap) {
+        return;
+    }
+    D3D12_INTERNAL_WiiGone(descriptorHeap); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (command buffer gone)"
+[==[static void D3D12_INTERNAL_DestroyCommandBuffer(D3D12CommandBuffer *commandBuffer)
+{
+    if (!commandBuffer) {
+        return;
+    }
+]==]
+[==[static void D3D12_INTERNAL_DestroyCommandBuffer(D3D12CommandBuffer *commandBuffer)
+{
+    if (!commandBuffer) {
+        return;
+    }
+    D3D12_INTERNAL_WiiGone(commandBuffer); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (fence gone)"
+[==[static void D3D12_INTERNAL_DestroyFence(D3D12Fence *fence)
+{
+    if (!fence) {
+        return;
+    }
+]==]
+[==[static void D3D12_INTERNAL_DestroyFence(D3D12Fence *fence)
+{
+    if (!fence) {
+        return;
+    }
+    D3D12_INTERNAL_WiiGone(fence); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (renderer start)"
+[==[static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
+{
+    // Release uniform buffers
+]==]
+[==[static void D3D12_INTERNAL_DestroyRenderer(D3D12Renderer *renderer)
+{
+    D3D12_INTERNAL_WiiFreeHeldObjects(renderer); /* WiiCompiled: AuroraSDL3Patches.cmake */
+
+    // Release uniform buffers
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (renderer leftovers)"
+[==[    // Clean up allocations
+    SDL_free(renderer->availableCommandBuffers);
+]==]
+[==[    D3D12_INTERNAL_WiiFreeLeftovers(renderer); /* WiiCompiled: AuroraSDL3Patches.cmake */
+
+    // Clean up allocations
+    SDL_free(renderer->availableCommandBuffers);
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (descriptor heap made)"
+[==[    heap->handle = handle;
+    heap->heapType = type;
+]==]
+[==[    heap->handle = handle;
+    heap->heapType = type;
+    D3D12_INTERNAL_WiiLive(heap, D3D12_WII_LIVE_DESCRIPTOR_HEAP); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (compute pipeline made)"
+[==[    SDL_SetAtomicInt(&computePipeline->referenceCount, 0);
+]==]
+[==[    SDL_SetAtomicInt(&computePipeline->referenceCount, 0);
+    D3D12_INTERNAL_WiiLive(computePipeline, D3D12_WII_LIVE_COMPUTE_PIPELINE); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (graphics pipeline made)"
+[==[    SDL_SetAtomicInt(&pipeline->referenceCount, 0);
+
+    if (renderer->debug_mode && SDL_HasProperty(createinfo->props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_NAME_STRING)) {]==]
+[==[    SDL_SetAtomicInt(&pipeline->referenceCount, 0);
+    D3D12_INTERNAL_WiiLive(pipeline, D3D12_WII_LIVE_GRAPHICS_PIPELINE); /* WiiCompiled: AuroraSDL3Patches.cmake */
+
+    if (renderer->debug_mode && SDL_HasProperty(createinfo->props, SDL_PROP_GPU_GRAPHICSPIPELINE_CREATE_NAME_STRING)) {]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (sampler made)"
+[==[    sampler->createInfo = *createinfo;
+    SDL_SetAtomicInt(&sampler->referenceCount, 0);
+]==]
+[==[    sampler->createInfo = *createinfo;
+    SDL_SetAtomicInt(&sampler->referenceCount, 0);
+    D3D12_INTERNAL_WiiLive(sampler, D3D12_WII_LIVE_SAMPLER); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (texture made)"
+[==[    texture->resource = handle;
+
+    // Create the SRV if applicable
+]==]
+[==[    texture->resource = handle;
+    D3D12_INTERNAL_WiiLive(texture, D3D12_WII_LIVE_TEXTURE); /* WiiCompiled: AuroraSDL3Patches.cmake */
+
+    // Create the SRV if applicable
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (buffer made)"
+[==[    buffer->handle = handle;
+    SDL_SetAtomicInt(&buffer->referenceCount, 0);
+]==]
+[==[    buffer->handle = handle;
+    SDL_SetAtomicInt(&buffer->referenceCount, 0);
+    D3D12_INTERNAL_WiiLive(buffer, D3D12_WII_LIVE_BUFFER); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (fence made)"
+[==[        fence->handle = handle;
+        fence->event = CreateEvent(NULL, FALSE, FALSE, NULL);
+]==]
+[==[        fence->handle = handle;
+        fence->event = CreateEvent(NULL, FALSE, FALSE, NULL);
+        D3D12_INTERNAL_WiiLive(fence, D3D12_WII_LIVE_FENCE); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (command buffer made)"
+[==[    commandBuffer->renderer = renderer;
+    commandBuffer->inFlightFence = NULL;
+]==]
+[==[    commandBuffer->renderer = renderer;
+    commandBuffer->inFlightFence = NULL;
+    D3D12_INTERNAL_WiiLive(commandBuffer, D3D12_WII_LIVE_COMMAND_BUFFER); /* WiiCompiled: AuroraSDL3Patches.cmake */
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (table made)"
+[==[    renderer = (D3D12Renderer *)SDL_calloc(1, sizeof(D3D12Renderer));
+]==]
+[==[    renderer = (D3D12Renderer *)SDL_calloc(1, sizeof(D3D12Renderer));
+    if (d3d12WiiLive == NULL) { /* WiiCompiled: AuroraSDL3Patches.cmake */
+        d3d12WiiLive = SDL_CreateHashTable(1024, true, SDL_HashPointer, SDL_KeyMatchPointer, NULL, NULL);
+    }
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (clean on a removed device, allocator)"
+[==[    res = ID3D12CommandAllocator_Reset(commandBuffer->commandAllocator);
+    CHECK_D3D12_ERROR_AND_RETURN("Could not reset command allocator", false);
+]==]
+[==[    res = ID3D12CommandAllocator_Reset(commandBuffer->commandAllocator);
+    if (FAILED(res) && SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device))) {
+        /* WiiCompiled: on a removed device the command buffer is cleaned all the same (AuroraSDL3Patches.cmake) */
+        CHECK_D3D12_ERROR_AND_RETURN("Could not reset command allocator", false);
+    }
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (clean on a removed device, list)"
+[==[        commandBuffer->commandAllocator,
+        NULL);
+    CHECK_D3D12_ERROR_AND_RETURN("Could not reset command list", false);
+]==]
+[==[        commandBuffer->commandAllocator,
+        NULL);
+    if (FAILED(res) && SUCCEEDED(ID3D12Device_GetDeviceRemovedReason(renderer->device))) {
+        /* WiiCompiled: on a removed device the command buffer is cleaned all the same (AuroraSDL3Patches.cmake) */
+        CHECK_D3D12_ERROR_AND_RETURN("Could not reset command list", false);
+    }
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (sweeps)"
+[==[static bool D3D12_WaitForFences(
+    SDL_GPURenderer *driverData,]==]
+[==[/* WiiCompiled (AuroraSDL3Patches.cmake): first thing in D3D12_INTERNAL_DestroyRenderer, while the pools are there.
+   The command buffers still out (submitted ones a removed device never finished, since D3D12_Wait gives up on it,
+   and taken ones never submitted) are cleaned as finished ones: their uniform buffers, descriptor heaps and fences go
+   back to their pools and their objects' reference counts come down. Nothing runs on the device any more. Then the
+   queued destroys happen, and whatever is still alive (the app's own textures, buffers, samplers and pipelines) is
+   destroyed. The uniform buffers stay for their pool's loop. */
+static void D3D12_INTERNAL_WiiFreeHeldObjects(D3D12Renderer *renderer)
+{
+    const bool removed = renderer->device != NULL && FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device));
+    Uint32 cleaned = 0;
+    Uint32 freed[D3D12_WII_LIVE_KIND_COUNT];
+    SDL_zeroa(freed);
+
+    D3D12WiiLiveList list = D3D12_INTERNAL_WiiLiveObjects();
+    for (Uint32 i = 0; i < list.count; i += 1) {
+        if (list.items[i].kind != D3D12_WII_LIVE_COMMAND_BUFFER) {
+            continue;
+        }
+        D3D12CommandBuffer *commandBuffer = (D3D12CommandBuffer *)list.items[i].object;
+        bool available = false;
+        for (Uint32 j = 0; j < renderer->availableCommandBufferCount; j += 1) {
+            if (renderer->availableCommandBuffers[j] == commandBuffer) {
+                available = true;
+                break;
+            }
+        }
+        if (available) {
+            continue;
+        }
+        if (commandBuffer->inFlightFence == NULL) {
+            commandBuffer->autoReleaseFence = false; /* taken, never submitted: it has no fence yet */
+        }
+        D3D12_INTERNAL_CleanCommandBuffer(renderer, commandBuffer, true);
+        cleaned += 1;
+    }
+    renderer->submittedCommandBufferCount = 0;
+    SDL_free(list.items);
+
+    D3D12_INTERNAL_PerformPendingDestroys(renderer);
+
+    list = D3D12_INTERNAL_WiiLiveObjects();
+    for (Uint32 i = 0; i < list.count; i += 1) {
+        void *object = list.items[i].object;
+        const D3D12WiiLiveKind kind = list.items[i].kind;
+        switch (kind) {
+        case D3D12_WII_LIVE_TEXTURE:
+            D3D12_INTERNAL_DestroyTexture((D3D12Texture *)object);
+            break;
+        case D3D12_WII_LIVE_BUFFER: {
+            bool uniform = false;
+            for (Uint32 j = 0; j < renderer->uniformBufferPoolCount; j += 1) {
+                if (renderer->uniformBufferPool[j]->buffer == object) {
+                    uniform = true;
+                    break;
+                }
+            }
+            if (uniform) {
+                continue;
+            }
+            D3D12_INTERNAL_DestroyBuffer((D3D12Buffer *)object);
+            break;
+        }
+        case D3D12_WII_LIVE_SAMPLER:
+            D3D12_INTERNAL_DestroySampler((D3D12Sampler *)object);
+            break;
+        case D3D12_WII_LIVE_GRAPHICS_PIPELINE:
+            D3D12_INTERNAL_DestroyGraphicsPipeline((D3D12GraphicsPipeline *)object);
+            break;
+        case D3D12_WII_LIVE_COMPUTE_PIPELINE:
+            D3D12_INTERNAL_DestroyComputePipeline((D3D12ComputePipeline *)object);
+            break;
+        default:
+            continue;
+        }
+        freed[kind] += 1;
+    }
+    SDL_free(list.items);
+
+    if (removed) {
+        SDL_LogError(SDL_LOG_CATEGORY_GPU,
+                     "D3D12: the removed device goes with all its objects: %u command buffers cleaned; destroyed %u "
+                     "textures, %u buffers, %u samplers, %u graphics and %u compute pipelines still held",
+                     (unsigned)cleaned, (unsigned)freed[D3D12_WII_LIVE_TEXTURE], (unsigned)freed[D3D12_WII_LIVE_BUFFER],
+                     (unsigned)freed[D3D12_WII_LIVE_SAMPLER], (unsigned)freed[D3D12_WII_LIVE_GRAPHICS_PIPELINE],
+                     (unsigned)freed[D3D12_WII_LIVE_COMPUTE_PIPELINE]);
+    }
+}
+
+/* WiiCompiled (AuroraSDL3Patches.cmake): in D3D12_INTERNAL_DestroyRenderer after the pools, before the device goes.
+   Fences the app never gave back (and any command buffer or descriptor heap no pool had) are destroyed; then the
+   table goes. */
+static void D3D12_INTERNAL_WiiFreeLeftovers(D3D12Renderer *renderer)
+{
+    const bool removed = renderer->device != NULL && FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device));
+    Uint32 freed[D3D12_WII_LIVE_KIND_COUNT];
+    SDL_zeroa(freed);
+    D3D12WiiLiveList list = D3D12_INTERNAL_WiiLiveObjects();
+    for (Uint32 i = 0; i < list.count; i += 1) {
+        void *object = list.items[i].object;
+        const D3D12WiiLiveKind kind = list.items[i].kind;
+        switch (kind) {
+        case D3D12_WII_LIVE_FENCE:
+            D3D12_INTERNAL_DestroyFence((D3D12Fence *)object);
+            break;
+        case D3D12_WII_LIVE_COMMAND_BUFFER:
+            D3D12_INTERNAL_DestroyCommandBuffer((D3D12CommandBuffer *)object);
+            break;
+        case D3D12_WII_LIVE_DESCRIPTOR_HEAP:
+            D3D12_INTERNAL_DestroyDescriptorHeap((D3D12DescriptorHeap *)object);
+            break;
+        default:
+            break;
+        }
+        if (kind < D3D12_WII_LIVE_KIND_COUNT) {
+            freed[kind] += 1;
+        }
+    }
+    SDL_free(list.items);
+    if (removed) {
+        const Uint32 other = freed[D3D12_WII_LIVE_TEXTURE] + freed[D3D12_WII_LIVE_BUFFER] +
+                             freed[D3D12_WII_LIVE_SAMPLER] + freed[D3D12_WII_LIVE_GRAPHICS_PIPELINE] +
+                             freed[D3D12_WII_LIVE_COMPUTE_PIPELINE];
+        SDL_LogError(SDL_LOG_CATEGORY_GPU,
+                     "D3D12: destroyed %u fences, %u command buffers and %u descriptor heaps no pool had%s",
+                     (unsigned)freed[D3D12_WII_LIVE_FENCE], (unsigned)freed[D3D12_WII_LIVE_COMMAND_BUFFER],
+                     (unsigned)freed[D3D12_WII_LIVE_DESCRIPTOR_HEAP],
+                     other != 0 ? "; other objects are still alive, so a new D3D12 device may fail" : "");
+    }
+    SDL_DestroyHashTable(d3d12WiiLive);
+    d3d12WiiLive = NULL;
+}
+
+static bool D3D12_WaitForFences(
+    SDL_GPURenderer *driverData,]==])
+
+  # Test hook for the above: WIICOMPILED_TEST_D3D12_WAIT_GIVES_UP=1 makes D3D12_Wait give up on a removed device
+  # before it cleans anything, as it does when a fence can't be made or waited for on one. With
+  # WIICOMPILED_TEST_D3D12_REMOVE_DEVICE_AFTER_SUBMITS alone the wait finishes after RemoveDevice and cleans up, so
+  # the next D3D12 device comes either way; with both, SDL without the patches above says "direct3d12 unsupported"
+  # and the new device is a Vulkan one, as in #684's driver resets.
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 device destroy frees everything (test hook)"
+[==[static bool D3D12_Wait(
+    SDL_GPURenderer *driverData)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+]==]
+[==[static bool D3D12_Wait(
+    SDL_GPURenderer *driverData)
+{
+    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
+    /* WiiCompiled test hook (AuroraSDL3Patches.cmake) */
+    if (SDL_getenv("WIICOMPILED_TEST_D3D12_WAIT_GIVES_UP") != NULL &&
+        FAILED(ID3D12Device_GetDeviceRemovedReason(renderer->device))) {
+        return false;
+    }
+]==])
+
   # Bug report #510 (see the controller detection thread's patches below): a tree those patches made before the
   # first detection's DirectInput list came from the thread (EmissaryRecomp v0.7.13 and older build folders) is
   # brought to their present text here, piece by piece.

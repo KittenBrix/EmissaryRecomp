@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -23,6 +24,7 @@
 #include <thread>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -211,59 +213,82 @@ void RaiseWindowsProcessPriority() {
     }
 }
 
-// The executable holds the whole translated game (about 240 MB of code). Windows reads each part of it
+// The game's image holds the whole translated game (about 210-240 MB of code). Windows reads each part of it
 // from disk the first time it runs, so a frame that runs much game code for the first time waits for the
 // disk: on a hard disk or a busy USB drive with a cold cache, the first frame of an online match took
 // 10 s and the other player's game dropped this one (brawlonline.net, docs/design/brawl-online-core.md
 // §10, 2026-11-19). From start-up, a background thread brings the whole image into memory with large
 // reads (PrefetchVirtualMemory), then reads one byte of every page so what the prefetch skipped comes in
 // too, long before a match starts. On an SSD this takes a fraction of a second.
+//
+// Since the engine split (engine_usa.dll / engine_usa_v2.dll, loaded by WiiCompiled.exe) the translated game is in
+// the engine module and the executable is a small loader: the images to bring in are this code's own module and the
+// executable when it is another one. Until then only the loader was read ("executable image: 0 MiB, 51 pages"), so a
+// move run for the first time in a match still waited for the disk: Brawl Online bug report #717 (EMIN#519, v0.7.23),
+// the game's thread at the first instruction of a translated function with 16 ms of processor time in 13 s on a PC
+// whose disk stalled, and the other player's game dropped it in a Ranked set.
+
+// One module's image into memory, on the calling thread; logs "executable image: <module> N MiB, ...".
+void PrefetchModuleImage(HMODULE module) {
+    const auto start = std::chrono::steady_clock::now();
+    auto* const base = reinterpret_cast<uint8_t*>(module);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    const size_t size = nt->OptionalHeader.SizeOfImage;
+    // WIN32_MEMORY_RANGE_ENTRY and PrefetchVirtualMemory (Windows 8), looked up so older SDKs build.
+    struct RangeEntry {
+        void* address;
+        size_t bytes;
+    };
+    using PrefetchFn = BOOL(WINAPI*)(HANDLE, ULONG_PTR, RangeEntry*, ULONG);
+    const auto prefetch = reinterpret_cast<PrefetchFn>(reinterpret_cast<void*>(
+        ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory")));
+    RangeEntry range{base, size};
+    const bool prefetched = prefetch != nullptr && prefetch(::GetCurrentProcess(), 1, &range, 0) != FALSE;
+    const auto afterPrefetch = std::chrono::steady_clock::now();
+    // Every readable page, region by region (the image has no guard or no-access pages, but be sure).
+    size_t touched = 0;
+    volatile uint8_t sink = 0;
+    for (uint8_t* p = base; p < base + size;) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (::VirtualQuery(p, &info, sizeof(info)) == 0) {
+            break;
+        }
+        uint8_t* const end = std::min(static_cast<uint8_t*>(info.BaseAddress) + info.RegionSize, base + size);
+        const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                               PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (info.State == MEM_COMMIT && (info.Protect & readable) != 0 && (info.Protect & PAGE_GUARD) == 0) {
+            for (uint8_t* page = p; page < end; page += 4096) {
+                sink = sink + *page;
+                ++touched;
+            }
+        }
+        p = end;
+    }
+    (void)sink;
+    const auto ms = [](auto from, auto to) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+    };
+    wchar_t path[MAX_PATH] = L"";
+    ::GetModuleFileNameW(module, path, MAX_PATH);
+    const std::string name = std::filesystem::path(path).filename().string();
+    RT_LOG(RT_TAG_RUNTIME) << "executable image: " << name << " " << (size >> 20) << " MiB, " << touched
+                           << " pages in memory after " << ms(start, std::chrono::steady_clock::now())
+                           << " ms (PrefetchVirtualMemory " << (prefetched ? "" : "not ") << "used, "
+                           << ms(start, afterPrefetch) << " ms)" << std::endl;
+}
+
 void PrefetchExecutableImage() {
     std::thread([] {
         ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        const auto start = std::chrono::steady_clock::now();
-        auto* const base = reinterpret_cast<uint8_t*>(::GetModuleHandleW(nullptr));
-        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-        const size_t size = nt->OptionalHeader.SizeOfImage;
-        // WIN32_MEMORY_RANGE_ENTRY and PrefetchVirtualMemory (Windows 8), looked up so older SDKs build.
-        struct RangeEntry {
-            void* address;
-            size_t bytes;
-        };
-        using PrefetchFn = BOOL(WINAPI*)(HANDLE, ULONG_PTR, RangeEntry*, ULONG);
-        const auto prefetch = reinterpret_cast<PrefetchFn>(reinterpret_cast<void*>(
-            ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory")));
-        RangeEntry range{base, size};
-        const bool prefetched = prefetch != nullptr && prefetch(::GetCurrentProcess(), 1, &range, 0) != FALSE;
-        const auto afterPrefetch = std::chrono::steady_clock::now();
-        // Every readable page, region by region (the image has no guard or no-access pages, but be sure).
-        size_t touched = 0;
-        volatile uint8_t sink = 0;
-        for (uint8_t* p = base; p < base + size;) {
-            MEMORY_BASIC_INFORMATION info{};
-            if (::VirtualQuery(p, &info, sizeof(info)) == 0) {
-                break;
-            }
-            uint8_t* const end = std::min(static_cast<uint8_t*>(info.BaseAddress) + info.RegionSize, base + size);
-            const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
-                                   PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-            if (info.State == MEM_COMMIT && (info.Protect & readable) != 0 && (info.Protect & PAGE_GUARD) == 0) {
-                for (uint8_t* page = p; page < end; page += 4096) {
-                    sink = sink + *page;
-                    ++touched;
-                }
-            }
-            p = end;
+        HMODULE own = nullptr;
+        ::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             reinterpret_cast<LPCWSTR>(&PrefetchModuleImage), &own);
+        const HMODULE exe = ::GetModuleHandleW(nullptr);
+        if (own != nullptr && own != exe) {
+            PrefetchModuleImage(own);  // the engine, with the game: first
         }
-        (void)sink;
-        const auto ms = [](auto from, auto to) {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
-        };
-        RT_LOG(RT_TAG_RUNTIME) << "executable image: " << (size >> 20) << " MiB, " << touched
-                               << " pages in memory after " << ms(start, std::chrono::steady_clock::now())
-                               << " ms (PrefetchVirtualMemory " << (prefetched ? "" : "not ") << "used, "
-                               << ms(start, afterPrefetch) << " ms)" << std::endl;
+        PrefetchModuleImage(exe);
     }).detach();
 }
 
@@ -318,7 +343,36 @@ struct ProcessTranscriptState {
     int stderrPipeWriteFd = -1;
     std::thread stdoutThread;
     std::thread stderrThread;
+    // The pipes' output on its way to the mirrors and console.log, written by writerThread. The pipes hold 8 KB, so
+    // when their readers wrote the file themselves, a write the disk held up stopped every thread that printed:
+    // Brawl Online bug report #717, the game's thread blocked in fprintf(stderr) while its PC's disk stalled. Now
+    // the readers only queue (up to kTranscriptQueueLimit; more is dropped, and the drop is noted in the file).
+    struct Chunk {
+        int mirrorFd = -1;
+        std::string data;
+    };
+    std::mutex queueMutex;
+    std::condition_variable queueChanged;
+    std::vector<Chunk> queue;
+    size_t queuedBytes = 0;
+    size_t droppedBytes = 0;
+    bool writerStop = false;
+    std::thread writerThread;
+    // console.log's bytes, the output's bytes in all, and how many times console.log went on in a new file
+    // (RotateTranscriptFile). Under fileMutex.
+    uint64_t fileBytes = 0;
+    uint64_t totalBytes = 0;
+    int rotations = 0;
 };
+
+constexpr size_t kTranscriptQueueLimit = 16u << 20;
+
+// console.log goes on in a new file every kTranscriptFileLimit bytes, and a run keeps three at most: its start
+// (console-start.log), the file before the current one (console-prev.log) and console.log, so the run's first lines
+// and its last ones (a crash report) are both there. Nothing capped it before: a hidden snapshot maker that Brawl
+// Online's launcher left running when it quit wrote 56 GiB into one console.log on a Linux PC (Brawl Online's board,
+// 2026-12-15; v0.7.18, which kept no game switch snapshots on Linux and so never stopped by itself).
+constexpr uint64_t kTranscriptFileLimit = 64ull << 20;
 
 std::filesystem::path GetDefaultRuntimeLogDirectory() {
     return RuntimeConfigFile::ApplicationDataDirectory() / "Logs";
@@ -385,14 +439,87 @@ ProcessTranscriptState& GetProcessTranscriptState() {
     return state;
 }
 
+// console.log is full (kTranscriptFileLimit): put it aside and start it again. Under fileMutex. A file that can't be
+// put aside (another program holds it open) is written over, so console.log still never grows past the limit.
+void RotateTranscriptFile(ProcessTranscriptState& state) {
+    const char* const kept = state.rotations == 0 ? "console-start.log" : "console-prev.log";
+    state.file.close();
+    std::error_code ec;
+    std::filesystem::rename(state.path, state.path.parent_path() / kept, ec);
+    state.file.clear();
+    state.file.open(state.path, std::ios::out | std::ios::trunc | std::ios::binary);
+    ++state.rotations;
+    state.fileBytes = 0;
+    if (!state.file) {
+        return;
+    }
+    state.file << "[runtime] transcript: console.log went on in a new file after " << state.totalBytes
+               << " bytes of output (" << state.rotations << (state.rotations == 1 ? " time" : " times")
+               << "); the run's start is in console-start.log"
+               << (state.rotations > 1 ? ", the file before this one in console-prev.log" : "")
+               << (ec ? " (console.log could not be put aside: " + ec.message() + ")" : std::string()) << "\n";
+}
+
 void WriteProcessTranscriptChunk(ProcessTranscriptState& state, const char* data, size_t size) {
-    if (!state.enabled || !state.file || size == 0) {
+    if (!state.enabled || size == 0) {
         return;
     }
 
     std::lock_guard<std::mutex> lock(state.fileMutex);
+    if (state.fileBytes >= kTranscriptFileLimit) {
+        RotateTranscriptFile(state);
+    }
+    if (!state.file) {
+        return;
+    }
     state.file.write(data, static_cast<std::streamsize>(size));
     state.file.flush();
+    state.fileBytes += size;
+    state.totalBytes += size;
+}
+
+void WriteTranscriptMirror(int mirrorFd, const std::string& data) {
+    size_t offset = 0;
+    while (mirrorFd >= 0 && offset < data.size()) {
+#if defined(_WIN32)
+        const int written = _write(mirrorFd, data.data() + offset, static_cast<unsigned int>(data.size() - offset));
+#else
+        const ssize_t written = ::write(mirrorFd, data.data() + offset, data.size() - offset);
+#endif
+        if (written <= 0) {
+            break;
+        }
+        offset += static_cast<size_t>(written);
+    }
+}
+
+// The transcript's writer thread: the queued output to its mirror and console.log, in order, until
+// ShutdownProcessTranscript stops it with the queue empty.
+void WriteTranscriptQueue(ProcessTranscriptState& state) {
+    std::vector<ProcessTranscriptState::Chunk> batch;
+    for (;;) {
+        size_t dropped = 0;
+        {
+            std::unique_lock<std::mutex> lock(state.queueMutex);
+            state.queueChanged.wait(lock, [&state] { return !state.queue.empty() || state.writerStop; });
+            if (state.queue.empty()) {
+                return;
+            }
+            batch.swap(state.queue);
+            state.queuedBytes = 0;
+            dropped = std::exchange(state.droppedBytes, 0);
+        }
+        if (dropped != 0) {
+            const std::string note = "[runtime] transcript: " + std::to_string(dropped) +
+                                     " bytes of output dropped (console.log could not be written in time)\n";
+            WriteProcessTranscriptChunk(state, note.data(), note.size());
+        }
+        for (const auto& chunk : batch) {
+            WriteTranscriptMirror(chunk.mirrorFd, chunk.data);
+            WriteProcessTranscriptChunk(state, chunk.data.data(), chunk.data.size());
+        }
+        batch.clear();
+    }
 }
 
 void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd) {
@@ -407,26 +534,17 @@ void PumpTranscriptPipe(ProcessTranscriptState& state, int readFd, int mirrorFd)
             break;
         }
 
-        if (mirrorFd >= 0) {
-            size_t offset = 0;
-            while (offset < static_cast<size_t>(bytesRead)) {
-#if defined(_WIN32)
-                const int written = _write(mirrorFd,
-                                           buffer.data() + offset,
-                                           static_cast<unsigned int>(static_cast<size_t>(bytesRead) - offset));
-#else
-                const ssize_t written = ::write(mirrorFd,
-                                                buffer.data() + offset,
-                                                static_cast<size_t>(bytesRead) - offset);
-#endif
-                if (written <= 0) {
-                    break;
-                }
-                offset += static_cast<size_t>(written);
+        const size_t size = static_cast<size_t>(bytesRead);
+        {
+            std::lock_guard<std::mutex> lock(state.queueMutex);
+            if (state.queuedBytes + size > kTranscriptQueueLimit) {
+                state.droppedBytes += size;
+                continue;
             }
+            state.queuedBytes += size;
+            state.queue.push_back({mirrorFd, std::string(buffer.data(), size)});
         }
-
-        WriteProcessTranscriptChunk(state, buffer.data(), static_cast<size_t>(bytesRead));
+        state.queueChanged.notify_one();
     }
 }
 
@@ -640,12 +758,40 @@ void InitializeProcessTranscript(int argc, char** argv) {
         return;
     }
 
+    state.writerThread = std::thread([&state]() {
+        WriteTranscriptQueue(state);
+    });
     state.stdoutThread = std::thread([&state]() {
         PumpTranscriptPipe(state, state.stdoutPipeReadFd, state.savedStdoutFd);
     });
     state.stderrThread = std::thread([&state]() {
         PumpTranscriptPipe(state, state.stderrPipeReadFd, state.savedStderrFd);
     });
+}
+
+// A game switch snapshot maker (Brawl Online's launcher starts one hidden, with BRAWL_ONLINE_SNAPSHOT_MAKER) is done in
+// seconds, and the launcher ends one after 2 minutes. One still running after kSnapshotMakerSeconds ends itself: its
+// launcher quit meanwhile or could not end it, and unseen it would run until the PC shuts down. A Linux PC's v0.7.18
+// maker ran on for days after its launcher quit and wrote 56 GiB into its console.log (Brawl Online's board,
+// 2026-12-15). From its own thread: the game's thread may be the one that is stuck.
+constexpr int kSnapshotMakerSeconds = 150;
+constexpr int kExitSnapshotMakerOverdue = 0x4e;
+
+void EndSnapshotMakerWhenOverdue() {
+    const char* const maker = std::getenv("BRAWL_ONLINE_SNAPSHOT_MAKER");
+    if (maker == nullptr || maker[0] == '\0') {
+        return;
+    }
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(kSnapshotMakerSeconds));
+        std::fprintf(stderr, "[runtime] snapshot maker: still running after %d s, ending\n", kSnapshotMakerSeconds);
+        std::fflush(stderr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));  // for the transcript to write the line
+#if defined(_WIN32)
+        ::TerminateProcess(::GetCurrentProcess(), static_cast<UINT>(kExitSnapshotMakerOverdue));
+#endif
+        std::_Exit(kExitSnapshotMakerOverdue);
+    }).detach();
 }
 
 void ShutdownProcessTranscript() {
@@ -680,6 +826,14 @@ void ShutdownProcessTranscript() {
     }
     if (state.stderrThread.joinable()) {
         state.stderrThread.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(state.queueMutex);
+        state.writerStop = true;
+    }
+    state.queueChanged.notify_one();
+    if (state.writerThread.joinable()) {
+        state.writerThread.join();  // after the readers: what they queued is written first
     }
 
     if (state.stdoutPipeReadFd >= 0) {
@@ -1381,6 +1535,7 @@ int RuntimeMain(int argc, char** argv) {
     HZ_TRACE("[horizon] RuntimeMain: transcript");
     InitializeProcessTranscript(argc, argv);
     HZ_TRACE("[horizon] RuntimeMain: transcript done");
+    EndSnapshotMakerWhenOverdue();
 #if defined(__linux__) && !defined(__ANDROID__)
     if (hugeText.bytes != 0) {
         if (hugeText.verified) {
