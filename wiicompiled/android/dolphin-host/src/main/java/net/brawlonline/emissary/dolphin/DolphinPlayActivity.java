@@ -37,6 +37,8 @@ public class DolphinPlayActivity extends FragmentActivity {
     private static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
     private static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
     private static final String EXTRA_REPLAY_COMM = "net.brawlonline.emissary.dolphin.REPLAY_COMM";
+    /** A game added on the launcher's Games page (Brawl Online test build): its disc image, booted as it is. */
+    private static final String EXTRA_GAME = "net.brawlonline.emissary.dolphin.GAME";
 
     private static final String DOLPHIN = "Dolphin";
     private static final int BASE = NativeConfig.LAYER_BASE;
@@ -44,6 +46,26 @@ public class DolphinPlayActivity extends FragmentActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // A game the player added (a content:// document; Dolphin's ContentHandler opens it): no room, no replay, no
+        // card of Brawl Online's (Project+'s card left alone), the player's own settings otherwise.
+        final String game = getIntent().getStringExtra(EXTRA_GAME);
+        if (game != null) {
+            try {
+                Os.unsetenv("PPR_MODS_ROOM");
+                Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
+            } catch (ErrnoException e) {
+                Log.w(TAG, "unsetenv", e);
+            }
+            new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
+                NativeConfig.setBoolean(BASE, DOLPHIN, "Core", "WiiSDCard", false);
+                NativeConfig.setBoolean(BASE, DOLPHIN, "Analytics", "PermissionAsked", true);
+                NativeConfig.save(BASE);
+                DolphinGamepad.askAdapterPermission(this, () -> {
+                    if (!isFinishing() && !isDestroyed()) start(game, null);
+                });
+            });
+            return;
+        }
         final String boot = getIntent().getStringExtra(EXTRA_BOOT);
         final String disc = getIntent().getStringExtra(EXTRA_DISC);
         final String card = getIntent().getStringExtra(EXTRA_CARD);
