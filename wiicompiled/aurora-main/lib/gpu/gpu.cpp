@@ -2116,8 +2116,29 @@ bool save_pipeline_cache() noexcept {
   return true;
 }
 
+#if defined(_WIN32)
+// d3d12.dll and dxgi.dll stay loaded for the whole run. SDL's D3D12 driver frees d3d12.dll when its device goes
+// (D3D12_DestroyDevice) and loads it again for the next (D3D12_PrepareDriver, then the device). A lost device whose
+// objects are still held keeps D3D12Core.dll loaded, and D3D12Core keeps pointers into the d3d12.dll it was loaded
+// with; when the new d3d12.dll lands at another address (something took the old one meanwhile), the next
+// D3D12CreateDevice calls through them and the game crashes while it makes the new device (Brawl Online bug report
+// #675: an NVIDIA reset, then c0000005 in D3D12Core under SDL's D3D12_PrepareDriver, twice). One extra reference of
+// our own, never freed, keeps both images where they are.
+static void keep_d3d12_loaded() noexcept {
+  static const bool kept = [] {
+    LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    return true;
+  }();
+  (void)kept;
+}
+#endif
+
 bool initialize(AuroraBackend auroraBackend) {
   load_gfx_flags();
+#if defined(_WIN32)
+  keep_d3d12_loaded();
+#endif
   const char* driver = sdl_driver(auroraBackend);
   if (auroraBackend != BACKEND_AUTO && driver == nullptr) {
     Log.error("Backend {} is not available on SDL_GPU", static_cast<int>(auroraBackend));

@@ -435,6 +435,8 @@ PipelineRef pipeline_ref(const PipelineConfig& config);
 // `currentPipeline` is the caller's per-pass dedupe slot; as a file-static, two concurrent encoders
 // skipped each other's SetPipeline. `requireReady` refuses the skip-unready shortcut for bakes.
 bool bind_pipeline(PipelineRef ref, const PassContext& ctx, PipelineRef& currentPipeline, bool requireReady = false);
+// Whether bind_pipeline would bind `ref` now (waiting for it if it would), without binding it.
+bool pipeline_would_bind(PipelineRef ref, bool requireReady);
 
 // Interns a set of texture bindings for the frame; the returned pointer stays valid while the frame that
 // recorded it is encoded (entries retire like the bind groups they replace).

@@ -1082,12 +1082,23 @@ void report_presentation_health(uint32_t reasons) noexcept {
                   "could not show their inserted frames on time (frame late %u, inserted frame late %u, dropped for a "
                   "newer frame %u, presenter behind %u)",
                   s_reasonCounts[0], s_reasonCounts[1], s_reasonCounts[2], s_reasonCounts[3]);
-    std::fill(std::begin(s_reasonCounts), std::end(s_reasonCounts), 0u);
   }
   // A quarter of a second's frames, not a tenth: the frames here are on time (the game's schedule holds them), only
   // some inserted frames missed theirs, and a lower count costs every frame. Never below one inserted frame (120 at
-  // 240): no inserted frames at all is the 60 Hz picture this is meant to keep away.
-  pacing_window_step(late, maximumSamples, what, 25, std::min<uint32_t>(1, maximumSamples));
+  // 240): no inserted frames at all is the 60 Hz picture this is meant to keep away. Except when the presenter's queue
+  // overflowed in a quarter of the window's frames: then the GPU can't draw even the game's own pictures with one
+  // inserted frame each, and that also holds the game back. Bug report #682 (RTX 2070, 3x with MSAA 4x on a 4K screen,
+  // 180, Combo Mode's Edo Town, ~900 KB of GX a frame): every present waited 17-36 ms for a swapchain image, the
+  // presenter dropped 40-100 jobs a second at one inserted frame for half a minute, the game ran at 52-54 frames a
+  // second and the sound skipped; the floor held it at one.
+  uint32_t floorSamples = std::min<uint32_t>(1, maximumSamples);
+  if (s_pacingWindowFrames.load(std::memory_order_acquire) + 1 >= kPacingWindowFrames) {
+    if (s_reasonCounts[3] * 100u >= kPacingWindowFrames * 25u) floorSamples = 0;
+    std::fill(std::begin(s_reasonCounts), std::end(s_reasonCounts), 0u);
+  } else if (g_pacingExempt.load(std::memory_order_acquire)) {
+    std::fill(std::begin(s_reasonCounts), std::end(s_reasonCounts), 0u);
+  }
+  pacing_window_step(late, maximumSamples, what, 25, floorSamples);
 }
 
 void begin_frame_interpolation() noexcept {

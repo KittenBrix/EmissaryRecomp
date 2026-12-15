@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 using namespace std::string_view_literals;
 
@@ -543,7 +544,79 @@ void persist_controller_for_player(uint32_t player, const GameController* contro
   save_port_preferences();
 }
 
+namespace {
+// The VID/PID pairs of an SDL list hint ("0x057e/0x0337,0x28de/0x11ff", or "@file" holding them), as SDL reads it
+// (SDL_LoadVIDPIDListFromHint: each pair is two "0x" numbers in a row).
+std::vector<std::pair<Uint16, Uint16>> read_vidpid_list(const char* hint) {
+  std::vector<std::pair<Uint16, Uint16>> list;
+  if (hint == nullptr) {
+    return list;
+  }
+  char* file = nullptr;
+  const char* spot = hint;
+  if (*hint == '@') {
+    file = static_cast<char*>(SDL_LoadFile(hint + 1, nullptr));
+    spot = file;
+  }
+  while (spot != nullptr && (spot = SDL_strstr(spot, "0x")) != nullptr) {
+    char* end = nullptr;
+    const auto vid = static_cast<Uint16>(SDL_strtol(spot, &end, 0));
+    spot = SDL_strstr(end, "0x");
+    if (spot == nullptr) {
+      break;
+    }
+    const auto pid = static_cast<Uint16>(SDL_strtol(spot, &end, 0));
+    spot = end;
+    list.emplace_back(vid, pid);
+  }
+  SDL_free(file);
+  return list;
+}
+
+std::string write_vidpid_list(const std::vector<std::pair<Uint16, Uint16>>& list) {
+  std::string text;
+  for (const auto& [vid, pid] : list) {
+    if (!text.empty()) {
+      text += ',';
+    }
+    text += fmt::format("0x{:04x}/0x{:04x}", vid, pid);
+  }
+  return text;
+}
+
+// The GameCube adapter (Wii U mode, 057e:0337) is read by this game itself, as Dolphin reads it. Steam, when it
+// starts a game (Big Picture, SteamOS's Game Mode, a non-Steam shortcut), puts the controllers it may wrap into
+// SDL_GAMECONTROLLER_IGNORE_DEVICES, the adapter among them, so SDL gave the adapter no driver and its controllers
+// never showed (Brawl Online bug report #709, Steam Deck: "driver = NONE (DISABLED)", only the Deck's own controls).
+// Dolphin reads the adapter over libusb, past SDL, so it worked there. Take the adapter off that list (and onto an
+// allow list, when Steam set one); the other devices on it stay ignored.
+void unignore_gamecube_adapter() {
+  constexpr std::pair<Uint16, Uint16> kAdapter{0x057E, 0x0337};
+  if (const char* ignored = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES)) {
+    auto list = read_vidpid_list(ignored);
+    const auto before = list.size();
+    std::erase(list, kAdapter);
+    if (list.size() != before) {
+      SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, write_vidpid_list(list).c_str(),
+                              SDL_HINT_OVERRIDE);
+      Log.info("SDL_GAMECONTROLLER_IGNORE_DEVICES (set by Steam) listed the GameCube adapter: taken off, the game "
+               "reads it itself");
+    }
+  }
+  if (const char* allowed = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT)) {
+    auto list = read_vidpid_list(allowed);
+    if (!list.empty() && std::find(list.begin(), list.end(), kAdapter) == list.end()) {
+      list.push_back(kAdapter);
+      SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, write_vidpid_list(list).c_str(),
+                              SDL_HINT_OVERRIDE);
+      Log.info("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT left out the GameCube adapter: added");
+    }
+  }
+}
+} // namespace
+
 void initialize() noexcept {
+  unignore_gamecube_adapter();
   /* Make sure we initialize everything input related now, this will automatically add all of the connected controllers
    * as expected */
   ASSERT(SDL_Init(SDL_INIT_HAPTIC | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD), "Failed to initialize SDL subsystems: {}",
