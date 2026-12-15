@@ -2,6 +2,7 @@
 #include "brawl_write_watch.h"
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <random>
 #include <utility>
@@ -271,7 +272,23 @@ static void TestBatchCallbacksAndFailures() {
     std::cout << "batch callback isolation, failures and asynchronous overlap: ok\n";
 }
 
-int main() {
+// A helper thread starts stealing as soon as it runs. When SnapshotJobs started each helper while it
+// was still adding the next workers, a helper on ARM could see task_count raised before the task[]
+// entry and read it as null (crash at 0x80000, v0.7.23 on an M1 Pro, at a match's first save).
+// Making many pools and working at once in each gives that window many chances.
+static void TestPoolStartupUnderLoad(unsigned pools) {
+    for(unsigned p=0;p<pools;++p) {
+        BrawlRollback::SnapshotJobs jobs;
+        std::array<unsigned,BrawlRollback::SnapshotJobs::SaveChunks> output{};
+        jobs.Run<BrawlRollback::SnapshotJobs::SaveChunks>([&](size_t index){output[index]=unsigned(index)+1;});
+        for(size_t i=0;i<output.size();++i)assert(output[i]==i+1);
+    }
+    std::cout << "pool startup under load (" << pools << " pools): ok\n";
+}
+
+int main(int argc, char** argv) {
+    const unsigned pools=argc>1?unsigned(std::strtoul(argv[1],nullptr,10)):2000;
+    TestPoolStartupUnderLoad(pools);
     TestBatchCallbacksAndFailures();
     TestEvictedSourcesAndSlotReuse();
     TestOnlyLaterWritesNeedRestoring();
