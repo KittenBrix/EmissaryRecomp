@@ -358,9 +358,21 @@ struct ProcessTranscriptState {
     size_t droppedBytes = 0;
     bool writerStop = false;
     std::thread writerThread;
+    // console.log's bytes, the output's bytes in all, and how many times console.log went on in a new file
+    // (RotateTranscriptFile). Under fileMutex.
+    uint64_t fileBytes = 0;
+    uint64_t totalBytes = 0;
+    int rotations = 0;
 };
 
 constexpr size_t kTranscriptQueueLimit = 16u << 20;
+
+// console.log goes on in a new file every kTranscriptFileLimit bytes, and a run keeps three at most: its start
+// (console-start.log), the file before the current one (console-prev.log) and console.log, so the run's first lines
+// and its last ones (a crash report) are both there. Nothing capped it before: a hidden snapshot maker that Brawl
+// Online's launcher left running when it quit wrote 56 GiB into one console.log on a Linux PC (Brawl Online's board,
+// 2026-12-15; v0.7.18, which kept no game switch snapshots on Linux and so never stopped by itself).
+constexpr uint64_t kTranscriptFileLimit = 64ull << 20;
 
 std::filesystem::path GetDefaultRuntimeLogDirectory() {
     return RuntimeConfigFile::ApplicationDataDirectory() / "Logs";
@@ -427,14 +439,43 @@ ProcessTranscriptState& GetProcessTranscriptState() {
     return state;
 }
 
+// console.log is full (kTranscriptFileLimit): put it aside and start it again. Under fileMutex. A file that can't be
+// put aside (another program holds it open) is written over, so console.log still never grows past the limit.
+void RotateTranscriptFile(ProcessTranscriptState& state) {
+    const char* const kept = state.rotations == 0 ? "console-start.log" : "console-prev.log";
+    state.file.close();
+    std::error_code ec;
+    std::filesystem::rename(state.path, state.path.parent_path() / kept, ec);
+    state.file.clear();
+    state.file.open(state.path, std::ios::out | std::ios::trunc | std::ios::binary);
+    ++state.rotations;
+    state.fileBytes = 0;
+    if (!state.file) {
+        return;
+    }
+    state.file << "[runtime] transcript: console.log went on in a new file after " << state.totalBytes
+               << " bytes of output (" << state.rotations << (state.rotations == 1 ? " time" : " times")
+               << "); the run's start is in console-start.log"
+               << (state.rotations > 1 ? ", the file before this one in console-prev.log" : "")
+               << (ec ? " (console.log could not be put aside: " + ec.message() + ")" : std::string()) << "\n";
+}
+
 void WriteProcessTranscriptChunk(ProcessTranscriptState& state, const char* data, size_t size) {
-    if (!state.enabled || !state.file || size == 0) {
+    if (!state.enabled || size == 0) {
         return;
     }
 
     std::lock_guard<std::mutex> lock(state.fileMutex);
+    if (state.fileBytes >= kTranscriptFileLimit) {
+        RotateTranscriptFile(state);
+    }
+    if (!state.file) {
+        return;
+    }
     state.file.write(data, static_cast<std::streamsize>(size));
     state.file.flush();
+    state.fileBytes += size;
+    state.totalBytes += size;
 }
 
 void WriteTranscriptMirror(int mirrorFd, const std::string& data) {
@@ -726,6 +767,31 @@ void InitializeProcessTranscript(int argc, char** argv) {
     state.stderrThread = std::thread([&state]() {
         PumpTranscriptPipe(state, state.stderrPipeReadFd, state.savedStderrFd);
     });
+}
+
+// A game switch snapshot maker (Brawl Online's launcher starts one hidden, with BRAWL_ONLINE_SNAPSHOT_MAKER) is done in
+// seconds, and the launcher ends one after 2 minutes. One still running after kSnapshotMakerSeconds ends itself: its
+// launcher quit meanwhile or could not end it, and unseen it would run until the PC shuts down. A Linux PC's v0.7.18
+// maker ran on for days after its launcher quit and wrote 56 GiB into its console.log (Brawl Online's board,
+// 2026-12-15). From its own thread: the game's thread may be the one that is stuck.
+constexpr int kSnapshotMakerSeconds = 150;
+constexpr int kExitSnapshotMakerOverdue = 0x4e;
+
+void EndSnapshotMakerWhenOverdue() {
+    const char* const maker = std::getenv("BRAWL_ONLINE_SNAPSHOT_MAKER");
+    if (maker == nullptr || maker[0] == '\0') {
+        return;
+    }
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(kSnapshotMakerSeconds));
+        std::fprintf(stderr, "[runtime] snapshot maker: still running after %d s, ending\n", kSnapshotMakerSeconds);
+        std::fflush(stderr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));  // for the transcript to write the line
+#if defined(_WIN32)
+        ::TerminateProcess(::GetCurrentProcess(), static_cast<UINT>(kExitSnapshotMakerOverdue));
+#endif
+        std::_Exit(kExitSnapshotMakerOverdue);
+    }).detach();
 }
 
 void ShutdownProcessTranscript() {
@@ -1469,6 +1535,7 @@ int RuntimeMain(int argc, char** argv) {
     HZ_TRACE("[horizon] RuntimeMain: transcript");
     InitializeProcessTranscript(argc, argv);
     HZ_TRACE("[horizon] RuntimeMain: transcript done");
+    EndSnapshotMakerWhenOverdue();
 #if defined(__linux__) && !defined(__ANDROID__)
     if (hugeText.bytes != 0) {
         if (hugeText.verified) {
