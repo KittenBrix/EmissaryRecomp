@@ -17,7 +17,7 @@ settings:
     # deploy step in particular) skip actually overwriting the installed binary's content on the device, even
     # when DerivedData's own copy is freshly rebuilt and verified different - reproducibly stale installs
     # otherwise. Bump this on any change that must be guaranteed to actually reach the device.
-    CURRENT_PROJECT_VERSION: '13'
+    CURRENT_PROJECT_VERSION: '14'
     # Swift 5 language mode: Swift 6's strict concurrency checking flags this scaffolding's static mutable state
     # (LauncherHttp.shared, LauncherFiles' handle tables) as Sendable violations. Worth revisiting once the bridge
     # settles; not a correctness issue today (access is already serialized through NSLock/DispatchQueue).
@@ -164,6 +164,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: true
+        PRODUCT_NAME: BrawlOnlineLauncherUITests
     dependencies:
       - target: BrawlOnlineLauncher
 schemes:

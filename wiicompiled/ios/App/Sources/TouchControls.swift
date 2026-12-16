@@ -213,8 +213,9 @@ private final class TouchControlsView: UIView {
     /// the top third, where `layoutPortrait` leaves room for it; otherwise the whole scene.
     private func fitGameWindow() {
         guard let overlay = window, let scene = overlay.windowScene else { return }
-        let game = scene.windows.first { w in
-            w !== overlay && w.rootViewController.map { NSStringFromClass(type(of: $0)) } == "SDL_uikitviewcontroller"
+        // The newest: an earlier session's window may still be in the scene (hidden).
+        let game = scene.windows.last { w in
+            w !== overlay && !w.isHidden && w.rootViewController.map { NSStringFromClass(type(of: $0)) } == "SDL_uikitviewcontroller"
         }
         guard let game else { return }
         gameWindow = game

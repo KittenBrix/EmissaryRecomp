@@ -86,6 +86,10 @@ constexpr int kExitGraphicsDeviceLost = 0x4c;
 // report #449). The launcher tells the player (its handle_dolphin_exit_code.ts, 0x4d); it is not a crash.
 constexpr int kExitNoGraphicsApi = 0x4d;
 
+#if defined(MKW_IOS_EMBEDDED)
+extern "C" [[noreturn]] void EmissaryBridge_EndSession(int exitCode);
+#endif
+
 [[noreturn]] inline void ExitForAuroraWindowClose() noexcept {
     const int exitCode = aurora_closing_for_lost_device() ? kExitGraphicsDeviceLost : EXIT_SUCCESS;
     StopBrawlOnlineForWindowClose();
@@ -101,6 +105,9 @@ constexpr int kExitNoGraphicsApi = 0x4d;
     std::fflush(nullptr);
     ::TerminateProcess(::GetCurrentProcess(), static_cast<UINT>(exitCode));
     std::_Exit(exitCode);
+#elif defined(MKW_IOS_EMBEDDED)
+    // The engine shares the launcher's process: ending it would close the app. The host takes over (EmissaryBridge.cpp).
+    EmissaryBridge_EndSession(exitCode);
 #else
     std::_Exit(exitCode);
 #endif

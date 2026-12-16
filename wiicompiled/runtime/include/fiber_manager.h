@@ -57,6 +57,11 @@ public:
     
     // Shutdown the fiber system
     static void Shutdown();
+
+    // The game's session is over and this thread never runs guest code again (the iOS app's engine thread parks): the next
+    // session starts the scheduler and its fibers on another thread. The fibers are left where they are (one of them is
+    // the caller's), not destroyed.
+    static void AbandonForNewSession();
     
     // Check if fiber system is initialized
     static bool IsInitialized();

@@ -9,6 +9,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.rootViewController = LauncherViewController()
         window.makeKeyAndVisible()
         self.window = window
+        LauncherGame.autoCycleIfRequested()
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {

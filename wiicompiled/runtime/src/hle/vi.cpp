@@ -717,6 +717,16 @@ bool AdvanceDueRetraces(CpuContext* ctx, int maxToProcess, bool serviceAurora)
 
 } // namespace
 
+// A session of the embedded (iOS) engine ended inside AdvanceRetrace (the window's close, ProcessAuroraEvents), and
+// the next starts in this process: what the VI keeps once per process starts over.
+extern "C" void VIResetForNewSession() {
+    s_inAdvanceRetrace.store(false);
+    s_presentSequenceActive.store(false);
+    g_auroraFrameActive.store(false);
+    g_auroraFrameHadWork.store(false);
+    g_vi = ViState{};
+}
+
 // Force one retrace boundary to pass, whether or not its wall-clock deadline
 // has arrived, so the guest's retrace callbacks (AsyncDisplay's counters and
 // friends) run. VI_HLE_PollRetrace below is the time-driven counterpart.

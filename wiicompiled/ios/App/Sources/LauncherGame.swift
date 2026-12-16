@@ -253,6 +253,49 @@ enum LauncherGame {
 
     /// android:gameRunning's precomputed value (LauncherViewController): whether EmissaryBridge_Start's thread
     /// is still running a session.
+
+    // --- debug: a start / quit cycle with no one touching the screen ---------------------------------------------
+    // BRAWL_AUTOCYCLE=<n> in the launch environment (devicectl --environment-variables): n sessions, each started as
+    // Play does, left running BRAWL_AUTOCYCLE_SECONDS (default 30), then closed as the window's close button does
+    // (SDL_EVENT_QUIT, the same path as the menu's Exit). Progress goes to the log as "[autocycle]".
+    static func autoCycleIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard let n = env["BRAWL_AUTOCYCLE"].flatMap({ Int($0) }), n > 0 else { return }
+        let seconds = env["BRAWL_AUTOCYCLE_SECONDS"].flatMap { Double($0) } ?? 30
+        func run(_ i: Int) {
+            guard i <= n else { NSLog("[autocycle] done, %d sessions", n); return }
+            do {
+                NSLog("[autocycle] session %d starting", i)
+                try startEmissary(replayComm: nil)
+            } catch {
+                NSLog("[autocycle] session %d failed to start: %@", i, "\(error)")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                NSLog("[autocycle] session %d: closing (running=%d)", i, EmissaryBridge_IsRunning() ? 1 : 0)
+                var event = [UInt8](repeating: 0, count: 128)
+                event.withUnsafeMutableBytes { raw in
+                    raw.storeBytes(of: UInt32(0x100), toByteOffset: 0, as: UInt32.self)  // SDL_EVENT_QUIT
+                    _ = autoCyclePushEvent(raw.baseAddress!)
+                }
+                waitForEnd(i)
+            }
+        }
+        func waitForEnd(_ i: Int, _ waited: Int = 0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                if !EmissaryBridge_IsRunning() {
+                    NSLog("[autocycle] session %d ended", i)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { run(i + 1) }
+                } else if waited > 30 {
+                    NSLog("[autocycle] session %d did not end", i)
+                } else {
+                    waitForEnd(i, waited + 1)
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { run(1) }
+    }
+
     static func gameRunning() -> Bool { EmissaryBridge_IsRunning() }
 
     /// EmissaryBridge_Start's on_exit callback, already hopped to the main thread: the game quit (the player
@@ -264,6 +307,13 @@ enum LauncherGame {
     private static func handleEmissaryExit(_ exitCode: Int) {
         NSLog("EmissaryBridge: game session ended (exit code %d)", exitCode)
         TouchControls.detach()
+        // The engine's window stays (its thread is parked, not unwound): hidden, the launcher under it shows again.
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for w in scene.windows where w.rootViewController.map({ NSStringFromClass(type(of: $0)) }) == "SDL_uikitviewcontroller" {
+                w.isHidden = true
+                w.windowScene = nil  // out of the scene's list: the next session's window is the one the controls fit
+            }
+        }
         AppUpdate.shared.launcherShown()  // Android checks in LauncherActivity.onResume, after a game too
     }
 
@@ -343,3 +393,5 @@ enum LauncherGame {
         }
     }
 }
+
+@_silgen_name("SDL_PushEvent") private func autoCyclePushEvent(_ event: UnsafeMutableRawPointer) -> Bool

@@ -226,6 +226,15 @@ void GuestFiberManager::Shutdown() {
     s_initialized = false;
 }
 
+void GuestFiberManager::AbandonForNewSession() {
+    s_fibers.clear();
+    s_fibersPendingDelete.clear();
+    s_switchCallerContexts.clear();
+    s_schedulerFiber = nullptr;
+    s_currentGuestThread = 0;
+    s_initialized = false;
+}
+
 bool GuestFiberManager::IsInitialized() {
     return s_initialized;
 }

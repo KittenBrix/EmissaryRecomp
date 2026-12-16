@@ -223,6 +223,7 @@ bool LinkAtHome(uint32_t header, uint32_t gameBss) {
     if (!m->resident) {
         for (const auto& [offset, size] : HomeCodeSections(index)) GuestCodePatch::ClearRedirect(m->image + offset);
     }
+    GuestCodePatch::ForgetFillSites(m->image + keep, m->image + m->fixSize);
     BrawlDirtyMemory::Mark(m->image+keep,m->fixSize-keep);
     BrawlDirtyMemory::Mark(m->bss,m->bssSize);
     std::memcpy(Memory::GetPointer(m->image + keep, m->fixSize - keep), pristine.data() + keep, m->fixSize - keep);

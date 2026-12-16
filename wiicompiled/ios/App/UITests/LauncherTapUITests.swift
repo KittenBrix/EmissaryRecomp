@@ -86,4 +86,43 @@ final class LauncherTapUITests: XCTestCase {
         attachTree(app, name: "tree")
         attachScreenshot(app, name: "screenshot")
     }
+
+    
+
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        let a = XCTAttachment(screenshot: app.screenshot())
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    private func tree(_ app: XCUIApplication, _ name: String) {
+        let a = XCTAttachment(string: app.debugDescription)
+        a.name = name
+        a.lifetime = .keepAlways
+        add(a)
+    }
+
+    /// Taps the first element whose label contains `text`.
+    @discardableResult
+    private func tapLabel(_ app: XCUIApplication, _ text: String, timeout: TimeInterval = 30) -> Bool {
+        let p = NSPredicate(format: "label CONTAINS[c] %@", text)
+        let el = app.descendants(matching: .any).matching(p).firstMatch
+        guard el.waitForExistence(timeout: timeout) else { return false }
+        el.tap()
+        return true
+    }
+
+    /// Step 1: what the launcher offers, and a game started from it.
+    func testStartGame() throws {
+        let app = XCUIApplication()
+        app.launch()
+        Thread.sleep(forTimeInterval: 8)
+        shot(app, "01-launcher")
+        tree(app, "01-tree")
+        if !tapLabel(app, "unranked") { XCTFail("no unranked button"); return }
+        Thread.sleep(forTimeInterval: 45)
+        shot(app, "02-in-game")
+        tree(app, "02-tree")
+    }
 }

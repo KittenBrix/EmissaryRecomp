@@ -49,6 +49,9 @@ void RecordPatch(uint32_t address, uint32_t value);
 // many times while a module loads, so its hooks are in place again before the module's prolog runs.
 void Reapply(uint32_t start, uint32_t end);
 bool Active();
+// The embedded iOS engine's next session in the same process: Protect starts over.
+void ResetForNewSession();
+void ForgetFillSites(uint32_t start, uint32_t end);
 // After the code handler's first pass: functions holding baked words (BRAWL_BAKED_PATCHES) whose code now matches the
 // bake run translated from here on.
 void ReleaseBaked();

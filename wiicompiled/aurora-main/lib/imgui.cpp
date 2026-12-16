@@ -200,6 +200,9 @@ void initialize() noexcept {
     info.ColorTargetFormat = gpu::g_graphicsConfig.surfaceFormat;
     info.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
     ImGui_ImplSDLGPU3_Init(&info);
+    for (auto& entry : g_gpuTextures) {
+      entry->texture = make_gpu_texture(*entry);
+    }
   }
 }
 
@@ -231,7 +234,11 @@ void shutdown() noexcept {
     SDL_DestroyTexture(texture);
   }
   g_sdlTextures.clear();
-  g_gpuTextures.clear();
+  // The ids the game's UI cached (1 + index) stay good for a later session in this process (the embedded iOS engine
+  // starts again after a game): only the device's textures go; initialize() makes them again.
+  for (auto& entry : g_gpuTextures) {
+    entry->texture = {};
+  }
   g_useSdlRenderer = false;
   g_scale = 0.f;
   g_frameDataBuilt = false;

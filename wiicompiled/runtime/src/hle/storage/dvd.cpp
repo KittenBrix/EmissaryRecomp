@@ -1077,6 +1077,18 @@ static void CompleteDvdCancelState()
     Memory::Write32(0x805A0990, 0); // executing (NSMBW)
 }
 
+// A second session in one process (the iOS app): DVDInit builds its index again.
+extern "C" void DVDResetForNewSession()
+{
+    g_dvdInitialized = false;
+    g_fstLoaded = false;
+    g_fileEntries.clear();
+    g_pathToEntry.clear();
+    g_publishedExtents.clear();
+    g_fstFiles.clear();
+    g_loggedReadErrors.clear();
+}
+
 // 0x801CAD30 -> DVDInit
 extern "C" void DVDInit_HLE()
 {

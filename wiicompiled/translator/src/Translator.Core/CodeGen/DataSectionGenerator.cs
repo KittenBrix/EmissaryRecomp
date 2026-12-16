@@ -169,6 +169,9 @@ public static class DataSectionGenerator
         writer.WriteLine();
         
         // Also provide a check function with C linkage
+        writer.WriteLine("// A second session in one process (the iOS app) loads them again.");
+        writer.WriteLine("extern \"C\" void ResetDataSections() { g_dataInitialized = false; }");
+        writer.WriteLine();
         writer.WriteLine("extern \"C\" bool IsDataSectionsInitialized() {");
         writer.WriteLine("    return g_dataInitialized;");
         writer.WriteLine("}");
