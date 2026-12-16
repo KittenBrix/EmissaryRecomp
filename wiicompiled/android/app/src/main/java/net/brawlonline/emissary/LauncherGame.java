@@ -476,11 +476,8 @@ final class LauncherGame {
             if (!uri.startsWith("content://")) throw new IOException("Add " + name + " again on the Games page.");
             if (!DolphinEngine.available(c)) throw new IOException(name + " plays in Dolphin, and this build of the app has none.");
             if (DolphinEngine.gameRunning(c)) throw new IOException("Dolphin is already open. Close it first.");
-            try (InputStream in = c.getContentResolver().openInputStream(android.net.Uri.parse(uri))) {
-                if (in == null) throw new IOException();
-            } catch (Exception e) {
-                throw new IOException(name + "'s file can't be opened any more (moved or deleted?): add it again.");
-            }
+            final String why = OtherGames.unplayable(c, android.net.Uri.parse(uri));
+            if (why != null) throw new IOException(name + ": " + why);
             DolphinEngine.prepare(c);
             gameKind = "netplay";
             markStarted();

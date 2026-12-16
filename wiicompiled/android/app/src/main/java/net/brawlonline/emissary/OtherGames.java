@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 
 import org.json.JSONObject;
@@ -29,6 +30,9 @@ final class OtherGames {
         bridge.handle("android:pickDisc", p -> {
             final Uri uri = bridge.activity().pickFile();
             if (uri == null) return new JSONObject().put("canceled", true);
+            // Before the app keeps it: a file Dolphin can't boot (see seekable) is said now, not when Play fails.
+            final String why = unplayable(c, uri);
+            if (why != null) throw new IOException(why);
             try {
                 c.getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } catch (SecurityException e) {
@@ -58,13 +62,8 @@ final class OtherGames {
         });
         // A game added before: its file still there and readable (a removed SD card or a deleted file is not).
         bridge.handle("android:checkDisc", p -> {
-            boolean ok;
-            try (InputStream in = c.getContentResolver().openInputStream(Uri.parse(p.getString("uri")))) {
-                ok = in != null;
-            } catch (Exception e) {
-                ok = false;
-            }
-            return new JSONObject().put("ok", ok);
+            final String why = unplayable(c, Uri.parse(p.getString("uri")));
+            return new JSONObject().put("ok", why == null).put("why", why == null ? JSONObject.NULL : why);
         });
         bridge.handle("android:forgetDisc", p -> {
             try {
@@ -74,6 +73,27 @@ final class OtherGames {
             }
             return new JSONObject().put("success", true);
         });
+    }
+
+    /**
+     * Why Dolphin couldn't boot this document, or null when it can. Dolphin opens a document as a file descriptor
+     * (its ContentHandler) and seeks in it: a cloud file the provider only streams (a pipe: no size) or an empty one
+     * can be picked and read from the start here, but not played. Not tried on every provider: a phone's own storage
+     * and SD card give a file.
+     */
+    static String unplayable(Context c, Uri uri) {
+        try (ParcelFileDescriptor fd = c.getContentResolver().openFileDescriptor(uri, "r")) {
+            if (fd == null) return "That file couldn't be opened.";
+            final long size = fd.getStatSize();
+            if (size < 0) {
+                return "That file isn't on your phone (it's in the cloud, like Google Drive): download it, then add the"
+                        + " downloaded file.";
+            }
+            if (size == 0) return "That file is empty: its download may not have finished.";
+            return null;
+        } catch (SecurityException | IOException | IllegalArgumentException e) {
+            return "That file can't be opened any more (moved or deleted?): add it again.";
+        }
     }
 
     /** The disc header (game ID, title, Wii or GameCube) at the start of the image, by its format; null when unknown. */
