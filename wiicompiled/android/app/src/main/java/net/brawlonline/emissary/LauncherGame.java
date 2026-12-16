@@ -468,6 +468,28 @@ final class LauncherGame {
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
             return new JSONObject().put("success", true);
         });
+        // A game the player added on the Games page (Brawl Online test build; OtherGames.java, other_games.ts), offline:
+        // its disc image booted in Dolphin as it is, no card or launcher of Brawl Online's.
+        bridge.handle("android:playDisc", p -> {
+            final String uri = p.getString("uri");
+            final String name = p.optString("name", "The game");
+            if (!uri.startsWith("content://")) throw new IOException("Add " + name + " again on the Games page.");
+            if (!DolphinEngine.available(c)) throw new IOException(name + " plays in Dolphin, and this build of the app has none.");
+            if (DolphinEngine.gameRunning(c)) throw new IOException("Dolphin is already open. Close it first.");
+            try (InputStream in = c.getContentResolver().openInputStream(android.net.Uri.parse(uri))) {
+                if (in == null) throw new IOException();
+            } catch (Exception e) {
+                throw new IOException(name + "'s file can't be opened any more (moved or deleted?): add it again.");
+            }
+            DolphinEngine.prepare(c);
+            gameKind = "netplay";
+            markStarted();
+            closeChecks = 0;
+            final Intent intent = DolphinEngine.playIntent(c).putExtra(DolphinEngine.EXTRA_GAME, uri);
+            Log.i(LauncherActivity.TAG, "starting " + name + " offline in Dolphin: " + uri);
+            bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+            return success();
+        });
         // A playback (launcher/src/android/game.ts): the game plays what the comm file says (BRAWL_ONLINE_REPLAY_COMM).
         // In the engine Settings > Game > "Play Project+ with" names, as the desktop's launchPlaybackDolphin.
         bridge.handle("android:playback", p -> {
@@ -475,7 +497,13 @@ final class LauncherGame {
             if (!comm.getPath().startsWith(c.getFilesDir().getCanonicalPath() + File.separator)) {
                 throw new SecurityException("the comm file is outside the app's files");
             }
-            if (playsWithDolphin(bridge) && DolphinEngine.available(c)) {
+            // A render (highlights saved as a video: the comm file's `render` mode) is Dolphin's: its ClipRecorder writes
+            // the MP4 (ClipEncoderAndroid.cpp); EmissaryRecomp renders none.
+            final boolean render = p.optBoolean("dolphin", false);
+            if (render && !DolphinEngine.available(c)) {
+                throw new IOException("Saving a video needs the Dolphin engine, which isn't on this phone.");
+            }
+            if ((render || playsWithDolphin(bridge)) && DolphinEngine.available(c)) {
                 if (!Online.hasOnlineCard(c)) throw new IOException("Project+ is not set up on this phone yet.");
                 DolphinEngine.prepare(c);
                 // A new Dolphin process: the comm file is read once, before boot, and kept for the process's life.

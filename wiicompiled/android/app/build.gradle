@@ -5,6 +5,9 @@ plugins {
 android {
     namespace 'net.brawlonline.emissary'
     // 37: Dolphin's Android code (-Dolphin) is built against it.
+    // The NDK Gradle strips the native libraries with: without it they were packed whole (libdolphin.so's debug
+    // symbols made the APK 363 MB instead of about 85 MB).
+    ndkVersion '30.0.15729638'
     compileSdk 37
 
     defaultConfig {
