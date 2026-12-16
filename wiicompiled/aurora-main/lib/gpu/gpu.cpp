@@ -929,7 +929,17 @@ SDL_GPUPresentMode best_present_mode() {
     // Mailbox: no tearing, and a frame waiting for the screen is replaced by a newer one instead of queueing behind
     // it, so a hitch's catch-up frames never pile up as delay (Fifo's queue holds up to the swapchain's images).
     // AURORA_GFX_FLAGS=fifo keeps Fifo (measurements).
-    if (!gfx_flag("fifo") && supports(SDL_GPU_PRESENTMODE_MAILBOX)) {
+    // Not under gamescope (SteamOS Game Mode, a Steam Machine or Deck): its WSI layer reports Mailbox to the
+    // compositor as an async present, which tears like Immediate whenever Steam's Allow Tearing is on (wlserver.cpp
+    // wlserver_surface_is_async); only Fifo waits for vblank there (Brawl Online bug #748: V-Sync on still tore on
+    // a 60 Hz TV). The layer is active only when GAMESCOPE_WAYLAND_DISPLAY is set.
+    static const bool underGamescope = [] {
+      const char* display = std::getenv("GAMESCOPE_WAYLAND_DISPLAY");
+      const bool set = display != nullptr && display[0] != '\0';
+      if (set) Log.info("V-Sync: Fifo under gamescope (its Mailbox tears)");
+      return set;
+    }();
+    if (!gfx_flag("fifo") && !underGamescope && supports(SDL_GPU_PRESENTMODE_MAILBOX)) {
       return SDL_GPU_PRESENTMODE_MAILBOX;
     }
     return SDL_GPU_PRESENTMODE_VSYNC;
