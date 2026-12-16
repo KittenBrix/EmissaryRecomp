@@ -187,11 +187,17 @@ final class LauncherBridge {
     private void unhandled(String name, String payloadJson) {
         final String payload = payloadJson == null ? "" : payloadJson.length() > 300 ? payloadJson.substring(0, 300) + "..." : payloadJson;
         Log.w(LauncherActivity.TAG, "UNHANDLED " + name + " " + payload);
-        try (FileOutputStream out = new FileOutputStream(new File(activity.getFilesDir(), "launcher-unhandled.txt"), true)) {
+        // One line per endpoint and run (the page asks for some every few seconds), and the file starts over past
+        // 64 KB: Download logs and bug reports carry it as launcher-unhandled.txt (LauncherGame.logsZip).
+        if (!unhandledThisRun.add(name)) return;
+        final File file = new File(activity.getFilesDir(), "launcher-unhandled.txt");
+        try (FileOutputStream out = new FileOutputStream(file, file.length() < 64 * 1024)) {
             out.write((name + "\n").getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
         }
     }
+
+    private final java.util.Set<String> unhandledThisRun = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
 
     /** launcher/src/main/bootstrap.ts AppBootstrap. */
     private JSONObject bootstrap() throws JSONException {
