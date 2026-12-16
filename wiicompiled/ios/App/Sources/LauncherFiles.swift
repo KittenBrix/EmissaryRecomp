@@ -28,7 +28,18 @@ final class LauncherFiles {
         switch op {
         case "hwrite":
             guard let out = existingWriter else { return fail("EBADF", "no such file handle") }
-            try out.write(contentsOf: bytes(request))
+            let position = request.optLong("position", -1)
+            if position >= 0 { try out.seek(toOffset: UInt64(position)) }
+            let data = bytes(request)
+            try out.write(contentsOf: data)
+            return ok()
+        case "htruncate":
+            guard let out = existingWriter else { return fail("EBADF", "no such file handle") }
+            try out.truncate(atOffset: UInt64(max(0, request.optLong("length", 0))))
+            return ok()
+        case "hsync":
+            guard let out = existingWriter else { return fail("EBADF", "no such file handle") }
+            try out.synchronize()
             return ok()
         case "hclose":
             lock.lock()
@@ -136,6 +147,7 @@ final class LauncherFiles {
                     FileManager.default.createFile(atPath: file.path, contents: nil)
                 }
                 guard let writer = try? FileHandle(forWritingTo: file) else { return fail("EIO", "cannot open \(file.path)") }
+                if flags.hasPrefix("w") { try? writer.truncate(atOffset: 0) }
                 if flags.hasPrefix("a") { writer.seekToEndOfFile() }
                 lock.lock(); writers[id] = writer; lock.unlock()
             }

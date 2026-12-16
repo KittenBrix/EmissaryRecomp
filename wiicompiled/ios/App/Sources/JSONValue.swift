@@ -22,8 +22,10 @@ enum JSONValue {
     init(any: Any) {
         switch any {
         case let v as String: self = .string(v)
-        case let v as Bool: self = .bool(v)  // NSNumber bool check must come before NSNumber below
-        case let v as NSNumber: self = .number(v.doubleValue)
+        // `as Bool` also matches the numbers 0 and 1 (an NSNumber bridges to Bool), so a handle 1 or a position 0
+        // became a bool. Only a real JSON true/false is a CFBoolean.
+        case let v as NSNumber:
+            self = CFGetTypeID(v) == CFBooleanGetTypeID() ? .bool(v.boolValue) : .number(v.doubleValue)
         case let v as [Any]: self = .array(v.map(JSONValue.init(any:)))
         case let v as [String: Any]: self = .object(v.mapValues(JSONValue.init(any:)))
         default: self = .null
