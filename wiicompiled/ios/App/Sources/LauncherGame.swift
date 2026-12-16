@@ -219,6 +219,9 @@ enum LauncherGame {
         // The launcher is in front while nothing runs, so nothing reaches a running game.
         bridge.handle("joinRoomInGame") { _ in .object(["outcome": .string("not-running")]) }
         bridge.handle("closeNetplayIfIdle") { _ in .object(["closed": .bool(false)]) }
+        // Polled about once a second. A game-switch request comes from a Dolphin run; there is none here.
+        bridge.handle("gameSwitchRequest") { _ in .object(["request": .null]) }
+        bridge.handle("prepareSearchGames") { _ in .object(["names": .array([])]) }
 
         // --- logs and bug reports (main.ts sends the report itself) ---------------------------------------------
         bridge.handle("android:logsZip") { _ in
