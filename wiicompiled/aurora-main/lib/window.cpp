@@ -895,6 +895,50 @@ const char* get_display_name(int index) {
   return name != nullptr ? name : "";
 }
 
+bool window_focused() {
+  return g_window != nullptr && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) != 0u;
+}
+
+void place_window(int32_t x, int32_t y, uint32_t w, uint32_t h, bool borderless, bool raise) {
+  if (g_window == nullptr || w == 0 || h == 0) {
+    return;
+  }
+  if (get_fullscreen()) {
+    set_display_mode(AURORA_DISPLAY_MODE_WINDOWED);
+  }
+  TRY_WARN(SDL_SetWindowBordered(g_window, !borderless), "Failed to set the window's frame: {}", SDL_GetError());
+  // A frameless window (a Multiview cell) can be smaller than the 640x480 a player's window keeps.
+  SDL_SetWindowMinimumSize(g_window, borderless ? 0 : 640, borderless ? 0 : 480);
+#if defined(_WIN32)
+  const auto props = SDL_GetWindowProperties(g_window);
+  auto* hwnd = static_cast<HWND>(SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+  if (hwnd != nullptr) {
+    // The client area at the rectangle: the window is larger by its frame as it is now. (Not from the style: SDL
+    // keeps WS_CAPTION on a borderless window and hides the frame itself.)
+    RECT outer{};
+    RECT inner{};
+    POINT origin{0, 0};
+    GetWindowRect(hwnd, &outer);
+    GetClientRect(hwnd, &inner);
+    ClientToScreen(hwnd, &origin);
+    const LONG left = origin.x - outer.left;
+    const LONG top = origin.y - outer.top;
+    const LONG right = outer.right - (origin.x + inner.right);
+    const LONG bottom = outer.bottom - (origin.y + inner.bottom);
+    SetWindowPos(hwnd, raise ? HWND_TOP : nullptr, x - left, y - top, static_cast<int>(w) + left + right,
+                 static_cast<int>(h) + top + bottom, SWP_NOACTIVATE | (raise ? 0 : SWP_NOZORDER));
+    return;
+  }
+#endif
+  TRY_WARN(SDL_SetWindowPosition(g_window, x, y), "Failed to move the window: {}", SDL_GetError());
+  TRY_WARN(SDL_SetWindowSize(g_window, static_cast<int>(w), static_cast<int>(h)), "Failed to size the window: {}",
+           SDL_GetError());
+  if (raise) {
+    SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0");
+    SDL_RaiseWindow(g_window);
+  }
+}
+
 void move_to_display(int index) {
   const auto ids = connected_displays();
   if (g_window == nullptr || index < 0 || index >= static_cast<int>(ids.size())) {

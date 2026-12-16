@@ -114,6 +114,7 @@ int g_controllerPort = 0;
 float g_resolutionScale = RuntimeConfigFile::ResolutionMultiplier(2.25f);  // main.cpp's default too
 int g_audioVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::AudioVolume(1.0f) * 100.0f));
 bool g_audioMuted = RuntimeConfigFile::AudioMuted(false);
+bool g_backgroundAudio = RuntimeConfigFile::BackgroundAudio(false);
 int32_t g_muteHotkey = RuntimeConfigFile::MuteHotkey(SDL_SCANCODE_BACKSLASH);
 
 // Mute on or off, kept in Config.toml, and the log says what changed it: the menu's row or the shortcut key (Brawl
@@ -1180,6 +1181,10 @@ void DrawAudioSettings() {
     ImGui::SameLine();
     DrawKeyBinding("Mute shortcut", g_muteHotkey, RebindKind::MuteHotkey, 0,
                    std::max(60.0f, labelColumn - ImGui::GetCursorPosX()));
+    if (ImGui::Checkbox("Background Audio", &g_backgroundAudio)) {
+        AudioBackend::Instance().SetBackgroundAudio(g_backgroundAudio);
+        RuntimeConfigFile::SetBackgroundAudio(g_backgroundAudio);
+    }
     ImGui::Separator();
     if (ImGui::Checkbox("Mix audio on a worker thread", &g_audioMixWorker)) {
         // Applies immediately: SetMixWorkerEnabled joins any in-flight mix
@@ -2398,6 +2403,7 @@ void InitializeRuntimeSettings() noexcept {
     ApplyConfiguredMappings();
     AudioBackend::Instance().SetMasterVolume(static_cast<float>(g_audioVolumePercent) / 100.0f);
     AudioBackend::Instance().SetMuted(g_audioMuted);
+    AudioBackend::Instance().SetBackgroundAudio(g_backgroundAudio);
     // MusicAttenuation's category volumes and media watcher stay at their defaults (full, off): the menu no longer
     // offers them and they find no sound buses in Brawl. A saved [audio] attenuate setting would only start its
     // media-session polling thread for nothing.
@@ -2606,6 +2612,8 @@ void Draw() noexcept {
     // thread as PADRead, so no concurrent access to the scanner's state.
     WiiRemoteInput::Poll();
     ApplyConfiguredMappings();
+    // Background Audio off: silent while the window is not in focus.
+    AudioBackend::Instance().SetWindowFocus(aurora_window_focused());
     PersistDisplayModeIfChanged();
     UpdateAutoVSync();
     UpdateCursorAutoHide();
