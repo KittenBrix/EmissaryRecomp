@@ -33,6 +33,7 @@
   </array>
   <!-- docs/ios.md: the app's own folder in the Files app and Finder, like Android's AppFilesProvider. -->
   <key>UIFileSharingEnabled</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>Brawl Online connects to your opponent directly, which can be a device on your own network.</string>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
   <key>UIApplicationSceneManifest</key>
   <dict>
