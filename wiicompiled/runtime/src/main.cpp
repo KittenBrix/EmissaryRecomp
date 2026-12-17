@@ -45,6 +45,7 @@
 #include <shellapi.h>
 #include <mmsystem.h>
 #include <dbghelp.h>
+#include <psapi.h>
 #else
 #include <signal.h>
 #if !defined(__SWITCH__)  // Horizon delivers no signals to user code
@@ -1314,6 +1315,18 @@ LONG ReportFatalSehAndExit(EXCEPTION_POINTERS* info) {
     if (record) {
         message.Text("\n  code: ").Hex(record->ExceptionCode)
             .Text("\n  instruction: ").Hex(reinterpret_cast<uintptr_t>(record->ExceptionAddress), sizeof(uintptr_t) * 2);
+        // Which program file the instruction is in, and where in it (bug report #761: a crash at every start in a
+        // DLL the address alone could not name). VirtualQuery and the mapped file's name take no loader lock.
+        MEMORY_BASIC_INFORMATION region{};
+        if (VirtualQuery(record->ExceptionAddress, &region, sizeof(region)) == sizeof(region) &&
+            region.Type == MEM_IMAGE && region.AllocationBase != nullptr) {
+            char file[MAX_PATH];
+            const DWORD length = K32GetMappedFileNameA(GetCurrentProcess(), record->ExceptionAddress, file, MAX_PATH);
+            message.Text("\n  module: ")
+                .Text(length != 0 ? std::string_view(file, length) : std::string_view("(no name)"))
+                .Text(" +").Hex(reinterpret_cast<uintptr_t>(record->ExceptionAddress) -
+                                reinterpret_cast<uintptr_t>(region.AllocationBase));
+        }
         if ((record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ||
              record->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) && record->NumberParameters >= 2) {
             const auto access = record->ExceptionInformation[0];

@@ -832,7 +832,11 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
         break;
       } else {
         rememberGraphicsError();
-        clear_vulkan_start_mark();
+        // The mark stays through the failed device's shutdown and the next backend's start, up to the first picture
+        // (or the end of the search below): bug report #761 (launcher 0.2.49, v0.7.24, RTX 5070 with HudSight's,
+        // Overwolf's and OBS's Vulkan layers) refused the swapchain and then crashed at every start right after
+        // "Failed to claim the window", before Direct3D 12 had a device. Cleared here, as it was, no start learnt
+        // from that.
         vulkanFailed = vulkanFailed || backendType == BACKEND_VULKAN;
         // The failed device goes with its window. Kept, it was the device the next backend's gpu::initialize took
         // (it makes one only when there is none): Direct3D 12 was never tried, the same Vulkan device claimed the
@@ -841,6 +845,17 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
         // handle").
         gpu::shutdown();
         window::destroy_window();
+#if defined(_WIN32)
+        // Test hook: AURORA_TEST_VULKAN_START_CRASHES=2 (with AURORA_TEST_VULKAN_SWAPCHAIN_FAILS=1) crashes after the
+        // failed Vulkan start, as #761 did: the next start must go to Direct3D 12.
+        if (backendType == BACKEND_VULKAN && g_vulkanStartMarked.load(std::memory_order_acquire)) {
+          const char* crash = std::getenv("AURORA_TEST_VULKAN_START_CRASHES");
+          if (crash != nullptr && crash[0] == '2') {
+            volatile int* volatile nowhere = nullptr;
+            *nowhere = 761;
+          }
+        }
+#endif
       }
     }
 #if defined(_WIN32)
@@ -856,6 +871,8 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
   }
 
   if (!windowCreated) {
+    // No backend started, and none crashed: not a Vulkan crash for the next start to avoid.
+    clear_vulkan_start_mark();
     if (firstGraphicsError.empty()) firstGraphicsError = "No supported graphics backend is available";
     SDL_SetError("%s", firstGraphicsError.c_str());
     Log.error("Graphics initialization failed: {}", firstGraphicsError);
