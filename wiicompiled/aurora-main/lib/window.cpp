@@ -519,6 +519,11 @@ void show_window() {
     return;
   }
   if (g_window != nullptr) {
+    // AURORA_SHOW_INACTIVE=1: shown without taking the keyboard (Brawl Online's Multiview cells: a cell's new game
+    // took it, so it was heard at once and silenced the game the player had clicked).
+    if (const char* v = std::getenv("AURORA_SHOW_INACTIVE"); v != nullptr && v[0] == '1') {
+      SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+    }
     TRY_WARN(SDL_ShowWindow(g_window), "Failed to show window: {}", SDL_GetError());
   }
 }
