@@ -270,6 +270,16 @@ final class AppUpdate {
                 read = true;
             } catch (Exception e) {
                 Log.w(TAG, "releases unread (" + BuildConfig.UPDATE_FEED + "): " + e);
+                // GitHub's API answers 60 reads an hour to an address, and a phone on mobile data often shares its
+                // address with many: then the release page's own "latest" link, which has no such limit.
+                if (BuildConfig.UPDATE_TEST_RELEASE.isEmpty()) {
+                    try {
+                        found = latestFromPage(BuildConfig.UPDATE_FEED);
+                        read = true;
+                    } catch (Exception e2) {
+                        Log.w(TAG, "release page unread too: " + e2);
+                    }
+                }
             }
             final String ahead = found == null && read ? desktopAhead() : null;
             final Release r = found;
@@ -318,6 +328,40 @@ final class AppUpdate {
         Log.i(TAG, "newest release: " + (best == null ? "none" : best.tag + " (" + best.versionCode + ")")
                 + ", this app " + installed);
         return best != null && best.versionCode > installed ? best : null;
+    }
+
+    /**
+     * The newest release without GitHub's API (check()'s fallback): github.com/<repo>/releases/latest redirects to the
+     * newest release's tag that is neither a draft nor a prerelease, and android.yml names its files after the tag.
+     * No size and no changelog (the API's); the download is checked as any (SHA256SUMS, the signing key).
+     */
+    private Release latestFromPage(String feed) throws Exception {
+        final Matcher repo = Pattern.compile("^https://api\\.github\\.com/repos/([^/]+/[^/]+)/releases").matcher(feed);
+        if (!repo.find()) throw new Exception("not a GitHub releases feed: " + feed);
+        final String base = "https://github.com/" + repo.group(1) + "/releases";
+        final HttpURLConnection conn = open(base + "/latest");
+        conn.setInstanceFollowRedirects(false);
+        final String location;
+        try {
+            final int status = conn.getResponseCode();
+            location = conn.getHeaderField("Location");
+            if (status / 100 != 3 || location == null) throw new Exception("HTTP " + status + " from " + base + "/latest");
+        } finally {
+            conn.disconnect();
+        }
+        final Matcher tag = Pattern.compile("/releases/tag/(android-v[0-9][0-9A-Za-z.\\-]*)$").matcher(location);
+        if (!tag.find()) throw new Exception("the latest release isn't an Android one: " + location);
+        final Release release = new Release();
+        release.tag = tag.group(1);
+        release.versionCode = versionCode(release.tag);
+        if (release.versionCode <= 0) throw new Exception("no version in " + release.tag);
+        release.page = base + "/tag/" + release.tag;
+        release.apkName = "BrawlOnline-" + release.tag + APK_SUFFIX;
+        release.apkUrl = base + "/download/" + release.tag + "/" + release.apkName;
+        release.sumsUrl = base + "/download/" + release.tag + "/SHA256SUMS";
+        final long installed = installedVersionCode();
+        Log.i(TAG, "newest release (release page): " + release.tag + " (" + release.versionCode + "), this app " + installed);
+        return release.versionCode > installed ? release : null;
     }
 
     /**

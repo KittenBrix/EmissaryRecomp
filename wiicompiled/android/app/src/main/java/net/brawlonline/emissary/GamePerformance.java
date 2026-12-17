@@ -20,7 +20,7 @@ final class GamePerformance {
     private GamePerformance() {}
 
     static void onResume(Activity activity) {
-        PerfMonitor.start(activity);  // a test build's performance log only
+        PerfMonitor.start(activity);  // a test build's performance log; any other build's heat log
         try {
             if (wifiLock == null) {
                 final WifiManager wifi = (WifiManager) activity.getApplicationContext().getSystemService(Context.WIFI_SERVICE);

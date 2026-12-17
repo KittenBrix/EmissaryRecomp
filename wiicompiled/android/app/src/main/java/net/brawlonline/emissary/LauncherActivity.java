@@ -7,7 +7,9 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
+import android.content.ComponentCallbacks2;
 import android.webkit.ConsoleMessage;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -119,7 +121,23 @@ public final class LauncherActivity extends Activity {
                 return true;
             }
         });
+        // The page's renderer is its own process: while the launcher is hidden (a game on screen) Android may end it
+        // to give the game its memory, as it may when it crashes. Unhandled, Android ends the app with it (Android 8
+        // and newer); onRenderProcessGone below starts the launcher again instead.
+        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                Log.w(TAG, "the launcher page's renderer " + (detail.didCrash() ? "crashed" : "was ended for memory")
+                        + " (priority " + detail.rendererPriorityAtExit() + "): starting the page again");
+                if (view == webView) {
+                    webView = null;  // nothing of the gone page is saved (onSaveInstanceState): the page loads afresh
+                    view.destroy();
+                    recreate();
+                }
+                return true;
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return serveAsset(request.getUrl());
@@ -140,10 +158,9 @@ public final class LauncherActivity extends Activity {
         });
         setContentView(webView);
         update = new AppUpdate(this);
-        if (savedInstanceState == null) {
+        // Nothing to restore (a first start, or the page started again after its renderer went): the page itself.
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(ORIGIN + "/index.html");
-        } else {
-            webView.restoreState(savedInstanceState);
         }
     }
 
@@ -251,6 +268,19 @@ public final class LauncherActivity extends Activity {
         if (controller != null) {
             controller.hide(WindowInsets.Type.systemBars());
             controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        }
+    }
+
+    /**
+     * Android short of memory with the launcher hidden (a game on screen): the page's in-memory cache goes (its files
+     * are the APK's, read again when it shows), so the game keeps more of it.
+     */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && webView != null) {
+            webView.clearCache(false);
+            Log.i(TAG, "memory trim " + level + ": the launcher page's memory cache cleared");
         }
     }
 

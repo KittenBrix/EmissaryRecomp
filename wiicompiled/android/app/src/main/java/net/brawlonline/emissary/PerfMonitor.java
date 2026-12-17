@@ -32,10 +32,16 @@ import java.util.Map;
  * temperature, each CPU cluster's clock, and the busiest threads with the core each last ran on and its CPU share;
  * at the start the game mode and the renderer's pipeline cache (whether it is kept between runs). With the runtime's
  * `pacing:` lines (NSMBW_LOG_FPS, which a test build turns on: Online.prepareLaunch) this is what perf.ps1 measures.
+ *
+ * Every other build keeps the heat part alone, in User/Logs/heat.txt every 30 seconds (the thermal status and
+ * headroom, the battery's temperature and the refresh rate: no reading of threads or clocks), so a bug report of a game
+ * that slows down after a while shows whether the phone was throttling.
  */
 final class PerfMonitor {
     private static final String TAG = "PerfMonitor";
     private static final long EVERY_MS = 10_000;
+    private static final long HEAT_EVERY_MS = 30_000;
+    private static final long HEAT_MAX_BYTES = 256 << 10;
     private static final int TOP_THREADS = 8;
     private static final long MAX_BYTES = 2 << 20;
     private static Thread thread;
@@ -43,10 +49,13 @@ final class PerfMonitor {
     private PerfMonitor() {}
 
     static synchronized void start(Activity activity) {
-        if (!BuildConfig.PERF_LOG || thread != null) return;
+        if (thread != null) return;
         final Context c = activity.getApplicationContext();
         final Display display = activity.getWindowManager().getDefaultDisplay();
-        thread = new Thread(() -> run(c, display), "perf-monitor");
+        thread = new Thread(() -> {
+            if (BuildConfig.PERF_LOG) run(c, display);
+            else heat(c, display);
+        }, "perf-monitor");
         thread.setDaemon(true);
         thread.start();
     }
@@ -102,6 +111,31 @@ final class PerfMonitor {
         }
         write(file, "--- game left the screen after " + (SystemClock.elapsedRealtime() - started) / 1000 + " s, "
                 + pipelineCache(c));
+    }
+
+    /** A release's heat log (the class's comment). */
+    private static void heat(Context c, Display display) {
+        final File file = new File(new File(Online.userDir(c), "Logs"), "heat.txt");
+        //noinspection ResultOfMethodCallIgnored
+        file.getParentFile().mkdirs();
+        if (file.length() > HEAT_MAX_BYTES) //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        final long started = SystemClock.elapsedRealtime();
+        write(file, "--- game on screen: " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date())
+                + ", " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", game mode " + gameMode(c)
+                + ", thermal " + thermalStatus(c) + " headroom " + headroom(c) + " battery " + batteryTemp(c));
+        try {
+            while (!Thread.currentThread().isInterrupted()) {
+                Thread.sleep(HEAT_EVERY_MS);
+                write(file, String.format(Locale.US, "t=%ds thermal %s headroom %s battery %s refresh %.0f Hz",
+                        (SystemClock.elapsedRealtime() - started) / 1000, thermalStatus(c), headroom(c),
+                        batteryTemp(c), display.getRefreshRate()));
+            }
+        } catch (InterruptedException ignored) {
+        } catch (RuntimeException e) {
+            Log.w(TAG, "heat log stopped: " + e);
+        }
+        write(file, "--- game left the screen after " + (SystemClock.elapsedRealtime() - started) / 1000 + " s");
     }
 
     private static void write(File file, String line) {
