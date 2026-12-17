@@ -31,6 +31,8 @@
 #include "BrawlOnline/UI/OnlineChatUI.h"
 #include "BrawlOnline/UI/ReplayOverlayUI.h"
 #include "BrawlOnline/UI/Style.h"
+#include "Core/Rollback/ReplayPlayback.h"
+#include "audio_backend.h"
 #include "Common/CommonPaths.h"
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
@@ -212,6 +214,8 @@ void CoreUiStart() {
     hooks.make_image = [](const std::string& path) { return PngImage(path); };
     hooks.card_mark = File::GetSysDirectory() + RESOURCES_DIR DIR_SEP "emissary_mask.png";
     hooks.show_messages = [] { return Config::Get(OSD_MESSAGES); };
+    // The click that focuses the window does not pause a replay (the overlay's).
+    hooks.window_focused = [] { return aurora_window_focused(); };
     // The chat box has the keyboard: Dolphin's controls' keyboard and mouse rest (OnlineChatUI calls it every frame).
     hooks.block_keyboard_mouse = [](bool blocked) { DolphinControlsBlockKeyboardMouse(blocked); };
     hooks.message_added = [](std::string_view text, u32 ms, u32 argb) {
@@ -231,6 +235,25 @@ void CoreUiDraw(float top) {
     // A replay or a watched game (the launcher's playback, BRAWL_ONLINE_REPLAY_COMM): nobody presses
     // A on the title card, which would cover it the whole time.
     if (Gprb::Session::GetPlaybackInfo().active) settings_overlay::NotifyStrapInputAccepted();
+    // A cell of the launcher's Multiview (docs/design/multiview.md): the window where the launcher puts it, without a
+    // frame, and its sound only while it is in focus (whatever Background Audio says).
+    {
+        static u64 s_window_seq = 0;
+        static u64 s_window_raise = 0;
+        const auto place = Gprb::Replay::Playback::GetWindowPlacement();
+        if (place.seq != s_window_seq) {
+            s_window_seq = place.seq;
+            const bool raise = place.raise != s_window_raise;
+            s_window_raise = place.raise;
+            if (place.set) {
+                INFO_LOG_FMT(BRAWLBACK, "Multiview: the window at {},{} {}x{}{}{}", place.x, place.y, place.width,
+                             place.height, place.multiview ? ", no frame" : "", raise ? ", raised" : "");
+                aurora_place_window(place.x, place.y, static_cast<uint32_t>(place.width),
+                                    static_cast<uint32_t>(place.height), place.multiview, raise);
+            }
+            AudioBackend::Instance().SetAlwaysSilentUnfocused(place.multiview);
+        }
+    }
 
     // Dolphin's ImGui coordinates are the backbuffer's pixels, its scale the screen's DPI scale; the
     // runtime's are the window's points, its framebuffer scale applied when drawn. So: scale 1, and

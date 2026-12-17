@@ -846,7 +846,11 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
         break;
       } else {
         rememberGraphicsError();
-        clear_vulkan_start_mark();
+        // The mark stays through the failed device's shutdown and the next backend's start, up to the first picture
+        // (or the end of the search below): bug report #761 (launcher 0.2.49, v0.7.24, RTX 5070 with HudSight's,
+        // Overwolf's and OBS's Vulkan layers) refused the swapchain and then crashed at every start right after
+        // "Failed to claim the window", before Direct3D 12 had a device. Cleared here, as it was, no start learnt
+        // from that.
         vulkanFailed = vulkanFailed || backendType == BACKEND_VULKAN;
         // The failed device goes with its window. Kept, it was the device the next backend's gpu::initialize took
         // (it makes one only when there is none): Direct3D 12 was never tried, the same Vulkan device claimed the
@@ -855,6 +859,17 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
         // handle").
         gpu::shutdown();
         window::destroy_window();
+#if defined(_WIN32)
+        // Test hook: AURORA_TEST_VULKAN_START_CRASHES=2 (with AURORA_TEST_VULKAN_SWAPCHAIN_FAILS=1) crashes after the
+        // failed Vulkan start, as #761 did: the next start must go to Direct3D 12.
+        if (backendType == BACKEND_VULKAN && g_vulkanStartMarked.load(std::memory_order_acquire)) {
+          const char* crash = std::getenv("AURORA_TEST_VULKAN_START_CRASHES");
+          if (crash != nullptr && crash[0] == '2') {
+            volatile int* volatile nowhere = nullptr;
+            *nowhere = 761;
+          }
+        }
+#endif
       }
     }
 #if defined(_WIN32)
@@ -870,6 +885,8 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
   }
 
   if (!windowCreated) {
+    // No backend started, and none crashed: not a Vulkan crash for the next start to avoid.
+    clear_vulkan_start_mark();
     if (firstGraphicsError.empty()) firstGraphicsError = "No supported graphics backend is available";
     SDL_SetError("%s", firstGraphicsError.c_str());
     Log.error("Graphics initialization failed: {}", firstGraphicsError);
@@ -3070,6 +3087,10 @@ int aurora_get_display_count() { return aurora::window::get_display_count(); }
 int aurora_get_window_display() { return aurora::window::get_window_display(); }
 const char* aurora_get_display_name(int index) { return aurora::window::get_display_name(index); }
 void aurora_move_to_display(int index) { aurora::window::move_to_display(index); }
+bool aurora_window_focused() { return aurora::window::window_focused(); }
+void aurora_place_window(int32_t x, int32_t y, uint32_t w, uint32_t h, bool borderless, bool raise) {
+  aurora::window::place_window(x, y, w, h, borderless, raise);
+}
 bool aurora_window_place_on_current_display(bool hasPosition, int32_t x, int32_t y, uint32_t w, uint32_t h,
                                             int32_t* outX, int32_t* outY) {
   return aurora::window::window_place_on_current_display(hasPosition, x, y, w, h, outX, outY);

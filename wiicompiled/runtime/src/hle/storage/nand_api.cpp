@@ -171,14 +171,17 @@ extern "C" int32_t NANDOpen_HLE(uint32_t pathPtr, uint32_t fileInfoPtr, uint32_t
     else if (mode == 3) fopenMode = "r+b";
     
     FILE* file = NandFopen(hostPath, fopenMode);
+    bool created = false;
     if (!file && mode >= 2) {
         // Try creating for write modes
         file = NandFopen(hostPath, "w+b");
+        created = file != nullptr;
     }
     
     // Create parent directories and retry
     if (!file && CreateParentDirectories(hostPath)) {
         file = NandFopen(hostPath, mode >= 2 ? "w+b" : "rb");
+        created = file != nullptr && mode >= 2;
     }
 
     if (!file) {
@@ -192,7 +195,7 @@ extern "C" int32_t NANDOpen_HLE(uint32_t pathPtr, uint32_t fileInfoPtr, uint32_t
         }
     }
 
-    int32_t fd = AllocateFd(hostPath, file, mode);
+    int32_t fd = AllocateFd(hostPath, file, mode, created);
     NSMBW_NAND_TRACE("NANDOpen -> fd %d (fileInfo 0x%08X)\n", fd, fileInfoPtr);
     Memory::Write32(fileInfoPtr, static_cast<uint32_t>(fd));
     Memory::Write8(fileInfoPtr + 0x8a, NAND_OPEN_FLAG_OPEN);
@@ -276,6 +279,7 @@ extern "C" int32_t NANDWrite_HLE(uint32_t fileInfoPtr, uint32_t bufferPtr, uint3
 
     size_t bytesWritten = std::fwrite(buffer, 1, length, handle->file);
     std::fflush(handle->file);
+    handle->written = true;
     return static_cast<int32_t>(bytesWritten);
 }
 PPC_NATIVE_OVERRIDE(8020AB58, NANDWrite_HLE, int32_t, (uint32_t fileInfoPtr, uint32_t bufferPtr, uint32_t length), (fileInfoPtr, bufferPtr, length));

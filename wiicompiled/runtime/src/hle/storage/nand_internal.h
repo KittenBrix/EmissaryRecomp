@@ -75,12 +75,17 @@ struct FileHandle {
     // sibling scratch file the guest is writing into, and this is the original file it
     // atomically replaces on NANDSafeClose.
     std::filesystem::path safeCommitPath;
+    // Something was written through the handle (or its open created the file): only then does closing it flush the
+    // file to disk. Brawl's VFF library opens collect.vff read/write for every access and mostly only reads it, and a
+    // flush of an unchanged file still waits for the drive (bug report #768: 16 s on the game thread, window Not
+    // responding, closed by the player).
+    bool written = false;
 };
 
 extern std::map<int32_t, FileHandle> g_fileHandles;
 extern std::mutex g_fdMutex;
 
-int32_t AllocateFd(const std::filesystem::path& path, FILE* file, int32_t mode);
+int32_t AllocateFd(const std::filesystem::path& path, FILE* file, int32_t mode, bool written = false);
 FileHandle* GetHandle(int32_t fd);
 void CloseFd(int32_t fd);
 

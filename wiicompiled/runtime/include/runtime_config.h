@@ -67,6 +67,7 @@ struct RuntimeUserConfig {
     std::optional<float> audioUiVolume;
     std::optional<float> audioVoicesVolume;
     std::optional<bool> audioMuted;
+    std::optional<bool> backgroundAudio;
     std::optional<bool> audioMixWorker;
     std::optional<bool> attenuateMusicWhenMediaPlays;
     // Real Wii Remotes (with or without Nunchuk / Classic Controller) and Wii U Pro
@@ -296,6 +297,8 @@ inline void EnsureConfigFile() {
               "ui_volume = 1.0\n"
               "voices_volume = 1.0\n"
               "muted = false\n"
+              "# Heard while the window is not in focus (false: silent then).\n"
+              "background_audio = false\n"
               "attenuate_music_when_media_plays = false\n"
               "# Runs the AX/DSP voice mix on its own thread, joined before the\n"
               "# guest can observe it. Set to false to mix inline on the guest\n"
@@ -541,6 +544,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.audioVoicesVolume = readVolume("voices_volume");
     config.audioCrowdVolume = readVolume("crowd_volume");
     config.audioMuted = FindConfigValue<bool>(document, "audio", "muted");
+    config.backgroundAudio = FindConfigValue<bool>(document, "audio", "background_audio");
     config.audioMixWorker = FindConfigValue<bool>(document, "audio", "mix_worker");
     config.attenuateMusicWhenMediaPlays =
         FindConfigValue<bool>(document, "audio", "attenuate_music_when_media_plays");
@@ -1055,6 +1059,11 @@ inline bool SetAudioMuted(bool value) {
     return WriteSetting("audio", "muted", value ? "true" : "false");
 }
 
+inline bool SetBackgroundAudio(bool value) {
+    Mutable().backgroundAudio = value;
+    return WriteSetting("audio", "background_audio", value ? "true" : "false");
+}
+
 inline bool SetAudioMixWorker(bool value) {
     Mutable().audioMixWorker = value;
     return WriteSetting("audio", "mix_worker", value ? "true" : "false");
@@ -1176,6 +1185,11 @@ inline float VoicesVolume(float fallback = 1.0f) {
 
 inline bool AudioMuted(bool fallback = false) {
     return Get().audioMuted.value_or(fallback);
+}
+
+// Heard while the window is not in focus. Default off: silent then (Brawl Online's launcher writes it too).
+inline bool BackgroundAudio(bool fallback = false) {
+    return Get().backgroundAudio.value_or(fallback);
 }
 
 // Off-thread AX/DSP mix. Default on; false restores the fully synchronous mix.

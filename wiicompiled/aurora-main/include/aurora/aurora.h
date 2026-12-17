@@ -204,6 +204,12 @@ int aurora_get_window_display();
 const char* aurora_get_display_name(int index);
 // Moves the game to another screen in the display mode it is in (a window centred on it, or fullscreen there).
 void aurora_move_to_display(int index);
+// Whether the window has the keyboard focus (false when there is no window).
+bool aurora_window_focused();
+// Puts the window's client area at (x, y), w x h, without a frame (`borderless`) or with one, and (`raise`) in
+// front of the other windows without taking the focus: Brawl Online's Multiview, where the launcher lays the game
+// windows out. Windows: physical pixels (the system's own); elsewhere SDL's screen coordinates. Leaves fullscreen.
+void aurora_place_window(int32_t x, int32_t y, uint32_t w, uint32_t h, bool borderless, bool raise);
 // Where a window of w x h would sit centred on the screen the game is on now, when the window's place (x, y, or none
 // yet: centred on the main screen) is on another screen. False when it is on that screen already. A fullscreen game
 // remembers its screen this way: the next start opens the window there, and fullscreen follows it.

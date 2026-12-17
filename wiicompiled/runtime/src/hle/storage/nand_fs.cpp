@@ -48,10 +48,12 @@ std::map<int32_t, FileHandle> g_fileHandles;
 static int32_t g_nextFd = 100; // Start at 100 to avoid confusion with stdio fds
 std::mutex g_fdMutex;
 
-int32_t AllocateFd(const std::filesystem::path& path, FILE* file, int32_t mode) {
+int32_t AllocateFd(const std::filesystem::path& path, FILE* file, int32_t mode, bool written) {
     std::lock_guard<std::mutex> lock(g_fdMutex);
     int32_t fd = g_nextFd++;
-    g_fileHandles[fd] = {file, path, mode, 0};
+    FileHandle handle{file, path, mode, 0};
+    handle.written = written;
+    g_fileHandles[fd] = std::move(handle);
     return fd;
 }
 
