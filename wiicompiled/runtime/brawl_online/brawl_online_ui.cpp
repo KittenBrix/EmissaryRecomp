@@ -255,24 +255,29 @@ void CoreUiDraw(float top) {
         }
     }
 
-    // Dolphin's ImGui coordinates are the backbuffer's pixels, its scale the screen's DPI scale; the
-    // runtime's are the window's points, its framebuffer scale applied when drawn. So: scale 1, and
-    // no framebuffer scale while this draws (the OSD's margins read it). The runtime's own style
-    // and font come back after.
+    // Dolphin's ImGui coordinates are the backbuffer's pixels, its scale the screen's DPI scale. The
+    // runtime's are the window's coordinates, its framebuffer scale (pixels per coordinate) applied
+    // when drawn: points on a Retina Mac (2 x 2 pixels each, the screen's scale already), pixels on
+    // Windows, where a 4K screen at 200 % drew the ping, the chat and a replay's controls at half
+    // Dolphin's size (bug report #798). So the scale is the screen's over the framebuffer's: 2 there,
+    // 1 on a Mac, as Dolphin's is on each; and it stands in for the framebuffer scale while this draws
+    // (the OSD's margins read it). The runtime's own style and font come back after.
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 framebuffer_scale = io.DisplayFramebufferScale;
-    io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+    const float pixels_per_coordinate = framebuffer_scale.x > 0.0f ? framebuffer_scale.x : 1.0f;
+    const float scale = std::clamp(aurora_get_display_scale() / pixels_per_coordinate, 1.0f, 4.0f);
+    io.DisplayFramebufferScale = ImVec2(scale, scale);
     const ImGuiStyle runtime_style = ImGui::GetStyle();
     ImGuiStyle& style = ImGui::GetStyle();
-    UI::SetStyle(style, 1.0f);
+    UI::SetStyle(style, scale);
     style.FontSizeBase = static_cast<float>(std::clamp(Config::Get(OSD_FONT_SIZE), 6, 64));
     ImGui::PushFont(s_fonts.osd, style.FontSizeBase);
 
     // The runtime's FPS box is in the top-right corner: the top-left one is free.
     ChatUI::SetTopLeftBoxRight(0.0f);
-    UI::InputDisplay::Display(1.0f);  // under the windows (the background draw list)
-    ChatUI::Display(1.0f);
-    VideoCommon::ReplayOverlayUI::Display(1.0f);  // while a replay or a spectated game plays
+    UI::InputDisplay::Display(scale);  // under the windows (the background draw list)
+    ChatUI::Display(scale);
+    VideoCommon::ReplayOverlayUI::Display(scale);  // while a replay or a spectated game plays
     // A graphics device the driver took away and aurora made again (aurora_get_device_recoveries): the pause, and the
     // models missing for a moment while their pipelines come back, have a reason on the screen.
     static uint32_t s_recoveriesShown = 0;

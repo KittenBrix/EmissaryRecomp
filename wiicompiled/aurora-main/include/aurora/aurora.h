@@ -206,6 +206,9 @@ const char* aurora_get_display_name(int index);
 void aurora_move_to_display(int index);
 // Whether the window has the keyboard focus (false when there is no window).
 bool aurora_window_focused();
+// The window's screen's scale (SDL_GetWindowDisplayScale): 2 on a Windows screen at 200 % and on a Retina Mac, where
+// the window's coordinates are pixels on the one and points of 2 x 2 pixels on the other; 1 when there is no window.
+float aurora_get_display_scale();
 // Puts the window's client area at (x, y), w x h, without a frame (`borderless`) or with one, and (`raise`) in
 // front of the other windows without taking the focus: Brawl Online's Multiview, where the launcher lays the game
 // windows out. Windows: physical pixels (the system's own); elsewhere SDL's screen coordinates. Leaves fullscreen.

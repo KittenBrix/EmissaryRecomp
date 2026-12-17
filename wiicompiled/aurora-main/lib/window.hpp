@@ -54,6 +54,7 @@ int get_window_display();
 const char* get_display_name(int index);
 void move_to_display(int index);
 bool window_focused();
+float get_display_scale();
 void place_window(int32_t x, int32_t y, uint32_t w, uint32_t h, bool borderless, bool raise);
 bool window_place_on_current_display(bool hasPosition, int32_t x, int32_t y, uint32_t w, uint32_t h, int32_t* outX,
                                      int32_t* outY);
