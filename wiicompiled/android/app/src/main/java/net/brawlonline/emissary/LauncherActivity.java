@@ -114,9 +114,9 @@ public final class LauncherActivity extends Activity {
             public boolean onConsoleMessage(ConsoleMessage message) {
                 final String line = message.message() + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
                 switch (message.messageLevel()) {
-                    case ERROR: Log.e(TAG, line); break;
-                    case WARNING: Log.w(TAG, line); break;
-                    default: Log.i(TAG, line); break;
+                    case ERROR: Log.e(TAG, line); LauncherLog.add(LauncherActivity.this, 'E', line); break;
+                    case WARNING: Log.w(TAG, line); LauncherLog.add(LauncherActivity.this, 'W', line); break;
+                    default: Log.i(TAG, line); LauncherLog.add(LauncherActivity.this, 'I', line); break;
                 }
                 return true;
             }

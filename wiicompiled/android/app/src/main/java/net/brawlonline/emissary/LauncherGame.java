@@ -513,6 +513,11 @@ final class LauncherGame {
                 final Intent intent = DolphinEngine.playIntent(c).putExtra(DolphinEngine.EXTRA_REPLAY_COMM, comm.getPath());
                 Log.i(LauncherActivity.TAG, "starting a playback in Dolphin: " + comm);
                 bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+                if (render) {
+                    final Thread watch = new Thread(() -> closeRenderWhenEnded(c, comm), "render-watch");
+                    watch.setDaemon(true);
+                    watch.start();
+                }
                 return success();
             }
             EmissaryPack.ensureCurrent(c, progress);
@@ -669,6 +674,55 @@ final class LauncherGame {
     }
 
     /** Ends the game's process (Close after spectating, a playback stopped from the launcher). */
+    /**
+     * A render's Dolphin (highlights saved as a video) closed once its video is written: its status file says the
+     * command in its comm file ended and no new one came for a few seconds. On the desktop the render Dolphin is hidden;
+     * here it is in front, and went on playing the rest of the replay until the player closed it, while the launcher
+     * behind it could not see the render end (bug report #756). render_queue.ts takes a render that ended as done.
+     */
+    private static void closeRenderWhenEnded(Context c, File comm) {
+        final File status = new File(comm.getPath() + ".status.json");
+        final long start = System.currentTimeMillis();
+        boolean seenUp = false;
+        String endedCommand = null;
+        long endedAt = 0;
+        try {
+            while (System.currentTimeMillis() - start < 4L * 60 * 60 * 1000) {
+                Thread.sleep(500);
+                final boolean up = DolphinEngine.processUp(c);
+                if (up) seenUp = true;
+                // Closed by the player, or never started: nothing to watch.
+                if (!up && (seenUp || System.currentTimeMillis() - start > 60_000)) return;
+                final String command;
+                final JSONObject state;
+                try {
+                    final JSONObject wanted = new JSONObject(readText(comm));
+                    if (!"render".equals(wanted.optString("mode"))) return;
+                    command = wanted.optString("commandId", "");
+                    state = status.isFile() ? new JSONObject(readText(status)) : null;
+                } catch (IOException | JSONException e) {
+                    continue; // mid-write
+                }
+                final boolean ended = state != null && "ended".equals(state.optString("state"))
+                        && command.equals(state.optString("commandId"));
+                if (!ended) {
+                    endedCommand = null;
+                    continue;
+                }
+                if (!command.equals(endedCommand)) {
+                    endedCommand = command;
+                    endedAt = System.currentTimeMillis();
+                } else if (System.currentTimeMillis() - endedAt >= 3000) {
+                    Log.i(LauncherActivity.TAG, "render ended (" + command + "): closing its Dolphin");
+                    DolphinEngine.close(c);
+                    return;
+                }
+            }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     static void closeGame(Context c) {
         if (DolphinEngine.gameRunning(c)) DolphinEngine.close(c);
         final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
