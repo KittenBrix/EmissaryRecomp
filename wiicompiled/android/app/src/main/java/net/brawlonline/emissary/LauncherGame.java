@@ -1,11 +1,16 @@
 package net.brawlonline.emissary;
 
 import android.app.ActivityManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 import android.content.pm.PackageInfo;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Base64;
 
 import org.json.JSONArray;
@@ -18,6 +23,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.text.SimpleDateFormat;
@@ -546,16 +552,45 @@ final class LauncherGame {
                 .put("platform", platform()));
         bridge.handle("android:logsZip", p -> new JSONObject()
                 .put("zipBase64", Base64.encodeToString(logsZip(c), Base64.NO_WRAP)));
+        // The phone's Downloads folder (Download/Brawl Online), where a file app finds it: the app's own folder
+        // (Android/data) is hidden from them since Android 11. Then Android's share menu, to send it on at once.
         bridge.handle("downloadLogs", p -> {
-            final File dir = new File(c.getExternalFilesDir(null), "logs");
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-            final File zip = new File(dir, "brawl-online-logs-"
-                    + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".zip");
-            try (FileOutputStream out = new FileOutputStream(zip)) {
-                out.write(logsZip(c));
+            final String name = "brawl-online-logs-"
+                    + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".zip";
+            final byte[] zip = logsZip(c);
+            final ContentResolver resolver = c.getContentResolver();
+            final ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "application/zip");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Brawl Online");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            final Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) {
+                throw new IOException("Android didn't let the app save to Downloads.");
             }
-            return new JSONObject().put("path", zip.getAbsolutePath());
+            try (OutputStream out = resolver.openOutputStream(uri)) {
+                if (out == null) {
+                    throw new IOException("Android didn't let the app save to Downloads.");
+                }
+                out.write(zip);
+            } catch (IOException e) {
+                resolver.delete(uri, null, null);
+                throw e;
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(uri, values, null, null);
+            try {
+                final Intent send = new Intent(Intent.ACTION_SEND)
+                        .setType("application/zip")
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                c.startActivity(Intent.createChooser(send, "Send the logs")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            } catch (RuntimeException e) {
+                Log.w("LauncherGame", "downloadLogs: no share menu", e);
+            }
+            return new JSONObject().put("path", "Downloads/Brawl Online/" + name);
         });
 
         // --- desktop-only features: answered as "not here" so their screens stay quiet ----------------------------
