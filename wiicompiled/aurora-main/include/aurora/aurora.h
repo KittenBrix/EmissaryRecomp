@@ -240,6 +240,10 @@ const AuroraBackend* aurora_get_available_backends(size_t* count);
 uint32_t aurora_get_device_recoveries();
 // The game is closing because the graphics device was lost for good (the 4th time, or no new one could be made).
 bool aurora_closing_for_lost_device();
+// The game is ending on purpose (the window closed, a restart, a clean exit): Automatic's Vulkan start mark, if this
+// process left one, goes, so the next start does not take this run for a Vulkan start that crashed. The runtime's
+// clean exits end the process with TerminateProcess, which skips every shutdown that would otherwise remove it.
+void aurora_forget_vulkan_start();
 
 #ifdef __cplusplus
 }

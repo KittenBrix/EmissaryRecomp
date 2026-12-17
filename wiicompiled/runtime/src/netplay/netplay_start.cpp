@@ -92,6 +92,7 @@ bool KeepSessionSave(const char* what) {
 }
 
 [[noreturn]] void RestartProcess() {
+    aurora_forget_vulkan_start();  // a restart is not a Vulkan start that crashed (bug reports #791/#793)
 #if !defined(__ANDROID__)
     const auto exe = RuntimePlatform::ExecutablePath();
     if (!exe) {
