@@ -115,16 +115,16 @@ final class DolphinEngine {
 
     /** A game Dolphin started for the launcher is running (its process is up and the marker is there). */
     static boolean gameRunning(Context c) {
-        return new File(c.getFilesDir(), RUNNING_MARKER).isFile() && processUp(c);
+        return markerThere(c) && processUp(c);
+    }
+
+    /** The marker a game Dolphin started for the launcher leaves while it runs. */
+    static boolean markerThere(Context c) {
+        return new File(c.getFilesDir(), RUNNING_MARKER).isFile();
     }
 
     static boolean processUp(Context c) {
-        final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
-        if (am == null || am.getRunningAppProcesses() == null) return false;
-        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
-            if (info.processName.endsWith(":dolphin")) return true;
-        }
-        return false;
+        return LauncherGame.processUp(c, ":dolphin");
     }
 
     /**

@@ -733,13 +733,29 @@ final class LauncherGame {
     }
 
     static boolean gameRunning(Context c) {
-        if (DolphinEngine.gameRunning(c)) return true;
-        final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
-        if (am == null || am.getRunningAppProcesses() == null) return false;
-        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
+        // One look at the app's processes (a call into Android's system server) for both games: the page asks this
+        // every few seconds while a game runs, and it took up to three looks before.
+        final java.util.List<ActivityManager.RunningAppProcessInfo> procs = runningProcesses(c);
+        boolean dolphin = false;
+        for (ActivityManager.RunningAppProcessInfo info : procs) {
             if (info.processName.endsWith(":game")) return true;
+            dolphin |= info.processName.endsWith(":dolphin");
+        }
+        return dolphin && DolphinEngine.markerThere(c);
+    }
+
+    /** The app's process whose name ends with `suffix` is up. */
+    static boolean processUp(Context c, String suffix) {
+        for (ActivityManager.RunningAppProcessInfo info : runningProcesses(c)) {
+            if (info.processName.endsWith(suffix)) return true;
         }
         return false;
+    }
+
+    private static java.util.List<ActivityManager.RunningAppProcessInfo> runningProcesses(Context c) {
+        final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+        final java.util.List<ActivityManager.RunningAppProcessInfo> procs = am == null ? null : am.getRunningAppProcesses();
+        return procs != null ? procs : java.util.Collections.emptyList();
     }
 
     /** dolphin/emissary/types.ts EmissaryState: the game is this app, installed with it. */
