@@ -29,7 +29,7 @@ final class LauncherHttp {
 
     /**
      * Sends the request and answers {id, status, headers} once the answer's headers are in; its body follows as
-     * `__androidStream` events {id, chunk} (base64), then {id, end: true} or {id, error}, so a streaming answer
+     * pieces (LauncherBridge.streamChunk, base64), then its end or its error, so a streaming answer
      * (the social and spectate streams) is read as it comes.
      */
     static JSONObject stream(LauncherBridge bridge, JSONObject req) throws Exception {
@@ -54,18 +54,12 @@ final class LauncherHttp {
                 if (in != null) {
                     try (InputStream s = in) {
                         final byte[] buf = new byte[65536];
-                        for (int n; (n = s.read(buf)) > 0; ) {
-                            bridge.emit("__androidStream", new JSONObject().put("id", id)
-                                    .put("chunk", Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)));
-                        }
+                        for (int n; (n = s.read(buf)) > 0; ) bridge.streamChunk(id, buf, n);
                     }
                 }
-                bridge.emit("__androidStream", new JSONObject().put("id", id).put("end", true));
+                bridge.streamEnd(id);
             } catch (Exception e) {
-                try {
-                    bridge.emit("__androidStream", new JSONObject().put("id", id).put("error", String.valueOf(e.getMessage())));
-                } catch (Exception ignored) {
-                }
+                bridge.streamError(id, e.getMessage());
             } finally {
                 open.remove(id);
                 conn.disconnect();

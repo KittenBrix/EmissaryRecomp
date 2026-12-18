@@ -1,7 +1,6 @@
 package net.brawlonline.emissary;
 
 import android.app.Activity;
-import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.Context;
@@ -871,13 +870,7 @@ final class AppUpdate {
     }
 
     private boolean gameRunning() {
-        final ActivityManager am = activity.getSystemService(ActivityManager.class);
-        final String game = activity.getPackageName() + ":game";
-        if (am == null || am.getRunningAppProcesses() == null) return false;
-        for (ActivityManager.RunningAppProcessInfo p : am.getRunningAppProcesses()) {
-            if (game.equals(p.processName)) return true;
-        }
-        return false;
+        return LauncherGame.processUp(activity, ":game");
     }
 
     private boolean isMetered() {

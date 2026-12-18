@@ -85,6 +85,8 @@ public final class GameActivity extends SDLActivity {
                 return;
             }
         }
+        // Before the game's first socket: it stays on the network it starts on, and changes are logged.
+        NetworkWatch.start(this);
         if (!new File(gameDir(this), "sys/main.dol").isFile()) {
             Toast.makeText(this, "No extracted Brawl disc in " + gameDir(this), Toast.LENGTH_LONG).show();
         }
@@ -245,6 +247,7 @@ public final class GameActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        NetworkWatch.stop();
         super.onDestroy();
         if (isFinishing()) {
             // The runtime starts once per process; the next start must get a fresh one.

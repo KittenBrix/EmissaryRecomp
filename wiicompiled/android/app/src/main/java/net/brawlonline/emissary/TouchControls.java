@@ -302,6 +302,10 @@ public final class TouchControls extends View {
             final int tool = event.getToolType(0);
             // A mouse or a pen: the game's surface takes the whole gesture, as without the overlay.
             if (tool != MotionEvent.TOOL_TYPE_FINGER && tool != MotionEvent.TOOL_TYPE_UNKNOWN) return false;
+            // Each touch sample as the screen reads it, not held for the next display frame and resampled: Android
+            // batches a gesture's moves to the UI's vsync, which delays the stick by up to a frame. The gesture's
+            // other fingers come unbatched too, until the last one lifts.
+            requestUnbufferedDispatch(event);
         }
         switch (action) {
             case MotionEvent.ACTION_DOWN:
