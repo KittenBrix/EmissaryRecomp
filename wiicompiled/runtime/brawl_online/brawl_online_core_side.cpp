@@ -509,7 +509,8 @@ const Core::CPUThreadGuard& Guard() {
 // patch, which Dolphin applies at every retrace (PatchEngine IsEnabledMusicCode, Sys/GameSettings
 // "ID-Project+ Netplay Launcher.ini"): 0 into the music volume float. It is outside the rollback
 // region set and the song streams either way, so only this PC's music goes quiet, in menus and matches.
-// That fixed word only where Dolphin's patch is (P+'s Netplay Launcher's game settings): a build booted with a
+// That fixed word only where Dolphin's patch is (P+'s Netplay and Offline Launchers' game settings; the Offline
+// Launcher is Project Punch's boot, whose card has no plugin: Brawl Online bug report #809): a build booted with a
 // launcher of its own (BRAWL_ONLINE_BOOT_FILE: REX's, vBrawl's) gets the same float through g_sndSystem once its
 // plugin is up (below), never the fixed word before (another build's sound heap may be elsewhere).
 // Worked out once per build: at the start, and again after a game switch (CoreGameSwitched), which names another boot file.
@@ -524,8 +525,8 @@ bool MusicPatchApplies() {
         if (boot.empty()) return true;  // P+ (the launcher names no boot file for it, or P+'s own)
         std::string name = PathToString(StringToPath(boot).stem());
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return std::tolower(ch); });
-        const bool pplus = name == "project+ netplay launcher";
-        if (!pplus) INFO_LOG_FMT(BRAWLBACK, "music setting: not applied, {} is not P+'s Netplay Launcher", boot);
+        const bool pplus = name == "project+ netplay launcher" || name == "project+ offline launcher";
+        if (!pplus) INFO_LOG_FMT(BRAWLBACK, "music setting: not applied, {} is not one of P+'s launchers", boot);
         return pplus;
     }();
     s_musicPatch.store(applies ? 1 : 0, std::memory_order_relaxed);
