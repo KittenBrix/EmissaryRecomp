@@ -839,6 +839,9 @@ final class LauncherGame {
             if (unhandled.isFile()) add(zip, "launcher-unhandled.txt", unhandledSummary(readText(unhandled)).getBytes(StandardCharsets.UTF_8));
             final File ini = new File(Online.userDir(c), "Config/Dolphin.ini");
             if (ini.isFile()) add(zip, "emissary-recomp/Config/Dolphin.ini", redactIni(readText(ini)).getBytes(StandardCharsets.UTF_8));
+            // Dolphin's graphics settings (Compile Shaders Before Starting, the shader mode): a slow boot or a stutter.
+            final File gfx = new File(Online.userDir(c), "Config/GFX.ini");
+            if (gfx.isFile()) add(zip, "emissary-recomp/Config/GFX.ini", redactIni(readText(gfx)).getBytes(StandardCharsets.UTF_8));
             final File config = new File(GameActivity.dataDir(c), "Config.toml");
             if (config.isFile()) add(zip, "emissary-recomp/Config.toml", tail(config));
             // Android's records of how the app's processes ended, after the logcat: a crash's own report (a native
