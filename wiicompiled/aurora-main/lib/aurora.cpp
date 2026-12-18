@@ -3055,6 +3055,11 @@ bool aurora_closing_for_lost_device() {
   return false;
 #endif
 }
+// Brawl Online bug reports #791/#793 (YOI#294, launcher 0.2.57, v0.7.27, RTX 3080): the first start after the update
+// ended cleanly 7 s in, before its first picture (exit 0), and left vulkan-start.txt. The next start read that as
+// Vulkan taking the game down and pinned Automatic to Direct3D 12, where the game lost its device 6 times in two
+// hours (NVIDIA MMU faults) on a PC whose System log had no driver reset in the two weeks on Vulkan before.
+void aurora_forget_vulkan_start() { aurora::clear_vulkan_start_mark(); }
 const AuroraBackend* aurora_get_available_backends(size_t* count) {
   if (count != nullptr) {
     *count = aurora::PreferredBackendOrder.size();
@@ -3088,6 +3093,7 @@ int aurora_get_window_display() { return aurora::window::get_window_display(); }
 const char* aurora_get_display_name(int index) { return aurora::window::get_display_name(index); }
 void aurora_move_to_display(int index) { aurora::window::move_to_display(index); }
 bool aurora_window_focused() { return aurora::window::window_focused(); }
+float aurora_get_display_scale() { return aurora::window::get_display_scale(); }
 void aurora_place_window(int32_t x, int32_t y, uint32_t w, uint32_t h, bool borderless, bool raise) {
   aurora::window::place_window(x, y, w, h, borderless, raise);
 }

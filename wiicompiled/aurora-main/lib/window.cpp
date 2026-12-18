@@ -905,6 +905,11 @@ bool window_focused() {
   return g_window != nullptr && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) != 0u;
 }
 
+float get_display_scale() {
+  const float scale = g_window != nullptr ? SDL_GetWindowDisplayScale(g_window) : 0.f;
+  return scale > 0.f ? scale : 1.f;
+}
+
 void place_window(int32_t x, int32_t y, uint32_t w, uint32_t h, bool borderless, bool raise) {
   if (g_window == nullptr || w == 0 || h == 0) {
     return;

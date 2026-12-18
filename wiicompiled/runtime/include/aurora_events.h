@@ -114,6 +114,9 @@ constexpr int kExitNoGraphicsApi = 0x4d;
 
 [[noreturn]] inline void ExitForAuroraWindowClose() noexcept {
     const int exitCode = aurora_closing_for_lost_device() ? kExitGraphicsDeviceLost : EXIT_SUCCESS;
+    // Closed before the first picture (by the player, or the launcher's Stop) is not a Vulkan start that crashed:
+    // the mark goes, or the next start pins Automatic to Direct3D 12 (bug reports #791/#793).
+    aurora_forget_vulkan_start();
     StopBrawlOnlineForWindowClose();
     settings_overlay::ReleaseControllers();
     WindowPlacementPersistence::Flush(true);

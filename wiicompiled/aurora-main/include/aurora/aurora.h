@@ -206,6 +206,9 @@ const char* aurora_get_display_name(int index);
 void aurora_move_to_display(int index);
 // Whether the window has the keyboard focus (false when there is no window).
 bool aurora_window_focused();
+// The window's screen's scale (SDL_GetWindowDisplayScale): 2 on a Windows screen at 200 % and on a Retina Mac, where
+// the window's coordinates are pixels on the one and points of 2 x 2 pixels on the other; 1 when there is no window.
+float aurora_get_display_scale();
 // Puts the window's client area at (x, y), w x h, without a frame (`borderless`) or with one, and (`raise`) in
 // front of the other windows without taking the focus: Brawl Online's Multiview, where the launcher lays the game
 // windows out. Windows: physical pixels (the system's own); elsewhere SDL's screen coordinates. Leaves fullscreen.
@@ -240,6 +243,10 @@ const AuroraBackend* aurora_get_available_backends(size_t* count);
 uint32_t aurora_get_device_recoveries();
 // The game is closing because the graphics device was lost for good (the 4th time, or no new one could be made).
 bool aurora_closing_for_lost_device();
+// The game is ending on purpose (the window closed, a restart, a clean exit): Automatic's Vulkan start mark, if this
+// process left one, goes, so the next start does not take this run for a Vulkan start that crashed. The runtime's
+// clean exits end the process with TerminateProcess, which skips every shutdown that would otherwise remove it.
+void aurora_forget_vulkan_start();
 
 #ifdef __cplusplus
 }

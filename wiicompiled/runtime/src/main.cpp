@@ -1436,6 +1436,10 @@ static void AtExitHandler() {
         ShowRuntimeFatalPopup("the runtime exited with an error",
                               "The game stopped after reporting a fatal error. Check the process transcript and crash log for details.");
         WriteFatalLogImpl("exitcode");
+    } else if (g_exitCodeSet.load(std::memory_order_relaxed)) {
+        // A clean exit that said so (the game's own reset, the end of main) is not a Vulkan start that crashed (bug
+        // reports #791/#793): Automatic's mark goes. An exit with no code set (std::exit(EXIT_FAILURE)) keeps it.
+        aurora_forget_vulkan_start();
     }
 
     std::cerr.flush();
