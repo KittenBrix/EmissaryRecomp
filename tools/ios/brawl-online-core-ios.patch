@@ -29,7 +29,7 @@ index 8514582..dc45a0d 100644
    File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
    File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
 diff --git a/core/include/BrawlOnline/Config/OnlineSettings.h b/core/include/BrawlOnline/Config/OnlineSettings.h
-index 50fa1f1..7b11309 100644
+index be54db3..a72d314 100644
 --- a/core/include/BrawlOnline/Config/OnlineSettings.h
 +++ b/core/include/BrawlOnline/Config/OnlineSettings.h
 @@ -60,6 +60,12 @@ extern const Info<int> ONLINE_INPUT_DELAY;
@@ -58,10 +58,10 @@ index 9011870..444e7e9 100644
  };
  
 diff --git a/core/include/BrawlOnline/Online/RoomMessages.h b/core/include/BrawlOnline/Online/RoomMessages.h
-index 122a3d8..ceece1b 100644
+index 3ae1fa2..5d4f440 100644
 --- a/core/include/BrawlOnline/Online/RoomMessages.h
 +++ b/core/include/BrawlOnline/Online/RoomMessages.h
-@@ -286,7 +286,8 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
+@@ -289,7 +289,8 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
  std::string HelloJson(const std::string& uid, const std::string& play_key,
                        const std::string& app_version, const std::string& platform,
                        const std::string& chat_key = {}, const std::string& engine = {},
@@ -114,7 +114,7 @@ index fa10bf2..192d10a 100644
  // Missing or non-numeric parts count as 0; a pre-release sorts before the release.
  int CompareVersions(const std::string& a, const std::string& b);
 diff --git a/core/src/Config/OnlineSettings.cpp b/core/src/Config/OnlineSettings.cpp
-index dbf994b..0ed9e01 100644
+index d4d3dbe..858dc66 100644
 --- a/core/src/Config/OnlineSettings.cpp
 +++ b/core/src/Config/OnlineSettings.cpp
 @@ -47,6 +47,7 @@ const Info<std::string> ONLINE_MM_HOST6{{System::Main, "Online", "MatchmakingHos
@@ -124,7 +124,7 @@ index dbf994b..0ed9e01 100644
 +const Info<bool> ONLINE_MATCH_MOBILE{{System::Main, "Online", "MatchMobile"}, true};
  const Info<int> ONLINE_OFFLINE_INPUT_DELAY{{System::Main, "Online", "OfflineInputDelay"}, 0};
  const Info<bool> ONLINE_MUSIC{{System::Main, "Online", "Music"}, true};
- const Info<bool> ONLINE_POTATO_MODE{{System::Main, "Online", "PotatoMode"}, false};
+ const Info<bool> ONLINE_SCREEN_STANDARD{{System::Main, "Online", "ScreenStandard"}, false};
 diff --git a/core/src/Online/Chat.cpp b/core/src/Online/Chat.cpp
 index a07df1a..7853b84 100644
 --- a/core/src/Online/Chat.cpp
@@ -172,10 +172,10 @@ index a07df1a..7853b84 100644
      v.members.push_back(std::move(out));
    }
 diff --git a/core/src/Online/Matchmaking.cpp b/core/src/Online/Matchmaking.cpp
-index b49bc26..8d103f7 100644
+index 039b550..1323d7a 100644
 --- a/core/src/Online/Matchmaking.cpp
 +++ b/core/src/Online/Matchmaking.cpp
-@@ -945,6 +945,11 @@ void Matchmaking::StartMatchmaking()
+@@ -986,6 +986,11 @@ void Matchmaking::StartMatchmaking()
    request["search"] = picojson::value(std::move(search));
    request["appVersion"] = picojson::value(APP_VERSION);
    request["platform"] = picojson::value(APP_PLATFORM);
@@ -188,10 +188,10 @@ index b49bc26..8d103f7 100644
    const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
    request["engine"] = picojson::value(engine.name);
 diff --git a/core/src/Online/RoomMessages.cpp b/core/src/Online/RoomMessages.cpp
-index bb84d75..e4a0029 100644
+index cb3ed68..be514e8 100644
 --- a/core/src/Online/RoomMessages.cpp
 +++ b/core/src/Online/RoomMessages.cpp
-@@ -861,7 +861,8 @@ Message Parse(const std::string& packet)
+@@ -865,7 +865,8 @@ Message Parse(const std::string& packet)
  std::string HelloJson(const std::string& uid, const std::string& play_key,
                        const std::string& app_version, const std::string& platform,
                        const std::string& chat_key, const std::string& engine,
@@ -201,7 +201,7 @@ index bb84d75..e4a0029 100644
  {
    picojson::object user;
    user["uid"] = picojson::value(uid);
-@@ -882,6 +883,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
+@@ -886,6 +887,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
    // The build of the game it runs (Online/GameBuild.h); none: P+, as before the field.
    if (!game.empty())
      o["game"] = picojson::value(game);
@@ -211,7 +211,7 @@ index bb84d75..e4a0029 100644
    o["gameAlive"] = picojson::value(true);
    // ... and plays a 2v2 party's pair room (docs/design/2v2.md, "The pair room").
 diff --git a/core/src/Online/Rooms.cpp b/core/src/Online/Rooms.cpp
-index a99ff16..e2f4a04 100644
+index 21610a7..804d3a5 100644
 --- a/core/src/Online/Rooms.cpp
 +++ b/core/src/Online/Rooms.cpp
 @@ -907,6 +907,38 @@ void PollJoinRequest()
