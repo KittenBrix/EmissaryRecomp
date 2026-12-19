@@ -71,6 +71,11 @@ EMISSARY_BRIDGE_EXPORT bool EmissaryBridge_TouchSelected(void);
 EMISSARY_BRIDGE_EXPORT void EmissaryBridge_SetTouchPad(int buttons, int stickX, int stickY, int substickX,
                                                         int substickY, int triggerLeft, int triggerRight);
 
+// The launcher's `--probe-disc <image>` (DvdRoot::Probe), asked in this process: whether the engine reads the disc
+// image in place. Prints its "disc-probe: ..." line and returns what the program's exit code would be (0 readable,
+// 2 unsupported, 3 not a disc or damaged, 4 can't open). Safe while no game runs.
+EMISSARY_BRIDGE_EXPORT int EmissaryBridge_ProbeDisc(const char* image_path);
+
 #ifdef __cplusplus
 }
 #endif

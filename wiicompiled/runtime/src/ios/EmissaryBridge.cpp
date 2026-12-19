@@ -23,6 +23,8 @@
 #include "audio_backend.h"
 #include "fiber_manager.h"
 #include "touch_pad.h"
+#include "dvd_root.h"
+#include <filesystem>
 
 // main.cpp (only compiled in under MKW_IOS_EMBEDDED, see the #elif branch beside the standalone iOS main()).
 extern "C" int EmissaryBridge_Run(int argc, char** argv);
@@ -105,6 +107,11 @@ bool EmissaryBridge_TouchSelected(void) {
 void EmissaryBridge_SetTouchPad(int buttons, int stickX, int stickY, int substickX, int substickY,
                                  int triggerLeft, int triggerRight) {
     TouchPad::SetPad(buttons, stickX, stickY, substickX, substickY, triggerLeft, triggerRight);
+}
+
+int EmissaryBridge_ProbeDisc(const char* image_path) {
+    if (image_path == nullptr) return 4;
+    return DvdRoot::Probe(std::filesystem::path(image_path));
 }
 
 #endif  // __APPLE__ && TARGET_OS_IPHONE && MKW_IOS_EMBEDDED
