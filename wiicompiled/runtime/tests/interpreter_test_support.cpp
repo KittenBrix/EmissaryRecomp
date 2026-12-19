@@ -96,7 +96,7 @@ void RunLoop(CpuContext* ctx, GuestFunction pass) { pass(ctx); throw std::runtim
 void UpdateSystem(CpuContext*, GuestFunction) { std::abort(); }
 void SeedCrossplayStage() { std::abort(); }
 bool DrivesLoop() { return false; }
-void AnchorPads() { std::abort(); }
+void AnchorPads(bool) { std::abort(); }
 LoopCallAction LoopCall(CpuContext*, uint32_t) { std::abort(); }
 void LoopCallDone(uint32_t) { std::abort(); }
 }

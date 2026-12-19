@@ -7,7 +7,9 @@ void Run(CpuContext* ctx, GuestFunction gameProc);
 void RunLoop(CpuContext* ctx, GuestFunction gameProc);
 void SeedCrossplayStage();
 bool DrivesLoop();
-void AnchorPads();
+// After the pad thread's call of updateLow (0x80029438). translatedCall: from the translated pad thread loop
+// (MKW_STATIC_TRANSLATED_CALL), which goes on in the interpreter once a mod has hooked it.
+void AnchorPads(bool translatedCall = true);
 void UpdateSystem(CpuContext* ctx, GuestFunction update);
 // A call made by the main loop body while RunLoop drives it (interpreted, 0x800171B4..0x80017508), or by a function
 // it runs inline. Invoke: call it as usual; Inline: interpret the callee in the caller's frame, so its own calls come
