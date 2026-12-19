@@ -36,6 +36,7 @@ typedef float4x4 mat4;
 typedef float3x4 mat3x4;
 template <typename T> inline T sel(T f, T t, bool c) { return c ? t : f; }
 #define round_even rint
+#define inversesqrt rsqrt
 inline float as_float(uint v) { return as_type<float>(v); }
 inline uint as_uint(float v) { return as_type<uint>(v); }
 inline int as_int(uint v) { return as_type<int>(v); }
