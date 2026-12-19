@@ -94,6 +94,8 @@ public class BrawlOnlineApplication extends DolphinApplication {
             if (a instanceof EmulationActivity) {
                 GamePerformance.onPause(a);
                 ControllerHotPlug.paused(a);
+                // The game's controllers' timing, its log line and a tip (ControllerReport).
+                if (a.isFinishing()) ControllerReport.gameEnded(a);
             }
         }
         @Override public void onActivityStopped(Activity a) {}
