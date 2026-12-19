@@ -55,6 +55,7 @@ public class DolphinPlayActivity extends FragmentActivity {
                 Os.unsetenv("PPR_MODS_ROOM");
                 Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
                 Os.unsetenv("BRAWL_ONLINE_MOBILE_DATA");
+                Os.unsetenv("BRAWL_ONLINE_SWING_DELAY");
             } catch (ErrnoException e) {
                 Log.w(TAG, "unsetenv", e);
             }
@@ -102,6 +103,9 @@ public class DolphinPlayActivity extends FragmentActivity {
             } else {
                 Os.unsetenv("BRAWL_ONLINE_MOBILE_DATA");
             }
+            // The profile's delay follows how much the round trip swings before each game (core
+            // GameplaySession.cpp SwingDelay): a phone's link, Wi-Fi or mobile data, swings more than a desktop's.
+            Os.setenv("BRAWL_ONLINE_SWING_DELAY", "1", true);
         } catch (ErrnoException e) {
             Log.w(TAG, "BRAWL_ONLINE_MOBILE_DATA", e);
         }

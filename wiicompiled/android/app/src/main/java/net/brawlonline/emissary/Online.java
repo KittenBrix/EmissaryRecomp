@@ -198,6 +198,8 @@ final class Online {
         // On mobile data a frame more of input delay on a profile (NetworkWatch.onMobileData).
         final boolean mobileData = online && NetworkWatch.onMobileData(c);
         if (mobileData) env.append("BRAWL_ONLINE_MOBILE_DATA=1\n");
+        // The profile's delay follows the round trip's swings (core GameplaySession.cpp SwingDelay).
+        if (online) env.append("BRAWL_ONLINE_SWING_DELAY=1\n");
         // A developer's own variables (AURORA_GFX_FLAGS, NSMBW_LOG_FPS, ...): files/data/debug.env, NAME=value lines, kept
         // across starts (adb: run-as ... to write it). launch.env is rewritten each start; SDL_main reads it.
         final File debugEnv = new File(data, "debug.env");
@@ -219,8 +221,10 @@ final class Online {
                 else Os.unsetenv("BRAWL_SD_IMAGE");
                 if (mobileData) Os.setenv("BRAWL_ONLINE_MOBILE_DATA", "1", true);
                 else Os.unsetenv("BRAWL_ONLINE_MOBILE_DATA");
+                Os.setenv("BRAWL_ONLINE_SWING_DELAY", "1", true);
             } else {
                 Os.unsetenv("BRAWL_ONLINE_MOBILE_DATA");
+                Os.unsetenv("BRAWL_ONLINE_SWING_DELAY");
                 Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
                 Os.unsetenv("BRAWL_ONLINE_CORE");
                 Os.unsetenv("BRAWL_SD_VOLATILE_WRITES");
