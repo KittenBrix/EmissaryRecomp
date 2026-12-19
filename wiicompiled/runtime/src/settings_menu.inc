@@ -210,13 +210,24 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
 // Looks that change the game's own: the CRT filter (with Locals Mode's crowd) and the outlines around the characters.
 void FunRows(std::vector<MenuRow>& rows) {
     CrtRows(rows);
-    static constexpr const char* kOutlines[] = {"OFF", "THIN", "THICK"};
+    static constexpr const char* kOutlines[] = {"OFF", "THIN", "THICK", "THICKEST"};
     const int outlines = RuntimeConfigFile::Outlines();
-    rows.push_back({"3DS Outlines", kOutlines[outlines], "Mimic the cel shading used in Smash 3DS", [outlines](int step) {
-                        const int next = Cycle(outlines, step, 3);
-                        RuntimeConfigFile::SetOutlines(next);
-                        ApplyOutlineStyle(next);
-                    }});
+    rows.push_back(
+        {"3DS Outlines", kOutlines[outlines], "Mimic the cel shading used in Smash 3DS", [outlines](int step) {
+             const int next = Cycle(outlines, step, 4);
+             RuntimeConfigFile::SetOutlines(next);
+             ApplyOutlineStyle(next);
+         }});
+    if (outlines != 0) {
+        const int profile = RuntimeConfigFile::Outline3dsProfile();
+        rows.push_back({"3DS outline profile", aurora_get_outline_3ds_profile_name(profile),
+                        "Color, blending and distance response from the selected 3DS stage profile.",
+                        [profile](int step) {
+                            const int next = Cycle(profile, step, aurora_get_outline_3ds_profile_count());
+                            RuntimeConfigFile::SetOutline3dsProfile(next);
+                            aurora_set_outline_3ds_profile(next);
+                        }});
+    }
 }
 
 void VolumeRow(std::vector<MenuRow>& rows, const char* label, int& percent, void (*apply)(float), bool (*save)(float)) {

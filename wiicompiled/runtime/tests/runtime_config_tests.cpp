@@ -62,7 +62,13 @@ int main() {
         if (!Require(config.audioVolume == std::optional<float>{0.25f},
                      "audio volume after a byte order mark was not loaded")) return 1;
     }
-    for (const int mode : {0, 1, 2}) {
+    for (const int profile : {0, 2, 3, 14, 16}) {
+        std::istringstream input("[video]\noutline_3ds_profile = " + std::to_string(profile) + "\n");
+        const auto config = RuntimeConfigFile::ParseConfig(input, "edge-profile.toml");
+        if (!Require(config.outline3dsProfile == std::optional<int32_t>{profile}, "3DS edge profile was not loaded"))
+            return 1;
+    }
+    for (const int mode : {0, 1, 2, 3}) {
         std::istringstream input("[video]\noutlines = " + std::to_string(mode) + "\n");
         const auto config = RuntimeConfigFile::ParseConfig(input, "outlines.toml");
         if (!Require(config.outlines == std::optional<int32_t>{mode}, "outline choice was not loaded")) return 1;
