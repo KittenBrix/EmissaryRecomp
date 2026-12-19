@@ -25,6 +25,9 @@
 #include <pthread.h>
 #endif
 #include "g3d_native.h"
+#include "fighter_outline_runtime.h"
+#include <aurora/gfx.h>
+#include <dolphin/gx/GXAurora.h>
 #include "gx_guest_write.h"
 #include "memory.h"
 #include "runtime_log.h"
@@ -61,8 +64,6 @@ extern "C" void GX_HLE_FIFO_WritePackets_G3D(const uint8_t* data, uint32_t sizeB
 extern "C" void GX__CallRegisterDisplayList_G3D(uint32_t listAddr, uint32_t nbytes);     // gx_dl.cpp
 extern "C" void GX__CallShapeDisplayList_G3D(uint32_t listAddr, uint32_t nbytes);        // gx_dl.cpp
 extern "C" void GX__ClearShapeDisplayLists_G3D();                                        // gx_dl.cpp
-extern "C" void GXSetOutlineScope(uint8_t character);  // Aurora GXAurora.cpp
-extern "C" bool aurora_get_outlines_on();             // Aurora aurora.cpp
 extern "C" void GX__LoadTexObj_HLE(uint32_t oa, uint32_t tid);
 extern "C" void GX__LoadTlut_HLE(uint32_t oa, uint32_t tl);
 extern "C" void GX__SetArray_HLE(uint32_t a, uint32_t ba, uint32_t str);
@@ -1437,6 +1438,7 @@ struct Job {
     std::vector<uint8_t> shadow;       // its Aurora register shadow
     uint32_t mxcsr = 0;                // its float environment (the HLE and Aurora convert floats)
     bool compiled = false;
+    FighterOutline::ModelState outline;
     // Nothing entered the command stream since the previous job's item (begin_deferred_job): the GX thread decodes
     // this job from the state the previous one left, which the worker's published-state mirrors describe, so it keeps
     // them (otherwise invalidated: every vertex descriptor, array and texture published again).
@@ -1547,8 +1549,16 @@ private:
                 GX_HLE_InvalidatePublishedState();
             }
             aurora::gx::worker::attach_deferred_job(job.aurora);
+            if (job.outline.character || job.outline.pass) {
+                job.outline.Emit();
+                FighterOutline::current.worldNormals = job.outline.worldNormals;
+            }
             g_nativeDraw = job.compiled;
             if (!Replay(job.rec, job.plans.data())) s_jobStats.failed.fetch_add(1, std::memory_order_relaxed);
+            if (job.outline.character || job.outline.pass) {
+                FighterOutline::ModelState{}.Emit();
+                FighterOutline::current.worldNormals.reset();
+            }
             g_nativeDraw = false;
             if (GXShadowDirtyState() != 0) {
                 GXShadowFlushDirty();
@@ -1838,6 +1848,7 @@ void RunNative(CpuContext* ctx, uint32_t mdl, bool compiled) {
                     job->rec.swap(s_rec);  // s_rec gets the slot's old buffer, cleared before the next recording
                     job->mxcsr = MkwGetHostFpControl();  // MXCSR or FPCR (the worker applies it)
                     job->compiled = compiled;
+                    job->outline = FighterOutline::current;
                     job->carry = carry;
                     s_jobStats.carried += carry;
                     job->aurora = aj;
@@ -2007,101 +2018,6 @@ uint32_t s_sceneChangesSeen = 0;
 
 std::atomic<bool> s_drawSuppressed{false};  // SetDrawSuppressed
 
-// ---------------------------------------------------------------------------------------------------------------
-// The outline option (Options > FUN > 3DS Outlines; Aurora gfx/outline.hpp) outlines playable characters only: not the
-// stage (Smashville's villagers are skinned models too), items, a character's projectiles and other articles, assist
-// trophies or enemies. Each model's draws are marked for Aurora (GXSetOutlineScope) as this hook starts it, so with
-// the native draw path off (G3D_NATIVE=0) nothing is outlined.
-//
-// A playable character is a Fighter task. g_taskScheduler (.sbss 0x805A0068) keeps its 14 render lists at +0xF8,
-// linked through gfTask+0x18, and a task's category is in bits 7-14 of its word at +0x2C (gfTask::Category_Fighter
-// 0xA; Brawl Online's plugin finds the stage's Ground tasks the same way, potato.cpp). A Fighter's models: +0x60 its
-// module accesser, +0xD8 the module enumeration, +0x04 the model module, which holds its nw4r ScnMdls (a ScnMdl's
-// ResMdl, the MDL0 block, at +0xE8). P+, its mods and vBrawl all run Brawl's own code for these, so a mod's
-// characters are found the same way, whatever their models.
-//
-// Aurora draws a character model's shells before the model's own draws, so what the model draws over itself without
-// depth stays on top (P+'s Game & Watch: his border in the port's colour, blended or without depth writes).
-// ---------------------------------------------------------------------------------------------------------------
-constexpr uint32_t kTaskScheduler = 0x805A0068, kSchedRenderLists = 0xF8, kRenderLists = 14;
-constexpr uint32_t kTaskRenderNext = 0x18, kTaskBits = 0x2C, kCategoryFighter = 0xA;
-constexpr uint32_t kFighterAccesser = 0x60, kAccesserEnumeration = 0xD8, kEnumerationModel = 0x04;
-constexpr uint32_t kModelModuleBytes = 0xCC, kScnMdlResMdl = 0xE8, kMdl0Magic = 0x4D444C30;  // "MDL0"
-// The model module's shadow model ("FitMarioShd" etc.: drawn into the shadow pass, never seen): no outline.
-constexpr uint32_t kModelModuleShadow = 0xB4;
-constexpr uint32_t kGameFrame = 0x901812A4;  // gfApplication's frame counter
-
-bool GuestPtr(uint32_t a) {
-    return (a & 3) == 0 && ((a >= 0x80000000u && a < 0x81800000u) || (a >= 0x90000000u && a < 0x94000000u));
-}
-
-// The MDL0 block of a ScnMdl at `scn`, or 0.
-uint32_t ScnMdlResMdl(uint32_t scn) {
-    if (!GuestPtr(scn)) return 0;
-    const uint32_t mdl = R32(scn + kScnMdlResMdl);
-    return GuestPtr(mdl) && R32(mdl) == kMdl0Magic ? mdl : 0;
-}
-
-struct CharacterModels {
-    uint32_t frame = 0, scene = 0;
-    bool valid = false;
-    std::vector<uint32_t> mdls;  // the characters' MDL0 blocks this frame
-    std::unordered_map<uint32_t, bool> logged;
-};
-CharacterModels s_characters;
-bool s_outlineScopeSent = false;
-bool s_outlineLog = false;  // G3D_OUTLINE_LOG=1: each character model once, as found
-
-void FindCharacterModels(std::vector<uint32_t>& out) {
-    out.clear();
-    const uint32_t sched = R32(kTaskScheduler);
-    if (!GuestPtr(sched)) return;
-    for (uint32_t list = 0; list < kRenderLists; ++list) {
-        uint32_t task = R32(sched + kSchedRenderLists + 4 * list);
-        for (uint32_t n = 0; GuestPtr(task) && n < 4096; ++n, task = R32(task + kTaskRenderNext)) {
-            if (((R32(task + kTaskBits) >> 7) & 0xFF) != kCategoryFighter) continue;
-            const uint32_t acc = R32(task + kFighterAccesser);
-            if (!GuestPtr(acc)) continue;
-            const uint32_t en = R32(acc + kAccesserEnumeration);
-            if (!GuestPtr(en)) continue;
-            const uint32_t model = R32(en + kEnumerationModel);
-            if (!GuestPtr(model)) continue;
-            for (uint32_t off = 0; off < kModelModuleBytes; off += 4) {
-                if (off == kModelModuleShadow) continue;
-                const uint32_t mdl = ScnMdlResMdl(R32(model + off));
-                if (mdl != 0 && std::find(out.begin(), out.end(), mdl) == out.end()) {
-                    out.push_back(mdl);
-                    if (s_outlineLog && !s_characters.logged[mdl]) {
-                        s_characters.logged[mdl] = true;
-                        RT_LOGF(RT_TAG_GX, "[outline] character model %s: fighter task 0x%08X, model module 0x%08X "
-                                "+0x%X, ScnMdl 0x%08X, MDL0 0x%08X\n", ModelName(mdl).c_str(), task, model, off,
-                                R32(model + off), mdl);
-                    }
-                }
-            }
-        }
-    }
-}
-
-// The model is a playable character's, which gets an outline. False whenever outlines are off.
-bool OutlineModel(uint32_t mdl) {
-    if (!aurora_get_outlines_on()) return false;
-    const uint32_t frame = R32(kGameFrame);
-    if (!s_characters.valid || s_characters.frame != frame || s_characters.scene != s_sceneChangesSeen) {
-        s_characters.frame = frame;
-        s_characters.scene = s_sceneChangesSeen;
-        s_characters.valid = true;
-        FindCharacterModels(s_characters.mdls);
-    }
-    return std::find(s_characters.mdls.begin(), s_characters.mdls.end(), mdl) != s_characters.mdls.end();
-}
-
-void SendOutlineScope(bool character) {
-    if (character == s_outlineScopeSent) return;
-    GXSetOutlineScope(character ? 1 : 0);
-    s_outlineScopeSent = character;
-}
-
 bool DrawResMdlDirectlyHook(CpuContext* ctx) {
     // The projection the model is drawn with: what code (Brawl Online's plugin, around a HUD model's draw) left in the
     // GX state since GXSetProjection, before the draw is recorded or deferred to the worker (gx_transform.cpp).
@@ -2115,8 +2031,6 @@ bool DrawResMdlDirectlyHook(CpuContext* ctx) {
     auto [it, inserted] = s_models.try_emplace(mdl);
     ModelInfo& info = it->second;
     if (inserted) info.name = ModelName(mdl);
-    // Before the model's first draw, native or translated (a declined model's draws keep the mark until the next model).
-    SendOutlineScope(OutlineModel(mdl));
     const Decline d = Check(ctx, mdl, info);
     if (s_log && !info.logged) {
         info.logged = true;
@@ -2142,7 +2056,6 @@ bool DrawResMdlDirectlyHook(CpuContext* ctx) {
     }
     const uint64_t recordsBefore = s_drawRecords;
     RunNative(ctx, mdl, s_compiled);
-    SendOutlineScope(false);
     ++s_stats.native;
     s_stats.draws += s_drawRecords - recordsBefore;
     if (info.name.find("Stg") != std::string::npos) {
@@ -2160,7 +2073,6 @@ struct Install {
         const char* v = std::getenv("G3D_NATIVE");
         s_mode = v != nullptr ? std::atoi(v) : 1;
         s_log = std::getenv("G3D_NATIVE_LOG") != nullptr;
-        s_outlineLog = std::getenv("G3D_OUTLINE_LOG") != nullptr;
         if (const char* async = std::getenv("G3D_NATIVE_ASYNC")) s_async = std::atoi(async);
         if (const char* carry = std::getenv("G3D_NATIVE_CARRY")) s_carry = carry[0] != '0';
         if (const char* takeBack = std::getenv("G3D_NATIVE_TAKEBACK")) s_takeBackMirror = std::string(takeBack) != "wait";
@@ -2184,6 +2096,8 @@ struct Install {
 } s_install;
 
 }  // namespace
+
+bool IsDrawSuppressed() { return s_drawSuppressed.load(std::memory_order_relaxed); }
 
 void SetDrawSuppressed(bool suppressed) { s_drawSuppressed.store(suppressed, std::memory_order_relaxed); }
 }  // namespace g3dn

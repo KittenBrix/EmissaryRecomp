@@ -1013,6 +1013,7 @@ bool DolphinControlsRumble(int32_t chan, bool on) {
 }
 
 bool Playback() { return Enabled() && B::CorePlayback(); }
+bool InSession() { return Enabled() && B::CoreInSession(); }
 int32_t MotorPad(int32_t chan, uint32_t* generation) {
     *generation = 0;
     return Enabled() ? B::CoreMotorPad(chan, generation) : chan;

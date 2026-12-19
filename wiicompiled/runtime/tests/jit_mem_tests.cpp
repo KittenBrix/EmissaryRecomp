@@ -600,6 +600,8 @@ void IntegerLoads() {
 // what the same load of zero bytes at a mapped address gives (Brawl Online bug report #571: a mod's hook loaded an object
 // through a null handle at 0x18, the disc magic 0x5D1C9EA3 in MEM1's low memory, and called through it; #654: R+'s Sora
 // PSA command handler loaded through an argument pointer of 0xF03F0000). The locked cache itself still reads its bytes.
+// Mapped addresses where no bank lies read 0 too (memory.cpp BackLeanHoles): 0x88000000 past MEM1's copies, 0xCE000000
+// past the MMIO window, 0x9F000000 and 0xD53EA988 past MEM2's 80 MiB (#838: R+'s Roxas loaded through 0xD53EA989).
 void UnmappedLoads() {
     constexpr uint32_t kZeroAt = 0x80300400u;
     constexpr uint32_t kMappedAt = 0x80320040u;  // the same planted bytes as the locked cache's at 0x40
@@ -633,7 +635,8 @@ void UnmappedLoads() {
     };
     for (const LoadKind& k : kLoads) {
         for (uint32_t ea : {0x00000008u, 0x00000018u, 0x00000FFCu, 0x00330000u, 0x10100000u, 0x7FFFFFF0u, 0xA0000040u,
-                            0xB03F0000u, 0xE0040000u, 0xF03F0000u, 0xFFFFFFF0u}) {
+                            0xB03F0000u, 0xE0040000u, 0xF03F0000u, 0xFFFFFFF0u, 0x88000000u, 0xCE000000u, 0x9F000000u,
+                            0xD53EA988u}) {
             const uint32_t w = k.encode(5, 3);
             const bool raZero = (w >> 26) == 31 && ((w >> 16) & 31) == 0;  // the address is r3 alone
             const uint32_t back = raZero ? 0u : static_cast<uint32_t>(kDisp);
@@ -700,7 +703,8 @@ void UnmappedLoads() {
         if (!ok && ++g_failures <= 12) std::printf("FAIL translated %s at %08X\n", what, ea);
     };
     for (uint32_t ea : {0x00000008u, 0x00000018u, 0x0003E964u, 0x00330000u, 0x10100000u, 0x7FFFFFF0u, 0xA0000040u,
-                        0xB03F0000u, 0xE0040000u, 0xF03F0000u, 0xFFFFFFF0u}) {
+                        0xB03F0000u, 0xE0040000u, 0xF03F0000u, 0xFFFFFFF0u, 0x88000000u, 0xCE000000u, 0x9F000000u,
+                        0xD53EA988u, 0xD53EA989u, 0x9FFFFFF0u}) {
         expect(MemoryInline::FlatRead8(ea) == 0 && MemoryInline::FlatRead16(ea) == 0 && MemoryInline::FlatRead32(ea) == 0,
                "integer load", ea);
         expect(MemoryInline::FlatReadFloat32(ea) == 0.0 && MemoryInline::FlatReadFloat64(ea) == 0.0, "float load", ea);

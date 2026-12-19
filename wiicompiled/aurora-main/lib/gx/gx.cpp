@@ -197,6 +197,8 @@ struct StaticTextureSourceEntry {
   gfx::TextureHandle handle;
   u64 digest = 0;
   u32 sourceSize = 0;
+  // The texDataVersion the bytes were last proved at (see source_map_key).
+  u32 texDataVersion = 0;
   u64 validationRevision = 0;
   u64 sourceGeneration = kGuestWriteUntracked;
 };
@@ -207,6 +209,7 @@ struct StaticPaletteTextureSourceEntry {
   u64 tlutDigest = 0;
   u32 textureSize = 0;
   u32 tlutSize = 0;
+  u32 texDataVersion = 0;
   u64 validationRevision = 0;
   u64 textureGeneration = kGuestWriteUntracked;
   u64 tlutGeneration = kGuestWriteUntracked;
@@ -353,12 +356,14 @@ static bool source_matches_digest(const void* data, size_t size, u64 digest, u32
 // A source whose generation still matches the one recorded beside its digest cannot have been written since, so the digest is skipped.
 static bool validate_static_texture_source_entry(const StaticTextureKey& key,
                                                  StaticTextureSourceEntry& entry) noexcept {
-  if (entry.validationRevision == s_staticTextureCacheValidationRevision) {
+  const bool sameVersion = entry.texDataVersion == key.texDataVersion;
+  if (sameVersion && entry.validationRevision == s_staticTextureCacheValidationRevision) {
     return true;
   }
   const u32 dataSize = static_texture_data_size(key);
   const u64 generation = guest_write_generation(key.data, dataSize);
-  if (dataSize == entry.sourceSize && guest_write_generation_matches(entry.sourceGeneration, generation)) {
+  if (sameVersion && dataSize == entry.sourceSize &&
+      guest_write_generation_matches(entry.sourceGeneration, generation)) {
     entry.validationRevision = s_staticTextureCacheValidationRevision;
     note_texture_cache_stamp();
     return true;
@@ -366,6 +371,7 @@ static bool validate_static_texture_source_entry(const StaticTextureKey& key,
   if (!source_matches_digest(key.data, dataSize, entry.digest, entry.sourceSize)) {
     return false;
   }
+  entry.texDataVersion = key.texDataVersion;
   entry.sourceGeneration = generation;
   entry.validationRevision = s_staticTextureCacheValidationRevision;
   note_texture_cache_stamp();
@@ -374,14 +380,15 @@ static bool validate_static_texture_source_entry(const StaticTextureKey& key,
 
 static bool validate_static_palette_texture_source_entry(const StaticPaletteTextureKey& key,
                                                         StaticPaletteTextureSourceEntry& entry) noexcept {
-  if (entry.validationRevision == s_staticTextureCacheValidationRevision) {
+  const bool sameVersion = entry.texDataVersion == key.texture.texDataVersion;
+  if (sameVersion && entry.validationRevision == s_staticTextureCacheValidationRevision) {
     return true;
   }
   const u32 textureDataSize = static_texture_data_size(key.texture);
   const size_t tlutDataSize = static_cast<size_t>(key.tlutEntries) * sizeof(u16);
   const u64 textureGeneration = guest_write_generation(key.texture.data, textureDataSize);
   const u64 tlutGeneration = guest_write_generation(key.tlutData, tlutDataSize);
-  const bool skippable = textureDataSize == entry.textureSize && tlutDataSize == entry.tlutSize &&
+  const bool skippable = sameVersion && textureDataSize == entry.textureSize && tlutDataSize == entry.tlutSize &&
                          guest_write_generation_matches(entry.textureGeneration, textureGeneration) &&
                          guest_write_generation_matches(entry.tlutGeneration, tlutGeneration);
   if (!skippable) {
@@ -391,6 +398,7 @@ static bool validate_static_palette_texture_source_entry(const StaticPaletteText
     if (!textureOk || !tlutOk) {
       return false;
     }
+    entry.texDataVersion = key.texture.texDataVersion;
     entry.textureGeneration = textureGeneration;
     entry.tlutGeneration = tlutGeneration;
   }
@@ -408,6 +416,7 @@ static StaticTextureSourceEntry make_static_texture_source_entry(const StaticTex
       .handle = handle,
       .digest = digest_source_bytes(key.data, dataSize),
       .sourceSize = dataSize,
+      .texDataVersion = key.texDataVersion,
       .validationRevision = s_staticTextureCacheValidationRevision,
       .sourceGeneration = generation,
   };
@@ -426,6 +435,7 @@ static StaticPaletteTextureSourceEntry make_static_palette_texture_source_entry(
       .tlutDigest = digest_source_bytes(key.tlutData, tlutDataSize),
       .textureSize = textureDataSize,
       .tlutSize = static_cast<u32>(tlutDataSize),
+      .texDataVersion = key.texture.texDataVersion,
       .validationRevision = s_staticTextureCacheValidationRevision,
       .textureGeneration = textureGeneration,
       .tlutGeneration = tlutGeneration,
@@ -460,6 +470,20 @@ StaticPaletteTextureKey make_static_palette_texture_key(const GXTexObj_& obj, co
       .tlutEntries = tlut.numEntries,
       .tlutDigest = digest_source_bytes(tlut.data, static_cast<size_t>(tlut.numEntries) * sizeof(u16)),
   };
+}
+
+// The source caches are keyed by the image without its texDataVersion. A flush over a texture's RAM marks the object
+// for upload and bumps the version even when the bytes stay the same: Brawl does that over the Wolf blaster's textures
+// on every shot, so a versioned key re-created ~22 textures per shot (bug #825). The entry keeps the version instead,
+// and a new one has to prove the bytes by digest.
+StaticTextureKey source_map_key(StaticTextureKey key) {
+  key.texDataVersion = 0;
+  return key;
+}
+
+StaticPaletteTextureKey source_map_key(StaticPaletteTextureKey key) {
+  key.texture.texDataVersion = 0;
+  return key;
 }
 
 bool can_cache_static_texture_upload(const GXTexObj_& obj) noexcept {
@@ -616,7 +640,7 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
       }
       return handle;
     }
-    if (auto it = s_staticTextureSourceCache.find(sourceKey); it != s_staticTextureSourceCache.end()) {
+    if (auto it = s_staticTextureSourceCache.find(source_map_key(sourceKey)); it != s_staticTextureSourceCache.end()) {
       if (!validate_static_texture_source_entry(sourceKey, it->second)) {
         s_staticTextureSourceCache.erase(it);
         clear_static_source_front_cache();
@@ -654,7 +678,7 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
         absl::erase_if(s_staticTextureSourceCache, [](const auto& item) { return item.second.handle.use_count() <= 1; });
         clear_static_source_front_cache();
       }
-      s_staticTextureSourceCache[sourceKey] = make_static_texture_source_entry(sourceKey, handle);
+      s_staticTextureSourceCache[source_map_key(sourceKey)] = make_static_texture_source_entry(sourceKey, handle);
       store_static_source_front_cache(sourceKey, sourceHash, handle);
       if (obj.texObjId != 0) {
         record_tex_obj_source_key(obj.texObjId, sourceKey);
@@ -683,7 +707,7 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
   const StaticPaletteTextureKey sourceKey =
       canUseSourceCache ? make_static_palette_texture_key(obj, tlut) : StaticPaletteTextureKey{};
   if (canUseSourceCache) {
-    if (auto it = s_staticPaletteTextureSourceCache.find(sourceKey);
+    if (auto it = s_staticPaletteTextureSourceCache.find(source_map_key(sourceKey));
         it != s_staticPaletteTextureSourceCache.end()) {
       if (!validate_static_palette_texture_source_entry(sourceKey, it->second)) {
         s_staticPaletteTextureSourceCache.erase(it);
@@ -724,7 +748,8 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
       if (s_staticPaletteTextureSourceCache.size() >= 1024) {
         absl::erase_if(s_staticPaletteTextureSourceCache, [](const auto& item) { return item.second.handle.use_count() <= 1; });
       }
-      s_staticPaletteTextureSourceCache[sourceKey] = make_static_palette_texture_source_entry(sourceKey, handle);
+      s_staticPaletteTextureSourceCache[source_map_key(sourceKey)] =
+          make_static_palette_texture_source_entry(sourceKey, handle);
       if (obj.texObjId != 0) {
         record_tex_obj_palette_source_key(obj.texObjId, sourceKey);
       }
@@ -1064,13 +1089,13 @@ void evict_texture_object(u32 texObjId) noexcept {
     s_textureObjectCaches.erase(it);
   }
   if (const auto it = s_texObjSourceKeys.find(texObjId); it != s_texObjSourceKeys.end()) {
-    s_staticTextureSourceCache.erase(it->second);
+    s_staticTextureSourceCache.erase(source_map_key(it->second));
     s_texObjSourceKeys.erase(it);
     s_texObjSourceKeyMemo.forget(texObjId);
     clear_static_source_front_cache();
   }
   if (const auto it = s_texObjPaletteSourceKeys.find(texObjId); it != s_texObjPaletteSourceKeys.end()) {
-    s_staticPaletteTextureSourceCache.erase(it->second);
+    s_staticPaletteTextureSourceCache.erase(source_map_key(it->second));
     s_texObjPaletteSourceKeys.erase(it);
     s_texObjPaletteSourceKeyMemo.forget(texObjId);
   }
@@ -1089,7 +1114,7 @@ void evict_tlut_object(u32 tlutObjId) noexcept {
     for (const u32 texObjId : it->second.staticTextureUsers) {
       s_textureObjectCaches.erase(texObjId);
       if (const auto keyIt = s_texObjPaletteSourceKeys.find(texObjId); keyIt != s_texObjPaletteSourceKeys.end()) {
-        s_staticPaletteTextureSourceCache.erase(keyIt->second);
+        s_staticPaletteTextureSourceCache.erase(source_map_key(keyIt->second));
         s_texObjPaletteSourceKeys.erase(keyIt);
         s_texObjPaletteSourceKeyMemo.forget(texObjId);
       }
@@ -1752,13 +1777,22 @@ gpu::GraphicsPipeline build_pipeline(const PipelineConfig& config, const GXShade
               .src_color_blendfactor = blendState.color.srcFactor,
               .dst_color_blendfactor = blendState.color.dstFactor,
               .color_blend_op = blendState.color.operation,
-              .src_alpha_blendfactor = blendState.alpha.srcFactor,
-              .dst_alpha_blendfactor = blendState.alpha.dstFactor,
+              .src_alpha_blendfactor =
+                  config.shaderConfig.outlineHull == 2 ? SDL_GPU_BLENDFACTOR_ONE : blendState.alpha.srcFactor,
+              .dst_alpha_blendfactor =
+                  config.shaderConfig.outlineHull == 2 ? SDL_GPU_BLENDFACTOR_ZERO : blendState.alpha.dstFactor,
               .alpha_blend_op = blendState.alpha.operation,
               .color_write_mask = to_write_mask(config.colorUpdate, config.alphaUpdate),
               .enable_blend = true,
               .enable_color_write_mask = true,
           },
+  };
+  const bool outline = config.shaderConfig.outlineHull == 2;
+  const SDL_GPUStencilOpState stencil{
+      .fail_op = SDL_GPU_STENCILOP_KEEP,
+      .pass_op = outline ? SDL_GPU_STENCILOP_INVERT : SDL_GPU_STENCILOP_REPLACE,
+      .depth_fail_op = SDL_GPU_STENCILOP_KEEP,
+      .compare_op = outline ? SDL_GPU_COMPAREOP_LESS : SDL_GPU_COMPAREOP_ALWAYS,
   };
   const SDL_GPUGraphicsPipelineCreateInfo info{
       .vertex_shader = shaders.vertex->handle,
@@ -1775,8 +1809,13 @@ gpu::GraphicsPipeline build_pipeline(const PipelineConfig& config, const GXShade
       .depth_stencil_state =
           SDL_GPUDepthStencilState{
               .compare_op = config.depthCompare ? to_compare_function(config.depthFunc) : SDL_GPU_COMPAREOP_ALWAYS,
+              .back_stencil_state = stencil,
+              .front_stencil_state = stencil,
+              .compare_mask = 0xFF,
+              .write_mask = 0xFF,
               .enable_depth_test = true,
               .enable_depth_write = config.depthUpdate,
+              .enable_stencil_test = outline || config.shaderConfig.outlineHull == 3,
           },
       .target_info =
           SDL_GPUGraphicsPipelineTargetInfo{

@@ -5,6 +5,8 @@
 #include "gx.hpp"
 #include "gx_fmt.hpp"
 #include "shader_info.hpp"
+#include "shader_expressions.hpp"
+#include "../gfx/outline_shader.hpp"
 
 #include <dolphin/gx/GXEnum.h>
 
@@ -43,7 +45,7 @@ static inline std::string_view chan_comp(GXTevColorChan chan) noexcept {
   }
 }
 
-static bool is_alpha_bump_channel(GXChannelID id) noexcept { return id == GX_ALPHA_BUMP || id == GX_ALPHA_BUMPN; }
+bool is_alpha_bump_channel(GXChannelID id) noexcept { return id == GX_ALPHA_BUMP || id == GX_ALPHA_BUMPN; }
 
 static std::string_view disabled_texture_color(const ShaderConfig& config) noexcept {
   return config.numTexGens == 0 ? "vec3(0.0)"sv : "vec3(1.0)"sv;
@@ -106,7 +108,7 @@ u8 color_channel(GXChannelID id) noexcept {
   }
 }
 
-static std::string color_arg_reg(GXTevColorArg arg, size_t stageIdx, const ShaderConfig& config,
+std::string color_arg_reg(GXTevColorArg arg, size_t stageIdx, const ShaderConfig& config,
                                  const TevStage& stage) {
   switch (arg) {
     DEFAULT_FATAL("invalid color arg {}", underlying(arg));
@@ -242,7 +244,7 @@ static std::string color_arg_reg(GXTevColorArg arg, size_t stageIdx, const Shade
   }
 }
 
-static std::string alpha_arg_reg(GXTevAlphaArg arg, size_t stageIdx, const ShaderConfig& config,
+std::string alpha_arg_reg(GXTevAlphaArg arg, size_t stageIdx, const ShaderConfig& config,
                                  const TevStage& stage) {
   switch (arg) {
     DEFAULT_FATAL("invalid alpha arg {}", underlying(arg));
@@ -414,7 +416,7 @@ static std::string tev_op(GXTevOp op, GXTevBias bias, GXTevScale scale, std::str
   }
 }
 
-static std::string tev_color_op(GXTevOp op, GXTevBias bias, GXTevScale scale, bool clamp,
+std::string tev_color_op(GXTevOp op, GXTevBias bias, GXTevScale scale, bool clamp,
                                 std::string_view a, std::string_view b, std::string_view c, std::string_view d) {
   const auto overflow = [](std::string_view reg) { return fmt::format("tev_overflow_vec3f({})", reg); };
   std::string expr = tev_op(op, bias, scale, overflow(a), overflow(b), overflow(c), d, "vec3(0)"sv, "vec3f"sv);
@@ -422,7 +424,7 @@ static std::string tev_color_op(GXTevOp op, GXTevBias bias, GXTevScale scale, bo
                : fmt::format("clamp({}, vec3(-1024.0 / 255.0), vec3(1023.0 / 255.0))", expr);
 }
 
-static bool alpha_compare_uses_color_inputs(GXTevOp op) noexcept {
+bool alpha_compare_uses_color_inputs(GXTevOp op) noexcept {
   switch (op) {
   case GX_TEV_COMP_R8_GT:
   case GX_TEV_COMP_R8_EQ:
@@ -436,7 +438,7 @@ static bool alpha_compare_uses_color_inputs(GXTevOp op) noexcept {
   }
 }
 
-static std::string tev_alpha_op(GXTevOp op, GXTevBias bias, GXTevScale scale, bool clamp,
+std::string tev_alpha_op(GXTevOp op, GXTevBias bias, GXTevScale scale, bool clamp,
                                 std::string_view a, std::string_view b, std::string_view c, std::string_view d,
                                 std::string_view colorA, std::string_view colorB) {
   const auto scalarOverflow = [](std::string_view reg) { return fmt::format("tev_overflow_f32({})", reg); };
@@ -567,7 +569,7 @@ static AlphaCompareExpr alpha_compare(GXCompare comp, u8 ref) {
   }
 }
 
-static inline std::string vtx_attr(const ShaderConfig& config, GXAttr attr) {
+std::string vtx_attr(const ShaderConfig& config, GXAttr attr) {
   const auto type = config.attrs[attr].attrType;
   if (type == GX_NONE) {
     if (attr == GX_VA_PNMTXIDX) {
@@ -615,7 +617,7 @@ static inline std::string vtx_attr(const ShaderConfig& config, GXAttr attr) {
   UNLIKELY FATAL("unhandled vtx attr {}", underlying(attr));
 }
 
-static std::string vertex_color_attr(const ShaderConfig& config, u32 channel) {
+std::string vertex_color_attr(const ShaderConfig& config, u32 channel) {
   const int attr = shader_vertex_color_attr(config, channel);
   return attr >= 0 ? vtx_attr(config, static_cast<GXAttr>(attr)) : "vec4(1.0)"s;
 }
@@ -1390,6 +1392,7 @@ vec3 tev_comp_rgb8_eq(vec3 a, vec3 b, vec3 c) {
 }
 )";
 
+
 struct GXShaderSource {
   gpu::shader::Interface vertex;
   gpu::shader::Interface fragment;
@@ -1515,7 +1518,7 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
       "\n    vec3 nrm_tmp = vec4({}, 0.0) * ubuf.nrm_mtx[in_pnmtxidx];"
       "\n    vec3 mv_nrm = sel(nrm_tmp, normalize(nrm_tmp), dot(nrm_tmp, nrm_tmp) > 1e-10);",
       vtx_attr(config, GX_VA_NRM));
-  if (config.outlineHull) {
+  if (config.outlineHull == 1) {
     // Expand along the projected normal and offset depth behind the model. Bind-pose noise keeps the line's
     // variation attached to the mesh; the zoom exponent lets width grow more slowly than the model on screen.
     std::string corners;
@@ -1546,6 +1549,8 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
         "\n    out_pos = vec4(out_pos.xy + hull_dir * (hull_px * 2.0) / ubuf.render_viewport_size * out_pos.w,"
         "\n                   hull_far.z / hull_far.w * out_pos.w, out_pos.w);",
         vtx_attr(config, GX_VA_POS), corners);
+  } else if (config.outlineHull == 2) {
+    vtxXfrAttrsPre += gfx::outline::build_geometry();
   }
 
   uniBufAttrs += "\n  mat4 proj;";
@@ -1680,13 +1685,16 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
       }
     }
 
+    auto edgeCc = cc;
+    if (config.outlineHull == 2)
+      edgeCc.lightingEnabled = false;
     if (UsePerPixelLighting) {
       fragmentFnPre += fmt::format("\n    vec4 rast{} = vec4(0.0);", i);
-      fragmentFnPre += lighting_func(config, cc, i, false);
+      fragmentFnPre += lighting_func(config, edgeCc, i, false);
       fragmentFnPre += lighting_func(config, cca, i, true);
     } else {
       varyings.push_back({.type = "vec4", .name = fmt::format("cc{}", i)});
-      vtxXfrAttrs += lighting_func(config, cc, i, false);
+      vtxXfrAttrs += lighting_func(config, edgeCc, i, false);
       vtxXfrAttrs += lighting_func(config, cca, i, true);
       fragmentFnPre += fmt::format("\n    vec4 rast{0} = vin.cc{0};", i);
     }
@@ -2183,7 +2191,7 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
   }
 
   fragmentFn += "\n    out_color = prev;";
-  if (config.outlineHull) {
+  if (config.outlineHull == 1) {
     // Saturate and deepen the model's colour, mix in the warm tint, then darken it for the shell.
     fragmentFn +=
         "\n    float hull_l = dot(prev.rgb, vec3(0.299, 0.587, 0.114));"
@@ -2201,6 +2209,14 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
     fragmentFn += fmt::format("\n    out_depth = {}ztexDepth;", UseReversedZ ? "1.0 - " : "");
   }
 
+  if (config.outlineHull == 2) {
+    varyings.push_back({.type = "vec4", .name = "edge_color"});
+    auto outline = gfx::outline::build_material(config, info);
+    vtxXfrAttrs += outline.vertex;
+    fragmentFnPre.clear();
+    fragmentFn = std::move(outline.fragment);
+  }
+
   GXShaderSource source;
   const gpu::shader::Uniform ubuf{
       .name = "ubuf",
@@ -2215,10 +2231,19 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
   source.vertex.stage = SDL_GPU_SHADERSTAGE_VERTEX;
   source.vertex.structs = structs;
   source.vertex.uniforms = {ubuf};
-  if (config.outlineHull) {
+  if (config.outlineHull == 1) {
     // Slot 1 in both stages; see outline::render_hull.
     source.vertex.uniforms.push_back(
         {.name = "hull", .members = "  vec4 params;\n  vec4 style;\n  vec4 shape;\n  vec4 zoom;"});
+  } else if (config.outlineHull == 2) {
+    // Slot 1 in both stages; see outline::render_hull.
+    source.vertex.uniforms.push_back(
+        {.name = "hull",
+         .members = "  vec4 params;\n  vec4 edge_range;\n  vec4 edge_offset;\n  vec4 control;\n  vec4 depth_axis;"});
+  }
+  if (config.outlineHull == 2) {
+    for (u32 i = 0; i < MaxTextures; ++i)
+      source.vertex.textures.push_back({.name = fmt::format("tex{}", i), .kind = gpu::shader::TextureKind::Float});
   }
   source.vertex.storageBuffers = {"vbuf", "abuf"};
   source.vertex.varyings = varyings;
@@ -2243,6 +2268,9 @@ GXShaders build_shader(const ShaderConfig& config) noexcept {
   ZoneScoped;
   const auto hash = xxh3_hash(config);
   const auto source = build_shader_source(config);
+  const std::string edgeHelpers =
+      config.outlineHull == 2 ? std::string(VertexHelpers) + std::string(FragmentHelpers) : std::string(VertexHelpers);
+  const std::string_view vertexHelpers = edgeHelpers;
   const auto vertexLabel = fmt::format("GX Shader {:x} vs", hash);
   const auto fragmentLabel = fmt::format("GX Shader {:x} fs", hash);
   // AURORA_SHADER_DUMP=<dir>: each GX shader's assembled source as <config hash>.vs / .fs. The hash is of the
@@ -2250,7 +2278,7 @@ GXShaders build_shader(const ShaderConfig& config) noexcept {
   static const char* dumpDir = std::getenv("AURORA_SHADER_DUMP");
   if (dumpDir != nullptr && dumpDir[0] != '\0') {
     for (const auto& [suffix, iface, helpers, body] :
-         {std::tuple{"vs", &source.vertex, VertexHelpers, &source.vertexBody},
+         {std::tuple{"vs", &source.vertex, vertexHelpers, &source.vertexBody},
           std::tuple{"fs", &source.fragment, FragmentHelpers, &source.fragmentBody}}) {
       const std::string path = fmt::format("{}/{:016x}.{}", dumpDir, hash, suffix);
       if (FILE* existing = std::fopen(path.c_str(), "r")) {  // the first build of a config wins, no rewrites
@@ -2265,7 +2293,7 @@ GXShaders build_shader(const ShaderConfig& config) noexcept {
     }
   }
   return {
-      .vertex = gpu::shader::create(source.vertex, VertexHelpers, source.vertexBody, vertexLabel.c_str()),
+      .vertex = gpu::shader::create(source.vertex, vertexHelpers, source.vertexBody, vertexLabel.c_str()),
       .fragment = gpu::shader::create(source.fragment, FragmentHelpers, source.fragmentBody, fragmentLabel.c_str()),
   };
 }

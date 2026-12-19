@@ -2474,10 +2474,16 @@ bool begin_frame() noexcept {
   // end_frame already synced; anything submitted since must still land in the frame it was meant for.
   gx::worker::sync();
 #ifdef AURORA_ENABLE_GX
-  if (gpu::device_lost() && !gpu::closing_for_lost_device() && !recover_lost_device()) {
-    return false;
+  if (gpu::device_lost() && !gpu::closing_for_lost_device()) {
+    recover_lost_device();  // false: it called gpu::close_for_lost_device, handled below
   }
   if (gpu::closing_for_lost_device()) {
+    // The frame worker sealed the last frame but waits for this begin to let it prepare the next one
+    // (prepareAllowed), and the game's next GXDrawDone waits for that seal: without the stop the game thread never
+    // gets back to the window's events, so the quit close_for_lost_device sent is never read and the window hangs
+    // until Windows closes it as Not responding (Brawl Online bug report #824: exit 0xCFFFFFFF, not 0x4C).
+    // recover_lost_device stops it the same way; once stopped, nothing waits for it and it is not started again.
+    stop_frame_worker();
     return false;
   }
 #endif
