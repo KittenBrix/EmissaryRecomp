@@ -4,6 +4,9 @@
 #include "ppc_runtime.h"
 #include "runtime_log.h"
 #include "system_bridge.h"
+#include "aurora_events.h"
+#include "brawl_dirty_memory.h"
+#include "brawl_online_core.h"
 
 #include <cstdlib>
 #include <cstdio>
@@ -11,6 +14,7 @@
 #include <string>
 #include <chrono>
 #include <thread>
+#include <atomic>
 
 namespace {
 
@@ -157,3 +161,104 @@ extern "C" uint32_t Exit_HLE(int status)
 }
 
 PPC_NATIVE_OVERRIDE(801E41A8, Exit_HLE, uint32_t, (int status), (status));
+
+// ---- Brawl's own shutdown on a close ------------------------------------------------------------------------------
+// Dolphin's Stop presses the Wii's power button unless a session or a replay runs (DolphinQt MainWindow::RequestStop,
+// UICommon::TriggerSTMPowerEvent), and Brawl then shuts down as a Wii does: its power callback
+// (gfShutdownManager::PowerOffCallback, 0x80030388) only sets g_gfShutdownManager's m_powerOff (bit 0x20 of its first
+// byte, 0x80495390), and gfShutdownManager::update, every frame, writes the save (a gmSysSave task: autosv0/1.bin,
+// with the name tags, rules and records), stops the motors, resets the application and calls OSShutdownSystem
+// (decomp sora/gf/gf_shutdown_manager.cpp). The close here ended the process at once, so whatever the save had only
+// in memory was lost: a name tag made on a character select is written when the select is left, so a tag made on an
+// online CSS was gone at the next start (Brawl Online's board, 2026-12-18). Here the close does what the callback
+// does, and the update's next step after the save (gfApplication::reset, below) closes the window.
+namespace {
+
+constexpr uint32_t kShutdownManager = 0x80495390u;  // g_gfShutdownManager (.bss)
+constexpr uint8_t kResetBits = 0x70u;               // m_reset, m_powerOff, m_returnToWiiMenu
+constexpr uint8_t kPowerOffBit = 0x20u;             // m_powerOff
+constexpr uint32_t kUpdateRuns = kShutdownManager + 0xCu;  // unkC, unkD: update goes on only while both are set
+// PowerOffCallback's code: lis r3,0x8049 / lbz r0,0x5390(r3) / ori r0,r0,0x20 / stb r0,0x5390(r3). The flag is set only
+// when the game in memory is the one whose layout this is.
+constexpr uint32_t kPowerOffCallback = 0x80030388u;
+constexpr uint32_t kPowerOffCode[] = {0x3C608049u, 0x88035390u, 0x60000020u, 0x98035390u};
+// How long the close waits for the game's shutdown (Brawl's own takes well under a second: the save and a reset).
+constexpr auto kShutdownLimit = std::chrono::seconds(8);
+
+std::atomic<bool> g_shutdownAsked{false};
+
+const char* WhyNoGameShutdown() {
+    if (BrawlOnlineCore::InSession()) return "a match's session or a replay is on";
+    try {
+        for (size_t i = 0; i < std::size(kPowerOffCode); ++i) {
+            if (Memory::Read32(kPowerOffCallback + static_cast<uint32_t>(i) * 4u) != kPowerOffCode[i])
+                return "not Brawl's power-off callback";
+        }
+        if (Memory::Read8(kShutdownManager) & kResetBits) return "the game's own reset or shutdown is under way";
+        if (!Memory::Read8(kUpdateRuns) || !Memory::Read8(kUpdateRuns + 1u)) return "the game's shutdown does not run yet";
+    } catch (const Memory::AccessViolation&) {
+        return "the game's memory is not readable";
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+bool GameShutdown::Begin() noexcept {
+    if (g_shutdownAsked.exchange(true)) {
+        RT_LOGF(RT_TAG_OS, "close: asked again while the game shuts down: closing now\n");
+        return false;
+    }
+    if (const char* why = WhyNoGameShutdown()) {
+        RT_LOGF(RT_TAG_OS, "close: closing at once (%s)\n", why);
+        return false;
+    }
+    try {
+        Memory::Write8(kShutdownManager, static_cast<uint8_t>(Memory::Read8(kShutdownManager) | kPowerOffBit));
+        BrawlDirtyMemory::Mark(kShutdownManager, 1);
+    } catch (const Memory::AccessViolation&) {
+        return false;
+    }
+    RT_LOGF(RT_TAG_OS, "close: the game's power button pressed: it writes its save, then shuts down\n");
+    std::fflush(stderr);
+    std::thread([] {
+        std::this_thread::sleep_for(kShutdownLimit);
+        RT_LOGF(RT_TAG_OS, "close: the game did not shut down within %d s: closing anyway\n",
+                static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(kShutdownLimit).count()));
+        ExitForAuroraWindowClose();
+    }).detach();
+    return true;
+}
+
+// 0x80016E70 -> gfApplication::reset, which only gfShutdownManager::update calls, once its save task is done and just
+// before OSShutdownSystem or OSReturnToMenu: the game has shut down (its save written), and the window closes as at a
+// close of its own (the core stopped, the SD card written back, exit code 0). reset's own steps (VISetBlack, VIFlush,
+// two VIWaitForRetrace) never returned here: the game's thread stood in them until the 8 s limit closed the window.
+extern "C" void gfApplicationReset_HLE()
+{
+    RT_LOGF(RT_TAG_OS, "gfApplication::reset: the game shut down (its save written), closing\n");
+    std::fflush(stderr);
+    ExitForAuroraWindowClose();
+}
+
+PPC_NATIVE_OVERRIDE_VOID(80016E70, gfApplicationReset_HLE, (), ());
+
+// 0x801DF318 -> OSShutdownSystem, 0x801DF604 -> OSReturnToMenu (also the SDK's own way out of the game): the window
+// closes the same way.
+extern "C" void OSShutdownSystem_HLE()
+{
+    RT_LOGF(RT_TAG_OS, "OSShutdownSystem: the game shut down, closing\n");
+    std::fflush(stderr);
+    ExitForAuroraWindowClose();
+}
+
+PPC_NATIVE_OVERRIDE_VOID(801DF318, OSShutdownSystem_HLE, (), ());
+
+extern "C" void OSReturnToMenu_HLE()
+{
+    RT_LOGF(RT_TAG_OS, "OSReturnToMenu: the game shut down, closing\n");
+    std::fflush(stderr);
+    ExitForAuroraWindowClose();
+}
+
+PPC_NATIVE_OVERRIDE_VOID(801DF604, OSReturnToMenu_HLE, (), ());

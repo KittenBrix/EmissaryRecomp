@@ -135,6 +135,23 @@ constexpr int kExitNoGraphicsApi = 0x4d;
 #endif
 }
 
+// Brawl's own shutdown on a close (hle/os/os_reset.cpp), as Dolphin's Stop presses the Wii's power button: the game
+// writes its save (name tags, rules, records), and its next step (gfApplication::reset, on its way to OSShutdownSystem)
+// closes the window (ExitForAuroraWindowClose). Begin: true when the game was asked (the close waits for it; after 8 s, or at a second
+// close, it closes anyway); false when it closes at once: asked already, a match's session or a replay on (Dolphin
+// closes those at once too), or the game not where its shutdown runs (still booting).
+namespace GameShutdown {
+bool Begin() noexcept;
+}
+
+// The window's close, the options menu's Quit and the exit prompt's Exit.
+inline void RequestWindowClose() noexcept {
+    if (GameShutdown::Begin()) {
+        return;
+    }
+    ExitForAuroraWindowClose();
+}
+
 // Update cached Aurora window/framebuffer dimensions based on pending events.
 inline void ProcessAuroraEvents(const AuroraEvent* events) {
     if (!events) {
@@ -164,7 +181,8 @@ inline void ProcessAuroraEvents(const AuroraEvent* events) {
             }
             break;
         case AURORA_EXIT:
-            ExitForAuroraWindowClose();
+            RequestWindowClose();
+            break;
         default:
             break;
         }

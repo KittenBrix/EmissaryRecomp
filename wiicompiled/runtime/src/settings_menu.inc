@@ -53,6 +53,14 @@ struct MenuState {
 
 int Cycle(int value, int step, int count) { return ((value + (step == 0 ? 1 : step)) % count + count) % count; }
 const char* OnOff(bool on) { return on ? "ON" : "OFF"; }
+// QUIT chosen twice: the menu closes and the game shuts down as at the window's close (RequestWindowClose: its save
+// is written first).
+void QuitFromMenu() {
+    g_menu.quitArmed = false;
+    SetTopBarVisible(false);
+    RequestWindowClose();
+}
+
 void Flash(std::string text) {
     g_menu.flash = std::move(text);
     g_menu.flashUntil = ImGui::GetTime() + 4.0;
@@ -1116,7 +1124,7 @@ void DrawOptionsMenu() {
                 g_menu.scroll = g_menu.scrollTarget = 0;
                 if (i == kTabResume) SetTopBarVisible(false);
                 if (i == kTabOnline) { OnlineMenu::SetOpen(true); SetTopBarVisible(false); }
-                if (i == kTabQuit) { if (g_menu.quitArmed) ExitForAuroraWindowClose(); g_menu.quitArmed = true; }
+                if (i == kTabQuit) { if (g_menu.quitArmed) QuitFromMenu(); else g_menu.quitArmed = true; }
             }
             if (focus != tabFocus && focus == i && !g_menu.inRows) g_menu.tab = i;  // hovered
             if (i == g_menu.tab && g_menu.inRows) MK::Arrow(c, kTabX1 + 14, y, 13, 3, MK::kOrange);
@@ -1230,7 +1238,7 @@ void DrawOptionsMenu() {
             if (nav.confirm || nav.right) {
                 if (g_menu.tab == kTabResume) SetTopBarVisible(false);
                 else if (g_menu.tab == kTabOnline) { OnlineMenu::SetOpen(true); SetTopBarVisible(false); }
-                else if (g_menu.tab == kTabQuit) { if (nav.confirm && g_menu.quitArmed) ExitForAuroraWindowClose(); g_menu.quitArmed = nav.confirm; }
+                else if (g_menu.tab == kTabQuit) { if (nav.confirm && g_menu.quitArmed) QuitFromMenu(); else g_menu.quitArmed = nav.confirm; }
                 else if (count > 0) g_menu.inRows = true, g_menu.row = 0, g_menu.scroll = g_menu.scrollTarget = 0;
             }
             if (nav.back) SetTopBarVisible(false);

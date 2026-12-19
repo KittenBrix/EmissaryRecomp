@@ -723,6 +723,9 @@ bool CoreSoundStop(uint32_t sound) { return Gprb::Session::OnSoundStop(Guard(), 
 void CoreLoopEnd() { Gprb::Session::OnLoopEnd(Guard()); }
 bool CoreDrivesLoop() { return Gprb::Session::DrivesLoop(); }
 bool CorePlayback() { return Gprb::Session::IsPlayback(); }
+bool CoreInSession() {
+    return Gprb::Session::GetLobby().active || Gprb::Session::DrivesLoop() || Gprb::Session::IsPlayback();
+}
 int CoreMotorPad(int chan, uint32_t* generation) {
     *generation = Gprb::MotorRouteGeneration();
     return Gprb::MotorPadOf(chan);
