@@ -700,6 +700,8 @@ struct OutlineShapeSource {
   u64 key = 0;
   AttrArray position{};
   AttrArray normal{};
+  const u8* list = nullptr;  // the list bytes the key digested
+  u32 listSize = 0;
 };
 std::vector<OutlineShapeSource> s_outlineShapeSources;
 // A draw's rebuilt normals (append_outline_normals), by its shape's key and everything else they are read from: the
@@ -714,8 +716,14 @@ bool outline_geometry_active() {
          s_outlineShapes.back();
 }
 std::vector<std::array<float, 3>> outline_draw_normals(GXVtxFmt fmt, const u8* vertices, u32 count);
-std::vector<std::array<float, 3>> outline_run_normals(GXVtxFmt fmt, u32 vtxSize, u16 vtxCount, const u8* data, u32 pos,
-                                                      u32 size, bool bigEndian);
+// Normals held elsewhere: in s_outlineNormalCache (whose rehashing moves the vectors, not their storage) or in
+// outline_run_normals' scratch vector, until the next lookup.
+struct OutlineNormalSpan {
+  const std::array<float, 3>* data = nullptr;
+  u32 size = 0;
+};
+OutlineNormalSpan outline_run_normals(GXVtxFmt fmt, u32 vtxSize, u16 vtxCount, const u8* data, u32 pos, u32 size,
+                                      bool bigEndian);
 // An outlined draw carries one rebuilt normal per vertex in a storage range of its own, so a later draw merges into it
 // only when that range already holds the later draw's normals. process() opens an outlined draw with the normals of
 // the draw commands right after it in the same list (outline_run_normals), as a compiled run does (outlineVertexCount),
@@ -2273,7 +2281,7 @@ static u32 calculate_last_vtx_size(GXVtxFmt fmt) {
 static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,
                                  uint16_t usedPnMtxMask, HashType matrixTopologySignature, HashType geometrySignature,
                                  bool interpolationIdentityActive, u32 outlineVertexCount = 0,
-                                 const std::vector<std::array<float, 3>>* outlineRunNormals = nullptr);
+                                 const OutlineNormalSpan* outlineRunNormals = nullptr);
 
 // The per-draw geometry signature, matrix-usage mask and draw-identity hashes exist purely to feed frame interpolation (build_uniform consumes them only after its `frame_interpolation_fps() == 0` early-out).
 static inline bool frame_interpolation_identity_needed() noexcept {
@@ -3380,14 +3388,14 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   const CachedIndexTemplate* mergeTemplate = mergeTarget != nullptr ? &cached_index_template(prim, vtxCount) : nullptr;
   // A new outlined draw takes the normals of the draws after it that will merge into it (OutlineRun); any new draw
   // ends the run it would have merged into.
-  std::vector<std::array<float, 3>> outlineRunNormals;
+  OutlineNormalSpan outlineRunNormals;
   if (mergeTarget == nullptr) {
     s_outlineRun = {};
     if (outline_geometry_active())
       outlineRunNormals = outline_run_normals(fmt, vtxSize, vtxCount, data, pos, size, bigEndian);
   }
   if (!admit_draw(prim, fmt, vtxCount, totalVtxBytes, mergeTarget != nullptr, mergeTemplate,
-                  static_cast<u32>(outlineRunNormals.size())))
+                  outlineRunNormals.size))
     throw gfx::StagingBatchFull{};
   const uint8_t* vertices = data + pos;
   gfx::Range vertRange = gfx::push_verts(vertices, totalVtxBytes);
@@ -3433,7 +3441,7 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   handle_draw_unmerged(prim, fmt, vtxCount, vertRange,
                        matrixUsage.mask, matrixUsage.topologySignature,
                        interpolationIdentityActive ? draw_geometry_signature(fmt, vertices, vtxCount, vtxSize) : 0,
-                       interpolationIdentityActive, 0, outlineRunNormals.empty() ? nullptr : &outlineRunNormals);
+                       interpolationIdentityActive, 0, outlineRunNormals.size == 0 ? nullptr : &outlineRunNormals);
   if (fullScreenQuad) {
     g_gxState.proj = widenedProj;
     g_gxState.stateDirty = true;
@@ -3619,7 +3627,7 @@ void arm_draw_dump(std::string name) {
 static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,
                                  uint16_t usedPnMtxMask, HashType matrixTopologySignature, HashType geometrySignature,
                                  bool interpolationIdentityActive, u32 outlineVertexCount,
-                                 const std::vector<std::array<float, 3>>* outlineRunNormals) {
+                                 const OutlineNormalSpan* outlineRunNormals) {
   ZoneScoped;
   // GX_CULL_ALL rasterizes nothing on hardware - no color, no depth.
   if (g_gxState.cullMode == GX_CULL_ALL && prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS)
@@ -3785,9 +3793,9 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
   u32 outlineRunVertices = 0;
   if (outline_geometry_active()) {
     if (outlineRunNormals != nullptr) {
-      outlineNormals = gfx::push_storage(ArrayRef<std::array<float, 3>>{outlineRunNormals->data(),
-                                                                        outlineRunNormals->size()});
-      outlineRunVertices = static_cast<u32>(outlineRunNormals->size());
+      outlineNormals =
+          gfx::push_storage(ArrayRef<std::array<float, 3>>{outlineRunNormals->data, outlineRunNormals->size});
+      outlineRunVertices = outlineRunNormals->size;
     } else {
       const u32 count = outlineVertexCount ? outlineVertexCount : vtxCount;
       const auto normals =
@@ -4130,11 +4138,42 @@ std::vector<std::array<float, 3>> outline_draw_normals(GXVtxFmt fmt, const u8* v
 // draw commands right after it that can merge into it: same vertex format, nothing between them but NOPs (any other
 // command may change what a draw needs), as many vertices as one draw holds. Draws without a whole primitive are left
 // out, as handle_draw skips them before merging. Empty when the new draw's own vertices can't be read.
-std::vector<std::array<float, 3>> outline_run_normals(GXVtxFmt fmt, u32 vtxSize, u16 vtxCount, const u8* data, u32 pos,
-                                                      u32 size, bool bigEndian) {
-  std::vector<std::array<float, 3>> normals;
+// Kept by where the run starts in its shape's list when it is read from that list (the shape's key digests the list's
+// bytes, so the vertex bytes need no digest of their own), else gathered into a scratch vector.
+OutlineNormalSpan outline_run_normals(GXVtxFmt fmt, u32 vtxSize, u16 vtxCount, const u8* data, u32 pos, u32 size,
+                                      bool bigEndian) {
+  const auto& source = s_outlineShapeSources.back();
+  u64 cacheKey = 0;
+  if (source.key != 0 && data + pos >= source.list && data + size <= source.list + source.listSize &&
+      g_gxState.arrays[GX_VA_POS] == source.position && g_gxState.arrays[GX_VA_NRM] == source.normal) {
+    Hasher hash(source.key);
+    hash.update(u8{'R'});  // apart from append_outline_normals' keys
+    hash.update(static_cast<u32>(data + pos - source.list));
+    hash.update(static_cast<u32>(data + size - source.list));
+    hash.update(fmt);
+    hash.update(s_outlinePalette);
+    hash.update(g_gxState.currentPnMtx);
+    hash.update(g_gxState.vtxFmts[fmt]);
+    hash.update(g_gxState.vtxDesc.data(), sizeof(g_gxState.vtxDesc));
+    cacheKey = hash.digest();
+    if (const auto it = s_outlineNormalCache.find(cacheKey); it != s_outlineNormalCache.end())
+      return {it->second.data(), static_cast<u32>(it->second.size())};
+  }
+  static std::vector<std::array<float, 3>> normals;
+  normals.clear();
+  const auto finish = [&]() -> OutlineNormalSpan {
+    if (cacheKey == 0 || normals.empty())
+      return {normals.data(), static_cast<u32>(normals.size())};
+    if (s_outlineNormalBytes >= 16 * 1024 * 1024) {
+      s_outlineNormalCache.clear();
+      s_outlineNormalBytes = 0;
+    }
+    s_outlineNormalBytes += normals.size() * sizeof(normals[0]);
+    const auto& kept = s_outlineNormalCache.insert_or_assign(cacheKey, normals).first->second;
+    return {kept.data(), static_cast<u32>(kept.size())};
+  };
   if (!append_outline_normals(normals, fmt, data + pos, vtxCount))
-    return normals;
+    return finish();
   pos += u32(vtxCount) * vtxSize;
   while (pos < size) {
     const u8 cmd = data[pos];
@@ -4154,7 +4193,7 @@ std::vector<std::array<float, 3>> outline_run_normals(GXVtxFmt fmt, u32 vtxSize,
     }
     pos += 3 + bytes;
   }
-  return normals;
+  return finish();
 }
 } // namespace
 
@@ -4190,7 +4229,7 @@ OutlineShapeScope::OutlineShapeScope(const uint8_t* data, uint32_t size, bool bi
       hash.update(array.data, array.size);
   }
   const u64 key = hash.digest();
-  s_outlineShapeSources.back() = {key, g_gxState.arrays[GX_VA_POS], g_gxState.arrays[GX_VA_NRM]};
+  s_outlineShapeSources.back() = {key, g_gxState.arrays[GX_VA_POS], g_gxState.arrays[GX_VA_NRM], data, size};
   if (const auto it = s_outlineMeshes.find(key); it != s_outlineMeshes.end()) {
     s_outlineShapes.back() = it->second;
     return;
