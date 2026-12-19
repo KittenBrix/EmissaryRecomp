@@ -252,10 +252,10 @@ bool vsync_enabled() noexcept;
 bool take_vsync_change() noexcept;
 bool vsync_change_pending() noexcept;
 // Multisampling of the EFB (1, 2, 4 or 8 samples): request_msaa takes effect at the next frame boundary, where
-// take_msaa_change applies it (clamped to what the device supports) and rebuilds the render targets.
+// take_target_change applies it together with the outline depth format and rebuilds the render targets.
 void request_msaa(uint32_t samples) noexcept;
 bool msaa_change_pending() noexcept;
-bool take_msaa_change() noexcept;
+bool take_target_change() noexcept;
 // The sample count asked for (request_msaa or the config), before the device's clamp.
 uint32_t requested_msaa() noexcept;
 // Anisotropic filtering for the game's mipmapped, linearly filtered textures (1 = off, up to 16); read per draw.

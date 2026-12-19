@@ -694,12 +694,46 @@ const void* s_outlinePositionArray = nullptr;
 std::vector<std::shared_ptr<const gfx::outline::EdgeMesh>> s_outlineShapes;
 absl::flat_hash_map<u64, std::shared_ptr<const gfx::outline::EdgeMesh>> s_outlineMeshes;
 size_t s_outlineMeshBytes = 0;
+// Beside each of s_outlineShapes: its key in s_outlineMeshes (0 for none) and the position and normal arrays that key
+// digested.
+struct OutlineShapeSource {
+  u64 key = 0;
+  AttrArray position{};
+  AttrArray normal{};
+  const u8* list = nullptr;  // the list bytes the key digested
+  u32 listSize = 0;
+};
+std::vector<OutlineShapeSource> s_outlineShapeSources;
+// A draw's rebuilt normals (append_outline_normals), by its shape's key and everything else they are read from: the
+// vertex bytes, the vertex format and descriptor, the palette and the current matrix. Looking each vertex up in its
+// shape every frame was two thirds of the GX thread's work with outlines on (a fighter's lists come back unchanged).
+// Emptied with s_outlineMeshes.
+absl::flat_hash_map<u64, std::vector<std::array<float, 3>>> s_outlineNormalCache;
+size_t s_outlineNormalBytes = 0;
 
 bool outline_geometry_active() {
   return gfx::outline::three_ds_on() && g_gxState.outline.character && !s_outlineShapes.empty() &&
          s_outlineShapes.back();
 }
 std::vector<std::array<float, 3>> outline_draw_normals(GXVtxFmt fmt, const u8* vertices, u32 count);
+// Normals held elsewhere: in s_outlineNormalCache (whose rehashing moves the vectors, not their storage) or in
+// outline_run_normals' scratch vector, until the next lookup.
+struct OutlineNormalSpan {
+  const std::array<float, 3>* data = nullptr;
+  u32 size = 0;
+};
+OutlineNormalSpan outline_run_normals(GXVtxFmt fmt, u32 vtxSize, u16 vtxCount, const u8* data, u32 pos, u32 size,
+                                      bool bigEndian);
+// An outlined draw carries one rebuilt normal per vertex in a storage range of its own, so a later draw merges into it
+// only when that range already holds the later draw's normals. process() opens an outlined draw with the normals of
+// the draw commands right after it in the same list (outline_run_normals), as a compiled run does (outlineVertexCount),
+// and handle_draw merges those into it. `draw` is only compared with the last draw command, never read: valid while
+// the process() call that opened it runs (each call starts with none), and replaced by the next draw it opens.
+struct OutlineRun {
+  const DrawData* draw = nullptr;
+  u32 vertices = 0;  // normals in its range: its own vertices' and those of the draws that may merge into it
+};
+OutlineRun s_outlineRun;
 } // namespace
 
 // An indexed XF load (GX_LOAD_INDX_A..D, opcode): the matrix or light the value's index selects in the corresponding
@@ -775,6 +809,7 @@ uint32_t process(const u8* data, u32 size, bool bigEndian) {
     }
   }
   const ZFreezeRunEnd zfreezeRunEnd;  // the recorded draws point into `data`, which outlives only this call
+  s_outlineRun = {};  // its normals were taken from another call's list
   u32 pos = 0;
 
   while (pos < size) {
@@ -2245,7 +2280,8 @@ static u32 calculate_last_vtx_size(GXVtxFmt fmt) {
 
 static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,
                                  uint16_t usedPnMtxMask, HashType matrixTopologySignature, HashType geometrySignature,
-                                 bool interpolationIdentityActive, u32 outlineVertexCount = 0);
+                                 bool interpolationIdentityActive, u32 outlineVertexCount = 0,
+                                 const OutlineNormalSpan* outlineRunNormals = nullptr);
 
 // The per-draw geometry signature, matrix-usage mask and draw-identity hashes exist purely to feed frame interpolation (build_uniform consumes them only after its `frame_interpolation_fps() == 0` early-out).
 static inline bool frame_interpolation_identity_needed() noexcept {
@@ -2403,15 +2439,16 @@ struct CachedPipelineState {
   gfx::PipelineRef metalHullRef = 0;
   gfx::PipelineRef flatHullRef = 0;
   gfx::PipelineRef hullRef = 0; // the outline shell's, when the draw gets one (hull_config)
+  bool hullThreeDS = false;     // hullRef is a 3DS shell (metalHullRef and flatHullRef always are)
   u32 hullEpoch = 0;            // gfx::outline::hull_epoch() when hullRef was settled
   u32 outlineProfile = 0;
 };
 
 // Shell selection is rechecked when the option switches between off and on.
-static std::optional<PipelineConfig> hull_config(const PipelineConfig& config, u32 profile) {
+static std::optional<PipelineConfig> hull_config(const PipelineConfig& config, u32 profile, bool threeDS) {
   if (!gfx::outline::hulls_on())
     return std::nullopt;
-  return gfx::outline::pipeline_config(config, gfx::outline::three_ds_on(), gfx::outline::EdgeProfiles[profile].mode);
+  return gfx::outline::pipeline_config(config, threeDS, gfx::outline::EdgeProfiles[profile].mode);
 }
 
 static gfx::PipelineRef outline_body_pipeline(const PipelineConfig& config) {
@@ -2471,8 +2508,10 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
       if (entry.state.hullEpoch != hullEpoch)
         UNLIKELY { // outlines turned on or off
           entry.state.outlineProfile = gfx::outline::profile_index();
-          const auto hull = hull_config(entry.config, entry.state.outlineProfile);
+          const bool threeDS = gfx::outline::three_ds_on();
+          const auto hull = hull_config(entry.config, entry.state.outlineProfile, threeDS);
           entry.state.hullRef = hull ? gfx::pipeline_ref(*hull) : 0;
+          entry.state.hullThreeDS = threeDS;
           entry.state.bodyRef = outline_body_pipeline(entry.config);
           entry.state.hullEpoch = hullEpoch;
         }
@@ -2498,8 +2537,10 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
       .shaderInfo = build_shader_info(config.shaderConfig),
   };
   entry.state.outlineProfile = gfx::outline::profile_index();
-  if (const auto hull = hull_config(config, entry.state.outlineProfile)) {
+  const bool threeDS = gfx::outline::three_ds_on();
+  if (const auto hull = hull_config(config, entry.state.outlineProfile, threeDS)) {
     entry.state.hullRef = gfx::pipeline_ref(*hull);
+    entry.state.hullThreeDS = threeDS;
   }
   if (g_gxState.outline.metal && gfx::outline::three_ds_on()) {
     if (const auto metal = gfx::outline::pipeline_config(config, true, 5))
@@ -3130,12 +3171,12 @@ static void spm_log_draw_extent(u8 prim, GXVtxFmt fmt, const u8* verts, u32 coun
 }
 
 static bool admit_draw(GXPrimitive prim, GXVtxFmt fmt, u16 count, uint32_t vertexBytes, bool merged = false,
-                       const CachedIndexTemplate* knownTemplate = nullptr) {
+                       const CachedIndexTemplate* knownTemplate = nullptr, u32 outlineNormalCount = 0) {
   const auto& indexTemplate = knownTemplate != nullptr ? *knownTemplate : cached_index_template(prim, count);
   gfx::StagingSizes demand{vertexBytes, 0, indexTemplate.indices.size() * sizeof(u16), 0};
   if (merged) return gfx::staging_has_space(demand);
   if (outline_geometry_active())
-    demand[3] += gfx::staging_storage_bytes(size_t(count) * 12);
+    demand[3] += gfx::staging_storage_bytes(size_t(std::max<u32>(count, outlineNormalCount)) * 12);
   if (g_gxState.outline.character && gfx::outline::three_ds_on() && s_outlineWorldSlotMask != 0)
     demand[3] +=
         gfx::staging_storage_bytes(MaxPnMtx * 9 * sizeof(float)) *
@@ -3313,13 +3354,18 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   // Decide admission before allocating anything. The merged path needs only
   // vertices and indices; it must not resolve pipelines or upload arrays.
   // Try to merge with previous draw call
-  if (!g_gxState.stateDirty && !noMerge && !outline_geometry_active())
+  if (!g_gxState.stateDirty && !noMerge)
     LIKELY {
       auto* lastDraw = gfx::get_last_draw_command<DrawData>();
+      // An outlined draw merges only into the outlined draw this list opened with its normals (OutlineRun); nothing
+      // else merges into that one.
+      const bool outlineOk = lastDraw != nullptr && lastDraw == s_outlineRun.draw
+                                 ? outline_geometry_active() && u64(lastDraw->vtxCount) + vtxCount <= s_outlineRun.vertices
+                                 : !outline_geometry_active();
       // Expanded lines/points have different vertex interpretation even with one instance.
       // Triangle-list output has no restart index; index 65535 is usable.
       // Overflow would address earlier vertices instead of the appended geometry.
-      if (lastDraw != nullptr && prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS &&
+      if (lastDraw != nullptr && outlineOk && prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS &&
           !lastDraw->expandedPrimitive && lastDraw->instanceCount == 1 &&
           uint64_t(lastDraw->vtxCount) + vtxCount <= 65536u)
         LIKELY { mergeTarget = lastDraw; }
@@ -3340,7 +3386,16 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   // A merged draw looks its index template up once, for admission and for the indices it appends (nothing between
   // the two touches the template cache).
   const CachedIndexTemplate* mergeTemplate = mergeTarget != nullptr ? &cached_index_template(prim, vtxCount) : nullptr;
-  if (!admit_draw(prim, fmt, vtxCount, totalVtxBytes, mergeTarget != nullptr, mergeTemplate))
+  // A new outlined draw takes the normals of the draws after it that will merge into it (OutlineRun); any new draw
+  // ends the run it would have merged into.
+  OutlineNormalSpan outlineRunNormals;
+  if (mergeTarget == nullptr) {
+    s_outlineRun = {};
+    if (outline_geometry_active())
+      outlineRunNormals = outline_run_normals(fmt, vtxSize, vtxCount, data, pos, size, bigEndian);
+  }
+  if (!admit_draw(prim, fmt, vtxCount, totalVtxBytes, mergeTarget != nullptr, mergeTemplate,
+                  outlineRunNormals.size))
     throw gfx::StagingBatchFull{};
   const uint8_t* vertices = data + pos;
   gfx::Range vertRange = gfx::push_verts(vertices, totalVtxBytes);
@@ -3386,7 +3441,7 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   handle_draw_unmerged(prim, fmt, vtxCount, vertRange,
                        matrixUsage.mask, matrixUsage.topologySignature,
                        interpolationIdentityActive ? draw_geometry_signature(fmt, vertices, vtxCount, vtxSize) : 0,
-                       interpolationIdentityActive);
+                       interpolationIdentityActive, 0, outlineRunNormals.size == 0 ? nullptr : &outlineRunNormals);
   if (fullScreenQuad) {
     g_gxState.proj = widenedProj;
     g_gxState.stateDirty = true;
@@ -3575,7 +3630,8 @@ void arm_draw_dump(std::string name) {
 
 static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange,
                                  uint16_t usedPnMtxMask, HashType matrixTopologySignature, HashType geometrySignature,
-                                 bool interpolationIdentityActive, u32 outlineVertexCount) {
+                                 bool interpolationIdentityActive, u32 outlineVertexCount,
+                                 const OutlineNormalSpan* outlineRunNormals) {
   ZoneScoped;
   // GX_CULL_ALL rasterizes nothing on hardware - no color, no depth.
   if (g_gxState.cullMode == GX_CULL_ALL && prim != GX_LINES && prim != GX_LINESTRIP && prim != GX_POINTS)
@@ -3728,13 +3784,28 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
   }
   const bool opaque = g_gxState.outline.pass == 1 || (g_gxState.outline.pass == 0 && pipelineState.opaque);
   const bool edgeBody = g_gxState.outline.character && opaque;
-  const bool metalEdge = gfx::outline::three_ds_on() && g_gxState.outline.metal;
+  // One read of the option for the whole draw: the menu can change it from another thread at any time.
+  const bool threeDS = gfx::outline::three_ds_on();
+  const bool metalEdge = threeDS && g_gxState.outline.metal;
+  const bool flatEdge = threeDS && g_gxState.outline.flatMaterial;
+  const gfx::PipelineRef hullPipeline =
+      g_gxState.outline.character && (!threeDS || opaque)
+          ? (metalEdge ? pipelineState.metalHullRef : (flatEdge ? pipelineState.flatHullRef : pipelineState.hullRef))
+          : 0;
+  const bool hullThreeDS = metalEdge || flatEdge || pipelineState.hullThreeDS;
   gfx::Range outlineNormals{};
+  u32 outlineRunVertices = 0;
   if (outline_geometry_active()) {
-    const u32 count = outlineVertexCount ? outlineVertexCount : vtxCount;
-    const auto normals =
-        outline_draw_normals(fmt, gfx::staged_bytes(0, {vertRange.offset, count * g_gxState.lastVtxSize}), count);
-    outlineNormals = gfx::push_storage(ArrayRef<std::array<float, 3>>{normals.data(), normals.size()});
+    if (outlineRunNormals != nullptr) {
+      outlineNormals =
+          gfx::push_storage(ArrayRef<std::array<float, 3>>{outlineRunNormals->data, outlineRunNormals->size});
+      outlineRunVertices = outlineRunNormals->size;
+    } else {
+      const u32 count = outlineVertexCount ? outlineVertexCount : vtxCount;
+      const auto normals =
+          outline_draw_normals(fmt, gfx::staged_bytes(0, {vertRange.offset, count * g_gxState.lastVtxSize}), count);
+      outlineNormals = gfx::push_storage(ArrayRef<std::array<float, 3>>{normals.data(), normals.size()});
+    }
   }
   gfx::Range outlineWorldNormals{};
   std::array<gfx::Range, MaxStagedSamples> interpolatedOutlineNormals{};
@@ -3780,12 +3851,7 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
       .expandedPrimitive = prim == GX_LINES || prim == GX_LINESTRIP || prim == GX_POINTS,
       .bindGroups = bindGroups,
       .dstAlpha = pipelineState.dstAlpha,
-      .hullPipeline =
-          g_gxState.outline.character && (!gfx::outline::three_ds_on() || opaque)
-              ? (metalEdge ? pipelineState.metalHullRef
-                           : (gfx::outline::three_ds_on() && g_gxState.outline.flatMaterial ? pipelineState.flatHullRef
-                                                                                           : pipelineState.hullRef))
-              : 0,
+      .hullPipeline = hullPipeline,
       .hullGroup = g_gxState.outline.character ? g_gxState.outlineGroup : 0,
       .outline = {
           .distance = g_gxState.outline.distance,
@@ -3798,9 +3864,12 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
           .metal = metalEdge,
           .flatMaterial = g_gxState.outline.flatMaterial,
           .teamBattle = g_gxState.outline.teamBattle,
+          .threeDS = hullThreeDS,
           .depthScale = g_gxState.outline.depthScale,
       },
   });
+  if (outlineRunVertices != 0)
+    s_outlineRun = {gfx::get_last_draw_command<DrawData>(), outlineRunVertices};
   if (draw_dump_active()) UNLIKELY {
     dump_draw('U', prim, fmt, vtxCount, vertRange, &pipelineState, &ranges, &uniformRanges.current);
   }
@@ -4019,18 +4088,116 @@ bool outline_vertex(GXVtxFmt fmt, const u8* v, const OutlinePalette& palette, gf
   return true;
 }
 
-std::vector<std::array<float, 3>> outline_draw_normals(GXVtxFmt fmt, const u8* vertices, u32 count) {
-  std::vector<std::array<float, 3>> normals;
-  normals.reserve(count);
+// Appends one draw's normals to `normals`; false (and `normals` as it was) when a vertex can't be read.
+bool append_outline_normals(std::vector<std::array<float, 3>>& normals, GXVtxFmt fmt, const u8* vertices, u32 count) {
+  const size_t start = normals.size();
   const auto& mesh = *s_outlineShapes.back();
   const u32 stride = vtx_size_pure(fmt);
+  // Cached only while the arrays are those the shape's key digested (a list that moves them reads other memory).
+  const auto& source = s_outlineShapeSources.back();
+  u64 cacheKey = 0;
+  if (source.key != 0 && g_gxState.arrays[GX_VA_POS] == source.position &&
+      g_gxState.arrays[GX_VA_NRM] == source.normal) {
+    Hasher hash(source.key);
+    hash.update(fmt);
+    hash.update(count);
+    hash.update(s_outlinePalette);
+    hash.update(g_gxState.currentPnMtx);
+    hash.update(g_gxState.vtxFmts[fmt]);
+    hash.update(g_gxState.vtxDesc.data(), sizeof(g_gxState.vtxDesc));
+    hash.update(vertices, size_t(count) * stride);
+    cacheKey = hash.digest();
+    if (const auto it = s_outlineNormalCache.find(cacheKey); it != s_outlineNormalCache.end()) {
+      normals.insert(normals.end(), it->second.begin(), it->second.end());
+      return true;
+    }
+  }
+  normals.reserve(start + count);
   for (u32 i = 0; i < count; ++i) {
     gfx::outline::EdgeVertex v;
-    if (!outline_vertex(fmt, vertices + size_t(i) * stride, s_outlinePalette, v))
-      return {};
+    if (!outline_vertex(fmt, vertices + size_t(i) * stride, s_outlinePalette, v)) {
+      normals.resize(start);
+      return false;
+    }
     normals.push_back(mesh.normal(v));
   }
+  if (cacheKey != 0) {
+    if (s_outlineNormalBytes >= 16 * 1024 * 1024) {
+      s_outlineNormalCache.clear();
+      s_outlineNormalBytes = 0;
+    }
+    s_outlineNormalCache.emplace(cacheKey, std::vector<std::array<float, 3>>(normals.begin() + start, normals.end()));
+    s_outlineNormalBytes += size_t(count) * sizeof(normals[0]);
+  }
+  return true;
+}
+
+std::vector<std::array<float, 3>> outline_draw_normals(GXVtxFmt fmt, const u8* vertices, u32 count) {
+  std::vector<std::array<float, 3>> normals;
+  append_outline_normals(normals, fmt, vertices, count);
   return normals;
+}
+
+// The normals of a new outlined draw (vtxCount vertices at data + pos, in process()'s list) followed by those of the
+// draw commands right after it that can merge into it: same vertex format, nothing between them but NOPs (any other
+// command may change what a draw needs), as many vertices as one draw holds. Draws without a whole primitive are left
+// out, as handle_draw skips them before merging. Empty when the new draw's own vertices can't be read.
+// Kept by where the run starts in its shape's list when it is read from that list (the shape's key digests the list's
+// bytes, so the vertex bytes need no digest of their own), else gathered into a scratch vector.
+OutlineNormalSpan outline_run_normals(GXVtxFmt fmt, u32 vtxSize, u16 vtxCount, const u8* data, u32 pos, u32 size,
+                                      bool bigEndian) {
+  const auto& source = s_outlineShapeSources.back();
+  u64 cacheKey = 0;
+  if (source.key != 0 && data + pos >= source.list && data + size <= source.list + source.listSize &&
+      g_gxState.arrays[GX_VA_POS] == source.position && g_gxState.arrays[GX_VA_NRM] == source.normal) {
+    Hasher hash(source.key);
+    hash.update(u8{'R'});  // apart from append_outline_normals' keys
+    hash.update(static_cast<u32>(data + pos - source.list));
+    hash.update(static_cast<u32>(data + size - source.list));
+    hash.update(fmt);
+    hash.update(s_outlinePalette);
+    hash.update(g_gxState.currentPnMtx);
+    hash.update(g_gxState.vtxFmts[fmt]);
+    hash.update(g_gxState.vtxDesc.data(), sizeof(g_gxState.vtxDesc));
+    cacheKey = hash.digest();
+    if (const auto it = s_outlineNormalCache.find(cacheKey); it != s_outlineNormalCache.end())
+      return {it->second.data(), static_cast<u32>(it->second.size())};
+  }
+  static std::vector<std::array<float, 3>> normals;
+  normals.clear();
+  const auto finish = [&]() -> OutlineNormalSpan {
+    if (cacheKey == 0 || normals.empty())
+      return {normals.data(), static_cast<u32>(normals.size())};
+    if (s_outlineNormalBytes >= 16 * 1024 * 1024) {
+      s_outlineNormalCache.clear();
+      s_outlineNormalBytes = 0;
+    }
+    s_outlineNormalBytes += normals.size() * sizeof(normals[0]);
+    const auto& kept = s_outlineNormalCache.insert_or_assign(cacheKey, normals).first->second;
+    return {kept.data(), static_cast<u32>(kept.size())};
+  };
+  if (!append_outline_normals(normals, fmt, data + pos, vtxCount))
+    return finish();
+  pos += u32(vtxCount) * vtxSize;
+  while (pos < size) {
+    const u8 cmd = data[pos];
+    if (cmd == CP_CMD_NOP) {
+      ++pos;
+      continue;
+    }
+    if (!is_draw_cmd(cmd) || static_cast<GXVtxFmt>(cmd & CP_VAT_MASK) != fmt || pos + 3 > size)
+      break;
+    const u16 count = read_u16(data + pos + 1, bigEndian);
+    const u32 bytes = u32(count) * vtxSize;
+    if (pos + 3 + bytes > size)
+      break;
+    if (has_complete_primitive(primitive_from_draw_cmd(cmd), count)) {
+      if (normals.size() + count > 65536u || !append_outline_normals(normals, fmt, data + pos + 3, count))
+        break;
+    }
+    pos += 3 + bytes;
+  }
+  return finish();
 }
 } // namespace
 
@@ -4039,6 +4206,7 @@ OutlineShapeScope::OutlineShapeScope(const uint8_t* data, uint32_t size, bool bi
     return;
   active_ = true;
   s_outlineShapes.push_back(nullptr);
+  s_outlineShapeSources.emplace_back();
   if (!bigEndian)
     return;
   static u32 clearsSeen = 0;
@@ -4046,6 +4214,8 @@ OutlineShapeScope::OutlineShapeScope(const uint8_t* data, uint32_t size, bool bi
   if (clears != clearsSeen || s_outlineMeshes.size() >= 2048 || s_outlineMeshBytes >= 32 * 1024 * 1024) {
     s_outlineMeshes.clear();
     s_outlineMeshBytes = 0;
+    s_outlineNormalCache.clear();
+    s_outlineNormalBytes = 0;
     clearsSeen = clears;
   }
   Hasher hash;
@@ -4063,6 +4233,7 @@ OutlineShapeScope::OutlineShapeScope(const uint8_t* data, uint32_t size, bool bi
       hash.update(array.data, array.size);
   }
   const u64 key = hash.digest();
+  s_outlineShapeSources.back() = {key, g_gxState.arrays[GX_VA_POS], g_gxState.arrays[GX_VA_NRM], data, size};
   if (const auto it = s_outlineMeshes.find(key); it != s_outlineMeshes.end()) {
     s_outlineShapes.back() = it->second;
     return;
@@ -4106,8 +4277,10 @@ OutlineShapeScope::OutlineShapeScope(const uint8_t* data, uint32_t size, bool bi
 }
 
 OutlineShapeScope::~OutlineShapeScope() {
-  if (active_)
+  if (active_) {
     s_outlineShapes.pop_back();
+    s_outlineShapeSources.pop_back();
+  }
 }
 
 // One complete strip, as handle_draw submits it after its zfreeze capture (the compiled path's rare case: a run that
@@ -4156,7 +4329,6 @@ static void submit_compiled_strip(std::unique_lock<std::recursive_mutex>& gpuLoc
 }
 
 bool submit_compiled_draw_list(const u8* data, u32 size, u64 digest, const u8* key) {
-  OutlineShapeScope outlineShape(data, size, true);
   static const bool off = std::getenv("NSMBW_NO_MERGE") != nullptr || std::getenv("SPM_FLAT_TEST") != nullptr ||
                           std::getenv("AURORA_NO_COMPILED_DRAWS") != nullptr;
   if (off || MergeSuspectsOn() || g_spmDrawDump || g_spmBBoxArmed || frame_interpolation_identity_needed() ||
@@ -4175,6 +4347,9 @@ bool submit_compiled_draw_list(const u8* data, u32 size, u64 digest, const u8* k
   if (c.digest != digest || c.size != size || (c.ok && c.vtxSize != currentVtxSize(c.fmt)))
     compile_draw_list(c, data, size, digest);
   if (!c.ok || c.completeStrips == 0 || (c.hasQuad4 && g_spmProjWiden != 1.f)) return false;
+  // Only for a list drawn here: one this returns false for goes to process_display_list, which opens its own scope
+  // (under frame interpolation that was every list, each hashing its arrays twice).
+  OutlineShapeScope outlineShape(data, size, true);
 
   ProcessTimer timer;
   std::unique_lock gpuLock(aurora::renderer_gpu_mutex(), std::defer_lock);  // as process()

@@ -1821,7 +1821,7 @@ gpu::GraphicsPipeline build_pipeline(const PipelineConfig& config, const GXShade
           SDL_GPUGraphicsPipelineTargetInfo{
               .color_target_descriptions = &colorTarget,
               .num_color_targets = 1,
-              .depth_stencil_format = g_graphicsConfig.depthFormat,
+              .depth_stencil_format = static_cast<SDL_GPUTextureFormat>(config.depthFormat),
               .has_depth_stencil_target = true,
           },
   };
@@ -2038,7 +2038,8 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
   }
   // The remaining fields are assigned in place.
   config.version = GXPipelineConfigVersion;
-  config.msaaSamples = gfx::get_sample_count();
+  config.msaaSamples = static_cast<uint16_t>(gfx::get_sample_count());
+  config.depthFormat = gpu::g_graphicsConfig.depthFormat;
   config.depthFunc = g_gxState.depthFunc;
   config.cullMode = config.shaderConfig.lineMode == 0 ? g_gxState.cullMode : GX_CULL_NONE;
   config.blendMode = g_gxState.blendMode;

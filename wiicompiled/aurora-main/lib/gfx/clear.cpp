@@ -79,7 +79,7 @@ gpu::GraphicsPipeline create_pipeline(const PipelineConfig& config) {
           {
               .color_target_descriptions = &colorTarget,
               .num_color_targets = 1,
-              .depth_stencil_format = g_graphicsConfig.depthFormat,
+              .depth_stencil_format = static_cast<SDL_GPUTextureFormat>(config.depthFormat),
               .has_depth_stencil_target = true,
           },
   };

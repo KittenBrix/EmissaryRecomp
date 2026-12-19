@@ -6,6 +6,7 @@
 #include "gfx/common.hpp"
 #include "gfx/efb_ram_copy.hpp"
 #include "gfx/outline_state.hpp"
+#include "gfx/pipeline_cache.hpp"
 #include "gx/fifo.hpp"
 #include "gx/gx.hpp"
 #include "gx/pipeline.hpp"
@@ -132,7 +133,11 @@ void quad(float z, bool red, float shift = 0.f, unsigned listMode = 0, float war
     alignas(32) static std::array<uint8_t, 4096> list;
     constexpr float points[4][2]{{-.5f, -.5f}, {-.5f, .5f}, {.5f, .5f}, {.5f, -.5f}};
     static std::array<std::array<float, 3>, 4> positions;
-    if (listMode >= 5) {
+    // 8: the closed fixture's two sides as two draw commands of one list, which process() merges into one draw.
+    const bool split = listMode == 8;
+    const bool indexed = listMode == 5 || listMode == 6;
+    const unsigned sides = listMode < 3 || split ? 2 : 1;
+    if (indexed) {
         for (unsigned i = 0; i < 4; ++i)
             positions[i] = {points[i][0] + shift, points[i][1], z + (i == 0 ? warp : 0.f)};
         GXSetVtxDesc(GX_VA_POS, GX_INDEX8);
@@ -141,13 +146,16 @@ void quad(float z, bool red, float shift = 0.f, unsigned listMode = 0, float war
     }
     if (listMode)
         GXBeginDisplayList(list.data(), list.size());
-    GXBegin(GX_QUADS, GX_VTXFMT0, listMode >= 3 ? 4 : 8);
-    for (unsigned side = 0; side < (listMode >= 3 ? 1u : 2u); ++side)
+    if (!split)
+        GXBegin(GX_QUADS, GX_VTXFMT0, sides * 4);
+    for (unsigned side = 0; side < sides; ++side) {
+        if (split)
+            GXBegin(GX_QUADS, GX_VTXFMT0, 4);
         for (unsigned i = 0; i < 4; ++i) {
             const auto& p = points[side ? 3 - i : i];
             if (depth.indexedPalette)
                 GXMatrixIndex1u8(GX_VA_PNMTXIDX, depth.paletteSlot * 3);
-            if (listMode >= 5)
+            if (indexed)
                 GXPosition1x8(i);
             else if (depth.scale == 0.f)
                 GXPosition3f32(p[0], p[1], 0.f);
@@ -168,7 +176,11 @@ void quad(float z, bool red, float shift = 0.f, unsigned listMode = 0, float war
             } else
                 GXColor4u8(red ? 255 : 0, 0, red ? 0 : 255, 255);
         }
-    GXEnd();
+        if (split)
+            GXEnd();
+    }
+    if (!split)
+        GXEnd();
     if (listMode) {
         const auto size = GXEndDisplayList();
         if (listMode == 1 || listMode == 4 || listMode == 6)
@@ -182,7 +194,9 @@ void quad(float z, bool red, float shift = 0.f, unsigned listMode = 0, float war
     if (listMode) {
         const auto* draw = gfx::get_last_draw_command<gx::DrawData>();
         require(draw && draw->outline.normals.size > 0, "shape list did not produce an edge normal stream");
-        if (listMode >= 5)
+        require(!split || (draw->vtxCount == 8 && draw->outline.normals.size >= 8 * 3 * sizeof(float)),
+                "a list's consecutive outlined draws did not merge with the normals of both");
+        if (indexed)
             std::memcpy(lastNormals.data(), gfx::staged_bytes(3, draw->outline.normals), sizeof(lastNormals));
     }
 }
@@ -190,8 +204,10 @@ void quad(float z, bool red, float shift = 0.f, unsigned listMode = 0, float war
 Pixels render(unsigned splits, bool laterForeground = false, unsigned listMode = 0, float warp = 0.f,
               bool flash = false, MaterialFixture material = MaterialFixture::Flat, bool metal = false,
               DepthFixture depth = {}, bool bodyDepthWrite = true, bool bodyDepthTest = true,
-              int interpolatedFrame = -1, ModelFixture model = {}) {
+              int interpolatedFrame = -1, ModelFixture model = {}, bool disableAfterSeal = false) {
     gx::g_gxState.clearColor = {.5f, .7f, .5f, 1.f};
+    if (gpu::take_target_change())
+        gfx::prewarm_for_sample_count(gpu::g_graphicsConfig.msaaSamples);
     require(gfx::begin_frame(), "frame begin failed");
     GXSetViewport(0, 0, 64, 64, 0, 1);
     GXSetScissor(0, 0, 64, 64);
@@ -443,7 +459,15 @@ Pixels render(unsigned splits, bool laterForeground = false, unsigned listMode =
     gfx::end_frame(encoder);
     if (interpolatedFrame >= 0)
         require(gx::has_interpolated_frame(), "source-normal fixture did not produce an inserted frame");
-    gfx::render(encoder, interpolatedFrame);
+    if (disableAfterSeal) {
+        gfx::SealedFrame sealed;
+        gfx::seal_frame(sealed);
+        aurora_set_outline_style(0.f, 0.f);
+        require(gpu::take_target_change(), "switching off did not replace the depth target");
+        gfx::render(sealed, encoder, interpolatedFrame);
+    } else {
+        gfx::render(encoder, interpolatedFrame);
+    }
     gfx::efb_ram::encode_downloads(encoder);
     encoder.submit();
     require(gfx::efb_ram::complete_downloads(), "readback failed");
@@ -459,7 +483,13 @@ int main(int argc, char** argv) {
     if (samples != 1 && samples != 2 && samples != 4 && samples != 8)
         return 2;
     std::filesystem::create_directories(argv[1]);
-    SDL_setenv_unsafe("AURORA_GX_THREAD", "0", 1);
+    // The fixture drains and inspects GX state on this thread. gx_worker reads the C runtime's environment
+    // (std::getenv), which SDL_setenv_unsafe does not change on Windows.
+#ifdef _WIN32
+    _putenv_s("AURORA_GX_THREAD", "0");
+#else
+    setenv("AURORA_GX_THREAD", "0", 1);
+#endif
     AuroraConfig config{};
     config.appName = "Outline render regression";
     config.userPath = config.cachePath = argv[1];
@@ -473,12 +503,24 @@ int main(int argc, char** argv) {
         GXInit(fifo.data(), fifo.size());
         gx::g_gxState.viewportPolicy = AURORA_VIEWPORT_NATIVE;
         aurora_set_skip_unready_pipelines(false);
-        gfx::outline::set_3ds_style(1.f);
+        require(gpu::g_depthBuffer.texture->format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                "startup with outlines off allocated stencil");
+        aurora_set_outline_3ds_style(1.f);
         const auto control = render(false);
+        require(gpu::g_depthBuffer.texture->format != SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                "3DS outlines did not acquire stencil");
+        require(render(0, false, 0, 0.f, false, MaterialFixture::Flat, false, {}, true, true, -1, {}, true) == control,
+                "disabling outlines changed a previously sealed frame");
+        require(gpu::g_depthBuffer.texture->format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                "off did not restore depth-only rendering");
         const auto tile = ((32 / 4) * 16 + 32 / 4) * 64;
         require(control[tile + 1] == 255, "control lost the foreground body");
+        aurora_set_outline_3ds_style(1.f);
+        require(render(0) == control, "re-enabling outlines changed the frame");
+        const auto depth = gpu::g_depthBuffer.texture;
         gfx::outline::set_3ds_style(1.34f);
         const auto thickest = render(0);
+        require(gpu::g_depthBuffer.texture == depth, "width-only change recreated the depth buffer");
         require(thickest != control, "Thickest did not widen the normal outline");
         require(thickest[tile + 1] == control[tile + 1], "Thickest changed the foreground body");
         require(thickest == render(4), "staging continuation changed Thickest pixels");
@@ -486,7 +528,7 @@ int main(int argc, char** argv) {
         require(control == render(true), "staging continuation changed masked outline pixels");
         require(render(false, true) == render(true, true), "split shell occluded a later opaque surface");
         require(control == render(4), "empty continuations lost the retained shell or mask");
-        for (unsigned mode : {1u, 2u}) {
+        for (unsigned mode : {1u, 2u, 8u}) {
             require(control == render(0, false, mode), "shape normal stream changed the closed fixture");
             require(control == render(4, false, mode), "staging continuation lost shape normal stream");
         }
@@ -522,6 +564,8 @@ int main(int argc, char** argv) {
         }
         gfx::outline::set_3ds_style(0.f);
         color_near(renderModel(team), {128, 179, 128}, "team battle re-enabled disabled outlines");
+        require(gpu::g_depthBuffer.texture->format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                "disabling outlines retained stencil");
         gfx::outline::set_style(.0035f, .3f);
         require(renderModel(team) == renderModel({}), "team battle changed classic outline width");
         gfx::outline::set_3ds_style(1.f);

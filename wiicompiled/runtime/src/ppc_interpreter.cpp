@@ -414,7 +414,7 @@ bool Call(Frame& f, uint32_t target, uint32_t returnTo, const CallSite* site) {
     else {
         // InvokeIndirectCpu tries the raw record first too
         if (site == nullptr || !TryDispatchRawCpuTarget(site->raw, f.ctx)) InvokeIndirectCpu(target, f.ctx);
-        if (target == 0x80029438u) BrawlRollback::AnchorPads();
+        if (target == 0x80029438u) BrawlRollback::AnchorPads(false);
     }
     if (loopCall) BrawlRollback::LoopCallDone(target);
     NormalizeCalleeFloatReturn(f, floatAbi);
