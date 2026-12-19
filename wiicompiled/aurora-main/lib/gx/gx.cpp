@@ -1777,13 +1777,22 @@ gpu::GraphicsPipeline build_pipeline(const PipelineConfig& config, const GXShade
               .src_color_blendfactor = blendState.color.srcFactor,
               .dst_color_blendfactor = blendState.color.dstFactor,
               .color_blend_op = blendState.color.operation,
-              .src_alpha_blendfactor = blendState.alpha.srcFactor,
-              .dst_alpha_blendfactor = blendState.alpha.dstFactor,
+              .src_alpha_blendfactor =
+                  config.shaderConfig.outlineHull == 2 ? SDL_GPU_BLENDFACTOR_ONE : blendState.alpha.srcFactor,
+              .dst_alpha_blendfactor =
+                  config.shaderConfig.outlineHull == 2 ? SDL_GPU_BLENDFACTOR_ZERO : blendState.alpha.dstFactor,
               .alpha_blend_op = blendState.alpha.operation,
               .color_write_mask = to_write_mask(config.colorUpdate, config.alphaUpdate),
               .enable_blend = true,
               .enable_color_write_mask = true,
           },
+  };
+  const bool outline = config.shaderConfig.outlineHull == 2;
+  const SDL_GPUStencilOpState stencil{
+      .fail_op = SDL_GPU_STENCILOP_KEEP,
+      .pass_op = outline ? SDL_GPU_STENCILOP_INVERT : SDL_GPU_STENCILOP_REPLACE,
+      .depth_fail_op = SDL_GPU_STENCILOP_KEEP,
+      .compare_op = outline ? SDL_GPU_COMPAREOP_LESS : SDL_GPU_COMPAREOP_ALWAYS,
   };
   const SDL_GPUGraphicsPipelineCreateInfo info{
       .vertex_shader = shaders.vertex->handle,
@@ -1800,8 +1809,13 @@ gpu::GraphicsPipeline build_pipeline(const PipelineConfig& config, const GXShade
       .depth_stencil_state =
           SDL_GPUDepthStencilState{
               .compare_op = config.depthCompare ? to_compare_function(config.depthFunc) : SDL_GPU_COMPAREOP_ALWAYS,
+              .back_stencil_state = stencil,
+              .front_stencil_state = stencil,
+              .compare_mask = 0xFF,
+              .write_mask = 0xFF,
               .enable_depth_test = true,
               .enable_depth_write = config.depthUpdate,
+              .enable_stencil_test = outline || config.outlineMask != 0,
           },
       .target_info =
           SDL_GPUGraphicsPipelineTargetInfo{
