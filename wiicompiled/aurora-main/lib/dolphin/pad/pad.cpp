@@ -336,6 +336,18 @@ bool is_native_binding_pressed(SDL_Gamepad* gamepad, u32 binding) {
   return binding < SDL_GAMEPAD_BUTTON_COUNT &&
          SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(binding));
 }
+// How far an L or R binding is pulled, 0..32767: an axis binding (an analog trigger, a stick direction) its axis's
+// travel on the bound side (its threshold only sets the digital L / R), a button all or nothing.
+Sint16 binding_trigger_travel(SDL_Gamepad* gamepad, u32 binding) {
+  if (PADIsAxisButton(binding)) {
+    const u32 axis = PADAxisButtonAxis(binding);
+    if (axis >= SDL_GAMEPAD_AXIS_COUNT) return 0;
+    int value = SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(axis));
+    if (PADAxisButtonNegative(binding)) value = -value;
+    return static_cast<Sint16>(std::clamp(value, 0, static_cast<int>(SDL_JOYSTICK_AXIS_MAX)));
+  }
+  return is_native_binding_pressed(gamepad, binding) ? SDL_JOYSTICK_AXIS_MAX : 0;
+}
 bool is_mouse_button_pressed(const s32 scancode) {
   const int32_t buttonNum = -(scancode + 1);
   if (buttonNum < 1 || buttonNum > 5) {
@@ -1027,22 +1039,35 @@ static u32 read_pads(PADStatus* status, const bool peek) {
 
       bool leftTriggerSet = false;
       bool rightTriggerSet = false;
+      // What the L and R bindings give as the trigger's travel (binding_trigger_travel).
+      Sint16 leftBindingTravel = 0;
+      Sint16 rightBindingTravel = 0;
+      const auto noteTriggerBinding = [&controller, &leftTriggerSet, &rightTriggerSet, &leftBindingTravel,
+                                       &rightBindingTravel](const auto& mapping) {
+        if (mapping.padButton == PAD_TRIGGER_L) {
+          leftTriggerSet = true;
+          leftBindingTravel =
+              std::max(leftBindingTravel, binding_trigger_travel(controller->m_controller, mapping.nativeButton));
+        }
+        if (mapping.padButton == PAD_TRIGGER_R) {
+          rightTriggerSet = true;
+          rightBindingTravel =
+              std::max(rightBindingTravel, binding_trigger_travel(controller->m_controller, mapping.nativeButton));
+        }
+      };
       std::for_each(controller->m_buttonMapping.begin(), controller->m_buttonMapping.end(),
-                    [&controller, &i, &status, &leftTriggerSet, &rightTriggerSet](const auto& mapping) {
+                    [&controller, &i, &status, &noteTriggerBinding](const auto& mapping) {
         if (is_native_binding_pressed(controller->m_controller, mapping.nativeButton)) {
           status[i].button |= mapping.padButton;
         }
 
-        if (mapping.padButton == PAD_TRIGGER_L && mapping.nativeButton != PAD_NATIVE_BUTTON_INVALID) {
-          leftTriggerSet = true;
-        }
-        if (mapping.padButton == PAD_TRIGGER_R && mapping.nativeButton != PAD_NATIVE_BUTTON_INVALID) {
-          rightTriggerSet = true;
+        if (mapping.nativeButton != PAD_NATIVE_BUTTON_INVALID) {
+          noteTriggerBinding(mapping);
         }
       });
 
       std::for_each(controller->m_altButtonMapping.begin(), controller->m_altButtonMapping.end(),
-                    [&controller, &i, &status, &leftTriggerSet, &rightTriggerSet](const auto& mapping) {
+                    [&controller, &i, &status, &noteTriggerBinding](const auto& mapping) {
         if (mapping.nativeButton == PAD_NATIVE_BUTTON_INVALID) {
           return;
         }
@@ -1050,12 +1075,7 @@ static u32 read_pads(PADStatus* status, const bool peek) {
           status[i].button |= mapping.padButton;
         }
 
-        if (mapping.padButton == PAD_TRIGGER_L) {
-          leftTriggerSet = true;
-        }
-        if (mapping.padButton == PAD_TRIGGER_R) {
-          rightTriggerSet = true;
-        }
+        noteTriggerBinding(mapping);
       });
 
 
@@ -1143,12 +1163,16 @@ static u32 read_pads(PADStatus* status, const bool peek) {
       // Games can read either the digital L/R bits or their analog pressure.
       // An explicit button binding must drive both, otherwise the original
       // L2/R2 axis still activates L/R even when it was rebound to L1/R1.
+      // A binding on an analog trigger (or any axis) keeps that axis's travel:
+      // L bound to LT read 0 until the binding's threshold and then a full
+      // pull, so a half-pressed trigger never light-shielded as it does on
+      // Dolphin (Brawl Online's board, 2026-12-18).
       // Real GC pads retain independent analog travel and end-stop clicks.
       if (!(controller->m_isGameCube ||
             (SDL_GetGamepadType(controller->m_controller) == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO &&
              controller->m_pid == 0x2073))) {
-        if (leftTriggerSet) tl = (status[i].button & PAD_TRIGGER_L) != 0 ? 32767 : 0;
-        if (rightTriggerSet) tr = (status[i].button & PAD_TRIGGER_R) != 0 ? 32767 : 0;
+        if (leftTriggerSet) tl = leftBindingTravel;
+        if (rightTriggerSet) tr = rightBindingTravel;
       }
 
       if (controller->m_deadZones.emulateTriggers) {
