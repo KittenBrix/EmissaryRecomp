@@ -1180,6 +1180,200 @@ static bool D3D12_WaitForFences(
     }
 ]==])
 
+  # Direct3D 12, a GPU that stops answering (Brawl Online bug report #849: an RTX 3080 on Direct3D 12 whose NVIDIA
+  # driver reset three times, each in a game; each time the game froze for good, the PC with it for a few seconds).
+  # In all three hang dumps the presenter waited in D3D12_WaitAndAcquireSwapchainTexture > D3D12_WaitForFences for
+  # the frame in flight, WaitForMultipleObjects with INFINITE and submitLock held; the frame worker waited for
+  # submitLock and the game thread for the frame worker. Nothing logged after the reset for the two minutes before the
+  # report was sent: the wait never returned, so no removed-device error ever reached aurora and its new device
+  # (section 20) never came. The waits now go 100 ms at a time. After each, a removed device ends the wait (an error
+  # that names it, so aurora makes a new device), and a fence that is done although its event never came ends it too.
+  # After 100 such waits (10 s of waiting: Windows resets a GPU that answers nothing for 2 s) the device is removed
+  # here (ID3D12Device5::RemoveDevice, this process only), which is the loss aurora already recovers from. Counted in
+  # waits, not on the clock, so a PC that sleeps through a wait does not lose its device for it.
+  # Also: a fence event that can't be set (a removed device) returned from D3D12_WaitForFences and D3D12_Wait still
+  # holding submitLock, so the next submit would have waited for good.
+  # Test hook: WIICOMPILED_TEST_D3D12_HANG_AT_WAIT=N makes the Nth fence wait of the process see a GPU that finishes
+  # nothing, which our own GPU can't be made to do without resetting the PC's driver for every program.
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 GPU that stops answering (bounded fence wait)"
+[==[static bool D3D12_Wait(
+    SDL_GPURenderer *driverData)
+{
+]==]
+[==[/* WiiCompiled (AuroraSDL3Patches.cmake, Brawl Online bug report #849): a fence wait that a GPU which stopped
+   answering can't hold for good. Called with submitLock held. */
+#define D3D12_WII_WAIT_DEVICE_GONE ((DWORD)0xFFFFFFFE)
+#define D3D12_WII_WAIT_SLICE_MS 100
+#define D3D12_WII_WAIT_SLICES 100
+
+static void D3D12_INTERNAL_WiiRemoveDevice(D3D12Renderer *renderer)
+{
+    static const IID wiiIIDDevice5 = { 0x8b4f173b, 0x2fea, 0x4b80, { 0x8f, 0x58, 0x43, 0x07, 0x19, 0x1a, 0xb9, 0x5d } };
+    ID3D12Device5 *device5 = NULL;
+    if (SUCCEEDED(ID3D12Device_QueryInterface(renderer->device, &wiiIIDDevice5, (void **)&device5))) {
+        ID3D12Device5_RemoveDevice(device5);
+        ID3D12Device5_Release(device5);
+    }
+}
+
+static bool D3D12_INTERNAL_WiiFencesDone(D3D12Fence *const *fences, Uint32 count, bool waitAll)
+{
+    Uint32 done = 0;
+    for (Uint32 i = 0; i < count; i += 1) {
+        if (ID3D12Fence_GetCompletedValue(fences[i]->handle) == D3D12_FENCE_SIGNAL_VALUE) {
+            done += 1;
+        }
+    }
+    return waitAll ? done == count : done > 0;
+}
+
+/* Test hook: WIICOMPILED_TEST_D3D12_HANG_AT_WAIT=N makes the process's Nth fence wait see a GPU that finishes nothing
+   (no event, no fence done) until the device is removed, once. */
+static bool D3D12_INTERNAL_WiiTestHang(void)
+{
+    static Sint64 at = -1;
+    static Sint64 waits = 0;
+    if (at < 0) {
+        const char *value = SDL_getenv("WIICOMPILED_TEST_D3D12_HANG_AT_WAIT");
+        at = value != NULL ? SDL_strtoll(value, NULL, 10) : 0;
+    }
+    if (at <= 0 || ++waits != at) {
+        return false;
+    }
+    SDL_LogError(SDL_LOG_CATEGORY_GPU, "WIICOMPILED_TEST_D3D12_HANG_AT_WAIT: this fence wait sees a GPU that finishes nothing");
+    return true;
+}
+
+static DWORD D3D12_INTERNAL_WiiWaitForFenceEvents(
+    D3D12Renderer *renderer,
+    D3D12Fence *const *fences,
+    const HANDLE *events,
+    Uint32 count,
+    bool waitAll)
+{
+    const bool testHang = D3D12_INTERNAL_WiiTestHang();
+    for (Uint32 slice = 1;; slice += 1) {
+        DWORD result = WAIT_TIMEOUT;
+        if (testHang) {
+            Sleep(D3D12_WII_WAIT_SLICE_MS);
+        } else {
+            result = WaitForMultipleObjects(count, events, waitAll, D3D12_WII_WAIT_SLICE_MS);
+        }
+        if (result != WAIT_TIMEOUT) {
+            return result;
+        }
+        const HRESULT reason = ID3D12Device_GetDeviceRemovedReason(renderer->device);
+        if (FAILED(reason)) {
+            SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: the device was removed (" HRESULT_FMT ") while waiting for the GPU (%u ms)",
+                         reason, (unsigned)(slice * D3D12_WII_WAIT_SLICE_MS));
+            return D3D12_WII_WAIT_DEVICE_GONE;
+        }
+        if (!testHang && D3D12_INTERNAL_WiiFencesDone(fences, count, waitAll)) {
+            return WAIT_OBJECT_0; /* done, but its event never came */
+        }
+        if (slice >= D3D12_WII_WAIT_SLICES) {
+            SDL_LogError(SDL_LOG_CATEGORY_GPU,
+                         "D3D12: the GPU finished nothing in %u ms of waiting and the device was not removed: removing it, so that a new one is made",
+                         (unsigned)(slice * D3D12_WII_WAIT_SLICE_MS));
+            D3D12_INTERNAL_WiiRemoveDevice(renderer);
+            return D3D12_WII_WAIT_DEVICE_GONE;
+        }
+    }
+}
+
+static bool D3D12_Wait(
+    SDL_GPURenderer *driverData)
+{
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 GPU that stops answering (device wait)"
+[==[            res = ID3D12Fence_SetEventOnCompletion(
+                fence->handle,
+                D3D12_FENCE_SIGNAL_VALUE,
+                fence->event);
+            CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+
+            DWORD waitResult = WaitForSingleObject(fence->event, INFINITE);
+            if (waitResult == WAIT_FAILED) {
+                SDL_UnlockMutex(renderer->submitLock);
+                SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
+            }
+]==]
+[==[            res = ID3D12Fence_SetEventOnCompletion(
+                fence->handle,
+                D3D12_FENCE_SIGNAL_VALUE,
+                fence->event);
+            if (FAILED(res)) { /* WiiCompiled: AuroraSDL3Patches.cmake */
+                SDL_UnlockMutex(renderer->submitLock);
+                CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+            }
+
+            /* WiiCompiled: AuroraSDL3Patches.cmake (bug report #849) */
+            DWORD waitResult = D3D12_INTERNAL_WiiWaitForFenceEvents(renderer, &fence, &fence->event, 1, true);
+            if (waitResult == WAIT_FAILED) {
+                SDL_UnlockMutex(renderer->submitLock);
+                SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
+            }
+            if (waitResult == D3D12_WII_WAIT_DEVICE_GONE) {
+                SDL_UnlockMutex(renderer->submitLock);
+                D3D12_INTERNAL_SetError(renderer, "Waiting for the GPU", DXGI_ERROR_DEVICE_REMOVED);
+                return false;
+            }
+]==])
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 GPU that stops answering (fence wait)"
+[==[        res = ID3D12Fence_SetEventOnCompletion(
+            fence->handle,
+            D3D12_FENCE_SIGNAL_VALUE,
+            fence->event);
+        CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+
+        events[i] = fence->event;
+    }
+
+    DWORD waitResult = WaitForMultipleObjects(
+        numFences,
+        events,
+        waitAll,
+        INFINITE);
+
+    if (waitResult == WAIT_FAILED) {
+        SDL_UnlockMutex(renderer->submitLock);
+        SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
+    }
+]==]
+[==[        res = ID3D12Fence_SetEventOnCompletion(
+            fence->handle,
+            D3D12_FENCE_SIGNAL_VALUE,
+            fence->event);
+        if (FAILED(res)) { /* WiiCompiled: AuroraSDL3Patches.cmake */
+            SDL_stack_free(events);
+            SDL_UnlockMutex(renderer->submitLock);
+            CHECK_D3D12_ERROR_AND_RETURN("Setting fence event failed", false);
+        }
+
+        events[i] = fence->event;
+    }
+
+    /* WiiCompiled: AuroraSDL3Patches.cmake (bug report #849) */
+    DWORD waitResult = D3D12_INTERNAL_WiiWaitForFenceEvents(
+        renderer,
+        (D3D12Fence *const *)fences,
+        events,
+        numFences,
+        waitAll);
+
+    if (waitResult == WAIT_FAILED) {
+        SDL_stack_free(events);
+        SDL_UnlockMutex(renderer->submitLock);
+        SET_STRING_ERROR_AND_RETURN("Wait failed", false); // TODO: is there a better way to report this?
+    }
+    if (waitResult == D3D12_WII_WAIT_DEVICE_GONE) {
+        SDL_stack_free(events);
+        SDL_UnlockMutex(renderer->submitLock);
+        D3D12_INTERNAL_SetError(renderer, "Waiting for a fence", DXGI_ERROR_DEVICE_REMOVED);
+        return false;
+    }
+]==])
+
   # Bug report #510 (see the controller detection thread's patches below): a tree those patches made before the
   # first detection's DirectInput list came from the thread (EmissaryRecomp v0.7.13 and older build folders) is
   # brought to their present text here, piece by piece.
