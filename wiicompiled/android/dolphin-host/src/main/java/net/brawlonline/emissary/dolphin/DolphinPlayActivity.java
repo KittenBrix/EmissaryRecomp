@@ -1,5 +1,6 @@
 package net.brawlonline.emissary.dolphin;
 
+import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Bundle;
@@ -53,6 +54,7 @@ public class DolphinPlayActivity extends FragmentActivity {
             try {
                 Os.unsetenv("PPR_MODS_ROOM");
                 Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
+                Os.unsetenv("BRAWL_ONLINE_MOBILE_DATA");
             } catch (ErrnoException e) {
                 Log.w(TAG, "unsetenv", e);
             }
@@ -90,6 +92,18 @@ public class DolphinPlayActivity extends FragmentActivity {
             else Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
         } catch (ErrnoException e) {
             Log.w(TAG, "BRAWL_ONLINE_REPLAY_COMM", e);
+        }
+        // On mobile data a frame more of input delay on a profile (core GameplaySession.cpp MobileDataFrames), read at
+        // each game's start: the app's NetworkWatch.onMobileData, from the network the game will be held on.
+        try {
+            if (Boolean.TRUE.equals(AppCalls.call("NetworkWatch", "onMobileData", new Class<?>[] {Context.class}, this))) {
+                Os.setenv("BRAWL_ONLINE_MOBILE_DATA", "1", true);
+                Log.i(TAG, "on mobile data: a frame more of input delay on a profile");
+            } else {
+                Os.unsetenv("BRAWL_ONLINE_MOBILE_DATA");
+            }
+        } catch (ErrnoException e) {
+            Log.w(TAG, "BRAWL_ONLINE_MOBILE_DATA", e);
         }
         new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
             applySettings(disc, card);

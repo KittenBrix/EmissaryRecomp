@@ -58,7 +58,8 @@ public class BrawlOnlineApplication extends DolphinApplication {
     /**
      * A game's emulation screen closing ends "the game running" for the launcher (LauncherGame.gameRunning); while it is
      * on screen, low-latency Wi-Fi and steady performance (GamePerformance), and a controller connecting or going
-     * sets itself up (ControllerHotPlug).
+     * sets itself up (ControllerHotPlug). From its start to its end, the game is held on the network it started on and
+     * the network is logged (the app's NetworkWatch, as for GameActivity); at its start, a note if the phone is hot.
      */
     private static final class GameEnd implements ActivityLifecycleCallbacks {
         @Override
@@ -66,10 +67,17 @@ public class BrawlOnlineApplication extends DolphinApplication {
             if (activity instanceof EmulationActivity && activity.isFinishing()) {
                 //noinspection ResultOfMethodCallIgnored
                 runningMarker(activity).delete();
+                AppCalls.call("NetworkWatch", "stop", new Class<?>[0]);
             }
         }
 
-        @Override public void onActivityCreated(Activity a, Bundle b) {}
+        @Override
+        public void onActivityCreated(Activity a, Bundle b) {
+            if (a instanceof EmulationActivity) {
+                AppCalls.call("NetworkWatch", "start", new Class<?>[] {Context.class}, a);
+                if (b == null) GamePerformance.warnIfHot(a);
+            }
+        }
         @Override public void onActivityStarted(Activity a) {}
         @Override
         public void onActivityResumed(Activity a) {

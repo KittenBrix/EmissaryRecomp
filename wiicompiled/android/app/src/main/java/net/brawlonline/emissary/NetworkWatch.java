@@ -19,7 +19,9 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * The phone's network while the game runs (GameActivity, the ":game" process).
+ * The phone's network while the game runs: GameActivity's ":game" process, and Dolphin's ":dolphin" process while its
+ * emulation screen is up (net.brawlonline.emissary.dolphin.BrawlOnlineApplication calls start and stop by name: the
+ * dolphin-host module cannot see this one).
  *
  * <ul>
  * <li>Held on the network it started on. A match's peers and the matchmaking server know the phone by the address it
@@ -31,6 +33,11 @@ import java.util.Locale;
  * <li>Logged: each change to the game's network or to Android's default (the transport, the addresses, a loss), one
  * line with the time in User/Logs/network.txt (in Download logs and bug reports), so a disconnect in a bug report can
  * be told from a network change on the phone.</li>
+ * <li>On mobile data, how good the link is: the signal strength and Android's estimate of the link's speed when either
+ * moves a lot (at most one line every 5 seconds), and at once when the data connection is suspended (a phone call on
+ * a network without voice over LTE) or comes back. Dolphin's log has the match's ping, its jitter and its rollbacks
+ * every 10 seconds (core GameplaySession.cpp, "gprb net:" lines): the two together show what the network did when a
+ * match went bad.</li>
  * </ul>
  *
  * No polling: Android calls back on its own thread only when something changes.
@@ -44,8 +51,26 @@ final class NetworkWatch {
     private static volatile Network held;
     private static ConnectivityManager.NetworkCallback heldCallback;
     private static ConnectivityManager.NetworkCallback defaultCallback;
+    private static final long QUALITY_EVERY_MS = 5_000;
 
     private NetworkWatch() {}
+
+    /**
+     * Whether the phone's internet is mobile data now (no Wi-Fi or Ethernet with it): the game then plays a frame more of
+     * input delay on a profile (BRAWL_ONLINE_MOBILE_DATA, core GameplaySession.cpp MobileDataFrames). Set at each start;
+     * the game then stays on that network (above).
+     */
+    static boolean onMobileData(Context context) {
+        try {
+            final ConnectivityManager c = context.getApplicationContext().getSystemService(ConnectivityManager.class);
+            final NetworkCapabilities caps = c == null ? null : c.getNetworkCapabilities(c.getActiveNetwork());
+            return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
 
     static synchronized void start(Context context) {
         if (cm != null) return;
@@ -97,6 +122,36 @@ final class NetworkWatch {
         log("the game is held on " + describe(network));
         heldCallback = new ConnectivityManager.NetworkCallback() {
             private String addresses = addresses(cm.getLinkProperties(network));
+            private int signal = Integer.MIN_VALUE;
+            private int down = -1;
+            private int up = -1;
+            private boolean suspended;
+            private long loggedAt;
+
+            @Override
+            public void onCapabilitiesChanged(Network n, NetworkCapabilities caps) {
+                if (!n.equals(network) || !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return;
+                final boolean nowSuspended = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED);
+                final int s = caps.getSignalStrength();
+                final int d = caps.getLinkDownstreamBandwidthKbps();
+                final int u = caps.getLinkUpstreamBandwidthKbps();
+                final long now = android.os.SystemClock.elapsedRealtime();
+                final boolean first = down < 0;
+                final boolean moved = first || Math.abs(s - signal) >= 6 || halvedOrDoubled(d, down) || halvedOrDoubled(u, up);
+                if (nowSuspended != suspended) {
+                    log(nowSuspended ? "mobile data suspended (a call, or the network paused it): packets wait until it is back"
+                            : "mobile data back");
+                    suspended = nowSuspended;
+                } else if (!moved || (!first && now - loggedAt < QUALITY_EVERY_MS)) {
+                    return;
+                }
+                signal = s;
+                down = d;
+                up = u;
+                loggedAt = now;
+                log("mobile data: signal " + (s == NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED ? "unknown" : s + " dBm")
+                        + ", link about " + d + " kbit/s down, " + u + " kbit/s up (Android's estimate)");
+            }
 
             @Override
             public void onLinkPropertiesChanged(Network n, LinkProperties lp) {
@@ -142,6 +197,10 @@ final class NetworkWatch {
         heldCallback = null;
         defaultCallback = null;
         cm = null;
+    }
+
+    private static boolean halvedOrDoubled(int now, int was) {
+        return was <= 0 ? now > 0 : now * 2 <= was || now >= was * 2;
     }
 
     private static String describe(Network network) {
