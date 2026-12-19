@@ -25,7 +25,7 @@ struct DrawData {
   gfx::outline::DrawState outline;
 };
 
-constexpr uint32_t GXPipelineConfigVersion = 31;
+constexpr uint32_t GXPipelineConfigVersion = 20;
 
 constexpr GXFogType effective_pipeline_fog_type(GXFogType fogType, GXZTexOp zTextureOp,
                                                 bool zCompLocBeforeTex, GXBlendMode blendMode,
@@ -47,7 +47,6 @@ struct PipelineConfig {
   GXLogicOp blendOp;
   GXPixelFmt pixelFmt;
   uint32_t dstAlpha;
-  uint32_t outlineMask = 0;
   bool depthCompare, depthUpdate, alphaUpdate, colorUpdate;
 };
 static_assert(std::has_unique_object_representations_v<PipelineConfig>);
@@ -61,8 +60,8 @@ inline bool valid_pipeline_config(const PipelineConfig& config) noexcept {
   };
   const bool validSamples = config.msaaSamples == 1 || config.msaaSamples == 2 ||
                             config.msaaSamples == 4 || config.msaaSamples == 8;
-  return config.version == GXPipelineConfigVersion && validSamples && config.outlineMask <= 1 &&
-         config.shaderConfig.outlineHull <= 2 && in_range(config.depthFunc, GX_ALWAYS) &&
+  return config.version == GXPipelineConfigVersion && validSamples &&
+         config.shaderConfig.outlineHull <= 3 && in_range(config.depthFunc, GX_ALWAYS) &&
          in_range(config.cullMode, GX_CULL_ALL) && in_range(config.blendMode, GX_BM_SUBTRACT) &&
          in_range(config.blendFacSrc, GX_BL_INVDSTALPHA) && in_range(config.blendFacDst, GX_BL_INVDSTALPHA) &&
          in_range(config.blendOp, GX_LO_SET) && in_range(config.pixelFmt, GX_PF_YUV420);

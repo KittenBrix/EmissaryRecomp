@@ -2418,7 +2418,7 @@ static gfx::PipelineRef outline_body_pipeline(const PipelineConfig& config) {
   if (!gfx::outline::three_ds_on() || config.shaderConfig.lineMode || !config.colorUpdate)
     return 0;
   auto body = config;
-  body.outlineMask = 1;
+  body.shaderConfig.outlineHull = 3; // the body's own shader (no shell code), with the stencil written
   return gfx::pipeline_ref(body);
 }
 

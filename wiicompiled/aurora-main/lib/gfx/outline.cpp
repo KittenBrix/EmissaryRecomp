@@ -3,6 +3,7 @@
 #include "outline_shader.hpp"
 #include "../gx/shader_expressions.hpp"
 #include "../gx/shader_info.hpp"
+#include "../gx/gx.hpp"
 #include <aurora/outline.h>
 #include "../dolphin/gx/__gx.h"
 
@@ -137,10 +138,15 @@ void render_hull(const gx::DrawData& data, const PassContext& ctx, gx::DrawEncod
   gx::DrawData hull = data;
   hull.pipeline = data.hullPipeline;
   hull.hullPipeline = 0;
-  if (three_ds_on() && data.bindGroups.resolvedTextureBindGroup != nullptr) {
+  if (three_ds_on()) {
     if (!bind_pipeline(hull.pipeline, ctx, state.currentPipeline, requireReady))
       return;
-    const auto& textures = *data.bindGroups.resolvedTextureBindGroup;
+    // The 3DS shell's vertex shader declares every texture slot. A draw that samples no texture (Game & Watch) has no
+    // bind group, and Vulkan's vertex slots start each render pass empty: an unbound slot is a null descriptor, which
+    // NVIDIA's driver crashes on (nvoglv64 read at 0xF0). The empty textures fill those slots, as for the fragment stage.
+    const auto& textures = data.bindGroups.resolvedTextureBindGroup != nullptr
+                               ? *data.bindGroups.resolvedTextureBindGroup
+                               : *gx::g_emptyTextureBindings;
     SDL_BindGPUVertexSamplers(ctx.pass, 0, textures.raw.data(), textures.count);
   }
   gx::render(hull, ctx, state, requireReady, uniformOverride);

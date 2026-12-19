@@ -1815,7 +1815,7 @@ gpu::GraphicsPipeline build_pipeline(const PipelineConfig& config, const GXShade
               .write_mask = 0xFF,
               .enable_depth_test = true,
               .enable_depth_write = config.depthUpdate,
-              .enable_stencil_test = outline || config.outlineMask != 0,
+              .enable_stencil_test = outline || config.shaderConfig.outlineHull == 3,
           },
       .target_info =
           SDL_GPUGraphicsPipelineTargetInfo{

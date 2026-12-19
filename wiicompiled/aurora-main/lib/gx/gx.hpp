@@ -599,7 +599,7 @@ struct ShaderConfig {
   // Per-vertex position matrix indices may name XF rows 30..59 (GXState::pnMtxTexRows): the shader's matrix arrays
   // then cover all twenty slots instead of the ten position slots.
   u8 pnMtxTexRows : 1 = 0;
-  u8 outlineHull : 2 = 0; // 0 body, 1 colour-tinted shell, 2 stencil-masked 3DS shell
+  u8 outlineHull : 2 = 0; // 0 body, 1 colour-tinted shell, 2 stencil-masked 3DS shell, 3 body writing the stencil for it
   u8 numTexGens = 0;
   u32 zTexture = 0; // bias[0:23], format[24:25], op[26:27]; 0 disables shader depth output.
   std::array<AttrConfig, MaxVtxAttr> attrs;
