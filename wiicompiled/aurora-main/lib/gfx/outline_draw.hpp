@@ -15,6 +15,9 @@ struct DrawState {
   bool metal = false;
   bool flatMaterial = false;
   bool teamBattle = false;
+  // The kind of shell DrawData::hullPipeline is: the 3DS one (its vertex stage samples the draw's textures) or the
+  // classic one. Fixed when the draw is recorded; outline::render_hull draws by it, not by the option's current value.
+  bool threeDS = false;
   std::array<float, 4> depthScale{0.f, 0.f, 1.f, 1.f};
 };
 } // namespace aurora::gfx::outline

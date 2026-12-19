@@ -56,6 +56,14 @@ void set_3ds_profile(uint32_t profile) noexcept {
 
 void render_hull(const gx::DrawData& data, const PassContext& ctx, gx::DrawEncodeState& state, bool requireReady,
                  const Range* uniformOverride) {
+  // The draw's shell pipeline was picked when the draw was recorded on the GX thread, and the frame worker encodes it
+  // later (an interpolated frame several times). The options menu can change the outlines in between: from THICKEST
+  // its right arrow turns them OFF. Draw the shell by the kind it was recorded as: a 3DS shell drawn without its vertex
+  // textures bound sends null descriptors, which NVIDIA's Vulkan driver crashes on (nvoglv64 read at 0xF0). And skip
+  // a shell recorded for the other setting: it is one frame out of date and the uniforms below follow the new one.
+  const bool threeDS = data.outline.threeDS;
+  if (threeDS != three_ds_on())
+    return;
   // Slot 1 in both shader stages: width/swell/depth/brightness, tint, shape, then zoom response.
   const float uniforms[16]{
       g_width.load(std::memory_order_relaxed),
@@ -75,7 +83,7 @@ void render_hull(const gx::DrawData& data, const PassContext& ctx, gx::DrawEncod
       0.0f,
       0.0f, // reference view height, ink power, padding
   };
-  if (three_ds_on()) {
+  if (threeDS) {
     const auto& profile = EdgeProfiles[data.outline.profile];
     std::array<float, 20> edgeUniforms{g_width.load(std::memory_order_relaxed),
                                        data.outline.distance,
@@ -138,7 +146,7 @@ void render_hull(const gx::DrawData& data, const PassContext& ctx, gx::DrawEncod
   gx::DrawData hull = data;
   hull.pipeline = data.hullPipeline;
   hull.hullPipeline = 0;
-  if (three_ds_on()) {
+  if (threeDS) {
     if (!bind_pipeline(hull.pipeline, ctx, state.currentPipeline, requireReady))
       return;
     // The 3DS shell's vertex shader declares every texture slot. A draw that samples no texture (Game & Watch) has no

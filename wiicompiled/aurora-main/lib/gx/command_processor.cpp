@@ -2403,15 +2403,16 @@ struct CachedPipelineState {
   gfx::PipelineRef metalHullRef = 0;
   gfx::PipelineRef flatHullRef = 0;
   gfx::PipelineRef hullRef = 0; // the outline shell's, when the draw gets one (hull_config)
+  bool hullThreeDS = false;     // hullRef is a 3DS shell (metalHullRef and flatHullRef always are)
   u32 hullEpoch = 0;            // gfx::outline::hull_epoch() when hullRef was settled
   u32 outlineProfile = 0;
 };
 
 // Shell selection is rechecked when the option switches between off and on.
-static std::optional<PipelineConfig> hull_config(const PipelineConfig& config, u32 profile) {
+static std::optional<PipelineConfig> hull_config(const PipelineConfig& config, u32 profile, bool threeDS) {
   if (!gfx::outline::hulls_on())
     return std::nullopt;
-  return gfx::outline::pipeline_config(config, gfx::outline::three_ds_on(), gfx::outline::EdgeProfiles[profile].mode);
+  return gfx::outline::pipeline_config(config, threeDS, gfx::outline::EdgeProfiles[profile].mode);
 }
 
 static gfx::PipelineRef outline_body_pipeline(const PipelineConfig& config) {
@@ -2471,8 +2472,10 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
       if (entry.state.hullEpoch != hullEpoch)
         UNLIKELY { // outlines turned on or off
           entry.state.outlineProfile = gfx::outline::profile_index();
-          const auto hull = hull_config(entry.config, entry.state.outlineProfile);
+          const bool threeDS = gfx::outline::three_ds_on();
+          const auto hull = hull_config(entry.config, entry.state.outlineProfile, threeDS);
           entry.state.hullRef = hull ? gfx::pipeline_ref(*hull) : 0;
+          entry.state.hullThreeDS = threeDS;
           entry.state.bodyRef = outline_body_pipeline(entry.config);
           entry.state.hullEpoch = hullEpoch;
         }
@@ -2498,8 +2501,10 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
       .shaderInfo = build_shader_info(config.shaderConfig),
   };
   entry.state.outlineProfile = gfx::outline::profile_index();
-  if (const auto hull = hull_config(config, entry.state.outlineProfile)) {
+  const bool threeDS = gfx::outline::three_ds_on();
+  if (const auto hull = hull_config(config, entry.state.outlineProfile, threeDS)) {
     entry.state.hullRef = gfx::pipeline_ref(*hull);
+    entry.state.hullThreeDS = threeDS;
   }
   if (g_gxState.outline.metal && gfx::outline::three_ds_on()) {
     if (const auto metal = gfx::outline::pipeline_config(config, true, 5))
@@ -3724,7 +3729,15 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
   }
   const bool opaque = g_gxState.outline.pass == 1 || (g_gxState.outline.pass == 0 && pipelineState.opaque);
   const bool edgeBody = g_gxState.outline.character && opaque;
-  const bool metalEdge = gfx::outline::three_ds_on() && g_gxState.outline.metal;
+  // One read of the option for the whole draw: the menu can change it from another thread at any time.
+  const bool threeDS = gfx::outline::three_ds_on();
+  const bool metalEdge = threeDS && g_gxState.outline.metal;
+  const bool flatEdge = threeDS && g_gxState.outline.flatMaterial;
+  const gfx::PipelineRef hullPipeline =
+      g_gxState.outline.character && (!threeDS || opaque)
+          ? (metalEdge ? pipelineState.metalHullRef : (flatEdge ? pipelineState.flatHullRef : pipelineState.hullRef))
+          : 0;
+  const bool hullThreeDS = metalEdge || flatEdge || pipelineState.hullThreeDS;
   gfx::Range outlineNormals{};
   if (outline_geometry_active()) {
     const u32 count = outlineVertexCount ? outlineVertexCount : vtxCount;
@@ -3776,12 +3789,7 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
       .expandedPrimitive = prim == GX_LINES || prim == GX_LINESTRIP || prim == GX_POINTS,
       .bindGroups = bindGroups,
       .dstAlpha = pipelineState.dstAlpha,
-      .hullPipeline =
-          g_gxState.outline.character && (!gfx::outline::three_ds_on() || opaque)
-              ? (metalEdge ? pipelineState.metalHullRef
-                           : (gfx::outline::three_ds_on() && g_gxState.outline.flatMaterial ? pipelineState.flatHullRef
-                                                                                           : pipelineState.hullRef))
-              : 0,
+      .hullPipeline = hullPipeline,
       .hullGroup = g_gxState.outline.character ? g_gxState.outlineGroup : 0,
       .outline = {
           .distance = g_gxState.outline.distance,
@@ -3794,6 +3802,7 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
           .metal = metalEdge,
           .flatMaterial = g_gxState.outline.flatMaterial,
           .teamBattle = g_gxState.outline.teamBattle,
+          .threeDS = hullThreeDS,
           .depthScale = g_gxState.outline.depthScale,
       },
   });
