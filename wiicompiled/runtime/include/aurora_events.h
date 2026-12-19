@@ -26,6 +26,7 @@ inline uint32_t width = 0;
 inline uint32_t height = 0;
 inline int32_t x = 0;
 inline int32_t y = 0;
+inline bool positionKnown = false;  // x, y came from a window moved this run
 inline std::chrono::steady_clock::time_point changedAt{};
 
 inline void Flush(bool force = false) {
@@ -44,6 +45,31 @@ inline void Flush(bool force = false) {
     }
     sizeDirty = false;
     positionDirty = false;
+}
+
+// A fullscreen game on another screen than its window's saved place (moved there by hand, Win+Shift+Arrow, or with
+// the options menu's Monitor row): the saved place moves to the middle of that screen, so the next start opens on it
+// (bug #637). Its place stays as it was while it is on the same screen.
+inline void FollowFullscreenScreen() {
+    if (aurora_get_display_mode() == AURORA_DISPLAY_MODE_WINDOWED) {
+        return;
+    }
+    int32_t placeX = x, placeY = y;
+    bool hasPlace = positionKnown;
+    if (!hasPlace) {
+        hasPlace = RuntimeConfigFile::WindowPosition(placeX, placeY);
+    }
+    const uint32_t placeW = width != 0 ? width : RuntimeConfigFile::WindowWidth(854);
+    const uint32_t placeH = height != 0 ? height : RuntimeConfigFile::WindowHeight(480);
+    int32_t newX = 0, newY = 0;
+    if (!aurora_window_place_on_current_display(hasPlace, placeX, placeY, placeW, placeH, &newX, &newY)) {
+        return;
+    }
+    x = newX;
+    y = newY;
+    positionKnown = true;
+    positionDirty = true;
+    changedAt = std::chrono::steady_clock::now();
 }
 } // namespace WindowPlacementPersistence
 
@@ -92,6 +118,9 @@ extern "C" [[noreturn]] void EmissaryBridge_EndSession(int exitCode);
 
 [[noreturn]] inline void ExitForAuroraWindowClose() noexcept {
     const int exitCode = aurora_closing_for_lost_device() ? kExitGraphicsDeviceLost : EXIT_SUCCESS;
+    // Closed before the first picture (by the player, or the launcher's Stop) is not a Vulkan start that crashed:
+    // the mark goes, or the next start pins Automatic to Direct3D 12 (bug reports #791/#793).
+    aurora_forget_vulkan_start();
     StopBrawlOnlineForWindowClose();
     settings_overlay::ReleaseControllers();
     WindowPlacementPersistence::Flush(true);
@@ -113,6 +142,23 @@ extern "C" [[noreturn]] void EmissaryBridge_EndSession(int exitCode);
 #endif
 }
 
+// Brawl's own shutdown on a close (hle/os/os_reset.cpp), as Dolphin's Stop presses the Wii's power button: the game
+// writes its save (name tags, rules, records), and its next step (gfApplication::reset, on its way to OSShutdownSystem)
+// closes the window (ExitForAuroraWindowClose). Begin: true when the game was asked (the close waits for it; after 8 s, or at a second
+// close, it closes anyway); false when it closes at once: asked already, a match's session or a replay on (Dolphin
+// closes those at once too), or the game not where its shutdown runs (still booting).
+namespace GameShutdown {
+bool Begin() noexcept;
+}
+
+// The window's close, the options menu's Quit and the exit prompt's Exit.
+inline void RequestWindowClose() noexcept {
+    if (GameShutdown::Begin()) {
+        return;
+    }
+    ExitForAuroraWindowClose();
+}
+
 // Update cached Aurora window/framebuffer dimensions based on pending events.
 inline void ProcessAuroraEvents(const AuroraEvent* events) {
     if (!events) {
@@ -125,8 +171,11 @@ inline void ProcessAuroraEvents(const AuroraEvent* events) {
             if (aurora_get_display_mode() == AURORA_DISPLAY_MODE_WINDOWED) {
                 WindowPlacementPersistence::x = event->windowPos.x;
                 WindowPlacementPersistence::y = event->windowPos.y;
+                WindowPlacementPersistence::positionKnown = true;
                 WindowPlacementPersistence::positionDirty = true;
                 WindowPlacementPersistence::changedAt = std::chrono::steady_clock::now();
+            } else {
+                WindowPlacementPersistence::FollowFullscreenScreen();
             }
             break;
         case AURORA_WINDOW_RESIZED:
@@ -139,7 +188,8 @@ inline void ProcessAuroraEvents(const AuroraEvent* events) {
             }
             break;
         case AURORA_EXIT:
-            ExitForAuroraWindowClose();
+            RequestWindowClose();
+            break;
         default:
             break;
         }

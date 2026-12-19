@@ -33,6 +33,8 @@ final class DolphinEngine {
     static final String EXTRA_BOOT = "net.brawlonline.emissary.dolphin.BOOT";
     static final String EXTRA_DISC = "net.brawlonline.emissary.dolphin.DISC";
     static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
+    /** A disc image to boot as it is (a game added on the Games page: android:playDisc). */
+    static final String EXTRA_GAME = "net.brawlonline.emissary.dolphin.GAME";
     /** An Other Games room to open or join (PPR_MODS_ROOM's JSON, the desktop's --mods-room). */
     static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
     static final String EXTRA_REPLAY_COMM = "net.brawlonline.emissary.dolphin.REPLAY_COMM";
@@ -113,16 +115,16 @@ final class DolphinEngine {
 
     /** A game Dolphin started for the launcher is running (its process is up and the marker is there). */
     static boolean gameRunning(Context c) {
-        return new File(c.getFilesDir(), RUNNING_MARKER).isFile() && processUp(c);
+        return markerThere(c) && processUp(c);
+    }
+
+    /** The marker a game Dolphin started for the launcher leaves while it runs. */
+    static boolean markerThere(Context c) {
+        return new File(c.getFilesDir(), RUNNING_MARKER).isFile();
     }
 
     static boolean processUp(Context c) {
-        final ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
-        if (am == null || am.getRunningAppProcesses() == null) return false;
-        for (ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
-            if (info.processName.endsWith(":dolphin")) return true;
-        }
-        return false;
+        return LauncherGame.processUp(c, ":dolphin");
     }
 
     /**

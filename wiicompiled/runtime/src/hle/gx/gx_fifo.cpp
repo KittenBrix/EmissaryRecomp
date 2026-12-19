@@ -897,6 +897,7 @@ __attribute__((noinline)) static void HleFifoWriteSlow(u32 val, uint32_t sizeByt
 
         if (IsDrawOpcode(opcode)) {
             if (g_hleGxState.fifoByteCount < 3) break;
+            GX_HLE_NoteGuestDraw();
             const uint16_t vtxCount = ReadBE16(data + 1);
             const GXVtxFmt vtxFmt = static_cast<GXVtxFmt>(cmd & GX_VAT_MASK_CMD);
             const GXPrimitive prim = OpcodeToGXPrimitive(cmd);

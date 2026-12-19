@@ -2,6 +2,9 @@
 
 #include "../gfx/common.hpp"
 #include "shader_info.hpp"
+#include "../gfx/outline_draw.hpp"
+
+#include <optional>
 
 namespace aurora::gx {
 struct DrawData {
@@ -16,6 +19,10 @@ struct DrawData {
   bool expandedPrimitive;
   GXBindGroups bindGroups;
   uint32_t dstAlpha;
+  // Expanded shell pipeline; 0 for no shell.
+  gfx::PipelineRef hullPipeline = 0;
+  uint32_t hullGroup = 0;
+  gfx::outline::DrawState outline;
 };
 
 constexpr uint32_t GXPipelineConfigVersion = 20;
@@ -31,7 +38,9 @@ constexpr GXFogType effective_pipeline_fog_type(GXFogType fogType, GXZTexOp zTex
 
 struct PipelineConfig {
   uint32_t version = GXPipelineConfigVersion;
-  uint32_t msaaSamples = 1;
+  // Share the old sample-count word so existing disk records can still be prewarmed.
+  uint16_t msaaSamples = 1;
+  uint16_t depthFormat = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
   ShaderConfig shaderConfig;
   GXCompare depthFunc;
   GXCullMode cullMode;
@@ -54,10 +63,9 @@ inline bool valid_pipeline_config(const PipelineConfig& config) noexcept {
   const bool validSamples = config.msaaSamples == 1 || config.msaaSamples == 2 ||
                             config.msaaSamples == 4 || config.msaaSamples == 8;
   return config.version == GXPipelineConfigVersion && validSamples &&
-         in_range(config.depthFunc, GX_ALWAYS) && in_range(config.cullMode, GX_CULL_ALL) &&
-         in_range(config.blendMode, GX_BM_SUBTRACT) &&
-         in_range(config.blendFacSrc, GX_BL_INVDSTALPHA) &&
-         in_range(config.blendFacDst, GX_BL_INVDSTALPHA) &&
+         config.shaderConfig.outlineHull <= 3 && in_range(config.depthFunc, GX_ALWAYS) &&
+         in_range(config.cullMode, GX_CULL_ALL) && in_range(config.blendMode, GX_BM_SUBTRACT) &&
+         in_range(config.blendFacSrc, GX_BL_INVDSTALPHA) && in_range(config.blendFacDst, GX_BL_INVDSTALPHA) &&
          in_range(config.blendOp, GX_LO_SET) && in_range(config.pixelFmt, GX_PF_YUV420);
 }
 

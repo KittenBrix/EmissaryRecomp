@@ -5,6 +5,7 @@
 // executable, which the launcher passes).
 
 #include "brawl_online_bridge.h"
+#include "env_utf8.h"
 
 #include <atomic>
 #include <cctype>
@@ -228,7 +229,8 @@ void DolphinControlsDevice(int port, char* out, size_t size) {
 }
 
 bool DolphinControllersAvailable() {
-    const char* exe = std::getenv("BRAWL_ONLINE_DOLPHIN");
+    const std::string exePath = EnvUtf8::Get("BRAWL_ONLINE_DOLPHIN");  // UTF-8, as Wide() reads it (#641)
+    const char* exe = exePath.c_str();
     std::lock_guard<std::mutex> lock(s_mutex);
     return s_loaded && exe != nullptr && *exe != '\0';
 }
@@ -239,7 +241,8 @@ bool DolphinControllersShowing() {
 }
 
 bool DolphinControllersOpen() {
-    const char* exe = std::getenv("BRAWL_ONLINE_DOLPHIN");
+    const std::string exePath = EnvUtf8::Get("BRAWL_ONLINE_DOLPHIN");  // UTF-8, as Wide() reads it (#641)
+    const char* exe = exePath.c_str();
     std::lock_guard<std::mutex> lock(s_mutex);
     if (!s_loaded || exe == nullptr || *exe == '\0' || WindowShowingLocked()) return false;
 #ifdef _WIN32

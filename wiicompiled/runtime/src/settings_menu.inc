@@ -16,11 +16,13 @@ struct MenuRow {
     bool centered = false;  // a slider whose middle is its zero (brightness): filled from the middle
 };
 
-enum MenuTab { kTabResume, kTabGraphics, kTabAudio, kTabControls, kTabGameplay, kTabCheats, kTabMods, kTabOnline,
-               kTabSystem, kTabQuit, kTabCount };
-constexpr const char* kTabNames[kTabCount] = {"RESUME", "GRAPHICS", "AUDIO", "CONTROLS", "GAMEPLAY", "CHEATS", "MODS",
-                                              "ONLINE", "SYSTEM", "QUIT GAME"};
-constexpr int kVisibleRows = 8;
+enum MenuTab { kTabResume, kTabGraphics, kTabAudio, kTabControls, kTabFun, kTabGameplay, kTabCheats, kTabMods,
+               kTabOnline, kTabSystem, kTabQuit, kTabCount };
+constexpr const char* kTabNames[kTabCount] = {"RESUME", "GRAPHICS", "AUDIO", "CONTROLS", "FUN", "GAMEPLAY", "CHEATS",
+                                              "MODS", "ONLINE", "SYSTEM", "QUIT GAME"};
+// Rows the list shows at once: 8 in a 16:9 window, more in one taller for its width (FitMenuToWindow).
+constexpr int kMinVisibleRows = 8, kMaxVisibleRows = 16;
+int g_visibleRows = kMinVisibleRows;
 
 struct MenuState {
     int tab = kTabGraphics;
@@ -51,6 +53,14 @@ struct MenuState {
 
 int Cycle(int value, int step, int count) { return ((value + (step == 0 ? 1 : step)) % count + count) % count; }
 const char* OnOff(bool on) { return on ? "ON" : "OFF"; }
+// QUIT chosen twice: the menu closes and the game shuts down as at the window's close (RequestWindowClose: its save
+// is written first).
+void QuitFromMenu() {
+    g_menu.quitArmed = false;
+    SetTopBarVisible(false);
+    RequestWindowClose();
+}
+
 void Flash(std::string text) {
     g_menu.flash = std::move(text);
     g_menu.flashUntil = ImGui::GetTime() + 4.0;
@@ -65,8 +75,36 @@ void OpenFolder(const std::filesystem::path& folder) {
 
 #include "settings_video.inc"  // quality presets, anti-aliasing, V-Sync's automatic setting, picture adjustments
 
+// The screen the game is on, with 2 or more (bug #637). It shows where the game is now, also after it was moved by hand
+// (Win+Shift+Arrow): the row only moves it when changed, and the screen it is on is kept for the next start
+// (WindowPlacementPersistence::FollowFullscreenScreen).
+void MonitorRow(std::vector<MenuRow>& rows) {
+    const int count = aurora_get_display_count();
+    const int current = aurora_get_window_display();
+    if (count < 2 || current < 0) return;
+    // The system's name for each screen; the number too when two have the same one (two of one model) or it has none.
+    const auto name = [count](int index) {
+        std::string own = aurora_get_display_name(index);
+        bool shared = own.empty();
+        for (int i = 0; i < count && !shared; ++i) shared = i != index && own == aurora_get_display_name(i);
+        if (own.size() > 22) own.resize(22);
+        for (char& c : own) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (shared) own += (own.empty() ? "" : " ") + std::to_string(index + 1);
+        return own;
+    };
+    rows.push_back({"Monitor", name(current), "",
+                    [count, current](int step) {
+                        const int next = Cycle(current, step, count);
+                        aurora_move_to_display(next);
+                        WindowPlacementPersistence::FollowFullscreenScreen();
+                    }});
+}
+
 // ---- the rows of each tab ----
 void GraphicsRows(std::vector<MenuRow>& rows) {
+    // Most used first: the first 8 rows show without scrolling. Display, Quality, Resolution and Frame rate (with V-Sync,
+    // which follows it) are what most players change; picture adjustments and the rows for a GPU that draws the game
+    // wrong come last.
     static constexpr const char* kModes[] = {"WINDOW", "BORDERLESS", "FULLSCREEN"};
     g_displayMode = static_cast<int>(aurora_get_display_mode());
 #if !defined(__ANDROID__)  // a phone's game is always the whole screen: no window to switch to
@@ -76,6 +114,7 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                         g_displayMode = static_cast<int>(aurora_get_display_mode());
                         RuntimeConfigFile::SetDisplayMode(std::string(kDisplayModeConfigNames[static_cast<size_t>(g_displayMode)]));
                     }});
+    MonitorRow(rows);
 #endif
     QualityRow(rows);
     int res = 0;
@@ -90,15 +129,6 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                         while (IsHighFrameRateMode() && IsHighResolutionScale(kResolutions[static_cast<size_t>(i)].scale));
                         SetResolutionScale(kResolutions[static_cast<size_t>(i)].scale);
                     }});
-    AntiAliasingRows(rows);
-    const DisplaySettings::Settings display = DisplaySettings::Latest();
-    int aspect = 0;
-    for (size_t i = 0; i < kAspects.size(); ++i) if (kAspects[i].mode == display.aspect) aspect = static_cast<int>(i);
-    const bool restart = DisplaySettings::AspectNeedsRestart(display.aspect);
-    rows.push_back({"Aspect ratio", kAspects[static_cast<size_t>(aspect)].label,
-                    restart ? "Switching between 4:3 and widescreen takes effect after a restart."
-                            : "Fill Window uses the whole screen, ultrawide included (up to 32:9): more of the stage to the sides, the HUD kept in the middle 16:9, never stretched.",
-                    [aspect](int step) { SetAspectMode(kAspects[static_cast<size_t>(Cycle(aspect, step, static_cast<int>(kAspects.size())))].mode); }});
     static constexpr const char* kFps[] = {"60 FPS", "120 FPS", "180 FPS", "240 FPS"};
     rows.push_back({"Frame rate", kFps[g_frameInterpolationMode],
                     "Above 60 adds frames in between for screens faster than 60 Hz (experimental). The game itself runs at 60.",
@@ -124,17 +154,27 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                         }});
     }
     VSyncRow(rows);
+    const DisplaySettings::Settings display = DisplaySettings::Latest();
+    int aspect = 0;
+    for (size_t i = 0; i < kAspects.size(); ++i) if (kAspects[i].mode == display.aspect) aspect = static_cast<int>(i);
+    const bool restart = DisplaySettings::AspectNeedsRestart(display.aspect);
+    rows.push_back({"Aspect ratio", kAspects[static_cast<size_t>(aspect)].label,
+                    restart ? "Switching between 4:3 and widescreen takes effect after a restart."
+                            : "Fill Window uses the whole screen, ultrawide included (up to 32:9): more of the stage to the sides, the HUD kept in the middle 16:9, never stretched.",
+                    [aspect](int step) { SetAspectMode(kAspects[static_cast<size_t>(Cycle(aspect, step, static_cast<int>(kAspects.size())))].mode); }});
+    AntiAliasingRow(rows);
+    AnisotropyRow(rows);
     const bool bloom = (g_disabledPostProcessingPaths & 0x10u) == 0;
     rows.push_back({"Bloom", OnOff(bloom), "The glow around bright light. Applies from the next scene.", [bloom](int) {
                         g_disabledPostProcessingPaths = bloom ? (g_disabledPostProcessingPaths | 0x10u) : (g_disabledPostProcessingPaths & ~0x10u);
                         RuntimeGameGraphicsOptions::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
                         RuntimeConfigFile::SetDisabledPostProcessingPaths(g_disabledPostProcessingPaths);
                     }});
-    PictureRows(rows);
     rows.push_back({"Show FPS", OnOff(g_showFps), "Frames per second in the corner.", [](int) {
                         g_showFps = !g_showFps;
                         RuntimeConfigFile::SetShowFps(g_showFps);
                     }});
+    PictureRows(rows);
     rows.push_back({"Hide first-time shader hitches", OnOff(g_skipUnreadyPipelines),
                     "Skips a draw for a frame while its shader is still being built, instead of pausing.", [](int) {
                         g_skipUnreadyPipelines = !g_skipUnreadyPipelines;
@@ -191,6 +231,29 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                     [](int step) { if (step == 0) OpenFolder(RuntimeConfigFile::ApplicationDataDirectory() / "texture_replacements"); }});
 }
 
+// Looks that change the game's own: the CRT filter (with Locals Mode's crowd) and the outlines around the characters.
+void FunRows(std::vector<MenuRow>& rows) {
+    CrtRows(rows);
+    static constexpr const char* kOutlines[] = {"OFF", "THIN", "THICK", "THICKEST"};
+    const int outlines = RuntimeConfigFile::Outlines();
+    rows.push_back(
+        {"3DS Outlines", kOutlines[outlines], "Mimic the cel shading used in Smash 3DS", [outlines](int step) {
+             const int next = Cycle(outlines, step, 4);
+             RuntimeConfigFile::SetOutlines(next);
+             ApplyOutlineStyle(next);
+         }});
+    if (outlines != 0) {
+        const int profile = RuntimeConfigFile::Outline3dsProfile();
+        rows.push_back({"3DS Outline Profile", aurora_get_outline_3ds_profile_name(profile),
+                        "Color, blending and distance response from the selected 3DS stage profile.",
+                        [profile](int step) {
+                            const int next = Cycle(profile, step, aurora_get_outline_3ds_profile_count());
+                            RuntimeConfigFile::SetOutline3dsProfile(next);
+                            aurora_set_outline_3ds_profile(next);
+                        }});
+    }
+}
+
 void VolumeRow(std::vector<MenuRow>& rows, const char* label, int& percent, void (*apply)(float), bool (*save)(float)) {
     rows.push_back({label, std::to_string(percent) + "%", "Left and right change it.", [&percent, apply, save](int step) {
                         if (step == 0) return;
@@ -211,9 +274,7 @@ void AudioRows(std::vector<MenuRow>& rows) {
     VolumeRow(rows, "Master volume", g_audioVolumePercent, [](float v) { AudioBackend::Instance().SetMasterVolume(v); },
               RuntimeConfigFile::SetAudioVolume);
     rows.push_back({"Mute", OnOff(g_audioMuted), std::string("Also on the ") + KeyBindingName(g_muteHotkey) + " key.", [](int) {
-                        g_audioMuted = !g_audioMuted;
-                        AudioBackend::Instance().SetMuted(g_audioMuted);
-                        RuntimeConfigFile::SetAudioMuted(g_audioMuted);
+                        SetAudioMutedBy(!g_audioMuted, "the options menu");
                     }});
 }
 
@@ -235,6 +296,16 @@ void ControlsRows(std::vector<MenuRow>& rows) {
     // Brawl Online, a port Dolphin's Controllers settings play: their device ("DInput/0/Keyboard Mouse").
     const bool dolphinPort = BrawlOnlineCore::DolphinControlsActive() && BrawlOnlineCore::DolphinControlsSiDevice(static_cast<int>(port)) == 6;
     if (dolphinPort) playerHint = "Controller on this port: " + BrawlOnlineCore::DolphinControlsDevice(static_cast<int>(port)) + ".";
+    // The controls set up in Dolphin, and Dolphin's own window to change them over the game. First: it is where a
+    // Brawl Online player sets up their controllers.
+    if (BrawlOnlineCore::DolphinControllersAvailable()) {
+        const bool showing = BrawlOnlineCore::DolphinControllersShowing();
+        rows.push_back({"Controllers", "OPEN", "",
+                        [](int step) {
+                            if (step == 0) BrawlOnlineCore::OpenDolphinControllers();
+                        },
+                        !showing});
+    }
 #endif
 #if defined(__ANDROID__)
     // A phone: the on-screen GameCube controller (TouchControls.java, touch_pad.cpp) or a real one plays player 1.
@@ -259,15 +330,6 @@ void ControlsRows(std::vector<MenuRow>& rows) {
                         }
                     }});
 #if MKW_BRAWL_ONLINE_CORE
-    // Brawl Online: the controls set up in Dolphin, and Dolphin's own window to change them over the game.
-    if (BrawlOnlineCore::DolphinControllersAvailable()) {
-        const bool showing = BrawlOnlineCore::DolphinControllersShowing();
-        rows.push_back({"Controllers", "OPEN", "",
-                        [](int step) {
-                            if (step == 0) BrawlOnlineCore::OpenDolphinControllers();
-                        },
-                        !showing});
-    }
     if (dolphinPort) {
         // Dolphin's settings play this port: the runtime's own keys and buttons below would do nothing.
         WiiRemotesRow(rows);
@@ -353,8 +415,21 @@ void ControlsRows(std::vector<MenuRow>& rows) {
             if (mappings[i].padButton == padButton) return mappings[i].nativeButton;
         return static_cast<uint32_t>(PAD_NATIVE_BUTTON_INVALID);
     };
+    // A GameCube controller has its own layout (IsGameCubePad): the two layouts below are for pads with shoulders and
+    // Back, which it doesn't have (bug report #635: they left its L, R and Z on nothing and B and X on each other), so
+    // its row puts its GameCube layout back instead, and its buttons go by their GameCube names.
+    const bool gameCube = PortIsGameCubePad(port);
+    if (gameCube) {
+        rows.push_back({"Button layout", "GAMECUBE", "", [port](int step) {
+                            if (step != 0) return;
+                            PADRestoreDefaultMapping(port);
+                            for (size_t i = 0; i < kControllerButtons.size(); ++i)
+                                PADSetAltButtonMapping(port, PADButtonMapping{PAD_NATIVE_BUTTON_INVALID, kControllerButtons[i].padButton});
+                            PADSerializeMappings();
+                        }, padHere, -1, {}, true});
+    }
     const bool nintendo = nativeFor(kControllerButtons[0].padButton) == FindNativeButton("east")->nativeButton;
-    rows.push_back({"Button layout", nintendo ? "NINTENDO" : "BY POSITION",
+    if (!gameCube) rows.push_back({"Button layout", nintendo ? "NINTENDO" : "BY POSITION",
                     "By position: A is the bottom face button, as on a GameCube pad. Nintendo: A on the right, B at the bottom, "
                     "as printed on Switch and Wii U pads.",
                     [port, nintendo](int) {
@@ -371,7 +446,8 @@ void ControlsRows(std::vector<MenuRow>& rows) {
     for (size_t i = 0; i < kControllerButtons.size(); ++i) {
         const uint16_t padButton = kControllerButtons[i].padButton;
         const bool waiting = g_rebind.active && g_rebind.kind == RebindKind::Controller && g_rebind.target == padButton;
-        std::string value = waiting ? "PRESS A BUTTON..." : NativeButtonForValue(nativeFor(padButton)).label;
+        const char* gameCubeName = gameCube ? GameCubePadButtonLabel(nativeFor(padButton)) : nullptr;
+        std::string value = waiting ? "PRESS A BUTTON..." : gameCubeName != nullptr ? gameCubeName : NativeButtonForValue(nativeFor(padButton)).label;
         std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
         rows.push_back({std::string("Button: ") + kControllerButtons[i].label, value,
                         padHere ? "A or Enter, then press the controller button to use for it."
@@ -419,7 +495,7 @@ void CheatRows(std::vector<MenuRow>& rows) {
                                                  : cheat.notes;
         rows.push_back({cheat.name, OnOff(cheat.enabled), hint, [i](int step) {
                             if (step != 0) {
-                                g_menu.row += step * kVisibleRows;
+                                g_menu.row += step * g_visibleRows;
                                 g_menu.follow = true;
                                 return;
                             }
@@ -543,7 +619,8 @@ void SystemRows(std::vector<MenuRow>& rows) {
 // started without the core's stop). The mod support underneath stays; only its menus are left out.
 bool TabShown(int tab) {
 #if MKW_BRAWL_ONLINE_CORE
-    return tab == kTabResume || tab == kTabGraphics || tab == kTabAudio || tab == kTabControls || tab == kTabQuit;
+    return tab == kTabResume || tab == kTabGraphics || tab == kTabAudio || tab == kTabControls || tab == kTabFun ||
+           tab == kTabQuit;
 #else
     (void)tab;
     return true;
@@ -565,6 +642,7 @@ std::vector<MenuRow> TabRows(int tab) {
     case kTabGraphics: GraphicsRows(rows); break;
     case kTabAudio: AudioRows(rows); break;
     case kTabControls: ControlsRows(rows); break;
+    case kTabFun: FunRows(rows); break;
 #if !MKW_BRAWL_ONLINE_CORE
     case kTabGameplay: GameplayRows(rows); break;
     case kTabCheats: CheatRows(rows); break;
@@ -584,14 +662,31 @@ std::vector<MenuRow> TabRows(int tab) {
 // ---- drawing ----
 // Layout units: 456 to the game picture's height, y up, 0 in the middle (MenuKit's canvas). The menu keeps inside
 // 1000 x 480 of them, so its slanted edges and glows stay inside any window, 4:3 to ultrawide (DrawOptionsMenu's scale).
+// The heights below are for 8 rows; a window with room for more (FitMenuToWindow) moves the banner and the rows' top up
+// and the hint and the footer down by g_menuRise each.
 constexpr float kRowX0 = -190, kRowX1 = 428;  // the rows' plates
 constexpr float kRowTop = 144, kRowStep = 40, kRowHalf = 17;
 constexpr float kValX0 = 196, kValX1 = 420, kValMid = (kValX0 + kValX1) * 0.5f;  // the value column
 constexpr float kSliderX0 = 210, kSliderX1 = 356;                                // a slider's track
 constexpr float kScrollBarX = 452, kScrollBarHalfWidth = 4;
 constexpr float kTabX0 = -458, kTabX1 = -222;
-constexpr float kListTop = kRowTop + kRowHalf + 4, kListBottom = kRowTop - (kVisibleRows - 1) * kRowStep - kRowHalf - 4;
 constexpr float kHintY = -172, kFooterY = -219;
+float g_menuRise = 0;
+
+// A window taller than 16:9 for its width (4:3, 16:10, a tall window) had the menu at 16:9's height with empty bands
+// above and below it (Brawl Online's board, 2026-12-12): the list shows a row more for every row's height to spare
+// (kRowStep), up to kMaxVisibleRows. `unitsTall` is the window's height in layout units.
+void FitMenuToWindow(float unitsTall) {
+    const int spare = static_cast<int>(std::floor((unitsTall - 480.0f) / kRowStep));
+    const int extra = std::clamp(spare, 0, kMaxVisibleRows - kMinVisibleRows);
+    g_visibleRows = kMinVisibleRows + extra;
+    g_menuRise = extra * kRowStep * 0.5f;
+}
+float RowTop() { return kRowTop + g_menuRise; }
+float ListTop() { return RowTop() + kRowHalf + 4; }
+float ListBottom() { return RowTop() - (g_visibleRows - 1) * kRowStep - kRowHalf - 4; }
+float HintY() { return kHintY - g_menuRise; }
+float FooterY() { return kFooterY - g_menuRise; }
 
 enum class RowKind { Choice, Toggle, Slider, Action };
 
@@ -709,7 +804,7 @@ void ScrollBarDraw(const MK::Canvas& c, float top, float bottom, int count, floa
     }
     const ImGuiIO& io = ImGui::GetIO();
     const float trackH = top - bottom;
-    const float thumbH = std::max(28.0f, trackH * kVisibleRows / static_cast<float>(count));
+    const float thumbH = std::max(28.0f, trackH * g_visibleRows / static_cast<float>(count));
     const float thumbTop = top - (trackH - thumbH) * g_menu.scroll / maxScroll;
     const float x0 = kScrollBarX - kScrollBarHalfWidth, x1 = kScrollBarX + kScrollBarHalfWidth;
     const float mouseY = (c.view.centerY - io.MousePos.y) / c.view.scale;  // layout units, y up
@@ -721,7 +816,7 @@ void ScrollBarDraw(const MK::Canvas& c, float top, float bottom, int count, floa
             g_menu.dragging = true;
             g_menu.dragOffset = thumbTop - mouseY;
         } else {
-            g_menu.scrollTarget = std::clamp(g_menu.scrollTarget + (mouseY > thumbTop ? -1.0f : 1.0f) * kVisibleRows, 0.0f, maxScroll);
+            g_menu.scrollTarget = std::clamp(g_menu.scrollTarget + (mouseY > thumbTop ? -1.0f : 1.0f) * g_visibleRows, 0.0f, maxScroll);
         }
     }
     if (g_menu.dragging) {
@@ -760,7 +855,7 @@ std::vector<std::string> WrapWords(ImFont* font, float px, const std::string& te
 }
 
 // The focused row's explanation under the list, in two lines at most (smaller when it is long: a cheat's notes).
-void HintDraw(const MK::Canvas& c, const std::string& text, uint32_t color, float hintY = kHintY) {
+void HintDraw(const MK::Canvas& c, const std::string& text, uint32_t color, float hintY = HintY()) {
     if (text.empty()) return;
     const float x0 = kRowX0 + 6, width = kRowX1 - kRowX0 - 12;
     if (MK::HaveVectorFonts()) {
@@ -810,7 +905,8 @@ float ButtonGlyph(const MK::Canvas& c, int kind, const std::string& name, float 
 
 // The footer: what each button does, as the controller or the keyboard has it (whichever was used last).
 void FooterDraw(const MK::Canvas& c) {
-    MK::Plate(c, -462, kFooterY - 15, 462, kFooterY + 15, 0x10131FFFu, 8.0f);
+    const float footerY = FooterY();
+    MK::Plate(c, -462, footerY - 15, 462, footerY + 15, 0x10131FFFu, 8.0f);
     struct Prompt {
         int kind;
         const char* name;
@@ -836,8 +932,8 @@ void FooterDraw(const MK::Canvas& c) {
     }
     float x = -total * 0.5f;
     for (int i = 0; i < 4; ++i) {
-        x += ButtonGlyph(c, list[i].kind, list[i].name, x, kFooterY, list[i].color) + kGap;
-        MK::Body(c, list[i].word, x, kFooterY + 1.5f, kWordSize, MK::kDim, 0);  // lower case: centred on its x-height
+        x += ButtonGlyph(c, list[i].kind, list[i].name, x, footerY, list[i].color) + kGap;
+        MK::Body(c, list[i].word, x, footerY + 1.5f, kWordSize, MK::kDim, 0);  // lower case: centred on its x-height
         x += (MK::HaveVectorFonts() ? MK::VTextWidth(c, MK::Fonts().label, list[i].word, kWordSize * 1.1f) : 8.0f * std::strlen(list[i].word)) + kSpace;
     }
 }
@@ -1013,6 +1109,7 @@ void DrawOptionsMenu() {
         c.view.centerY = std::round(vp->Pos.y + vp->Size.y * 0.5f);
         // The whole menu, slants and glows included, inside the window (at 16:9 its plates ran off both sides).
         c.view.scale = std::min(vp->Size.y / 480.0f, vp->Size.x / 1000.0f);
+        FitMenuToWindow(vp->Size.y / c.view.scale);
         ImGui::SetWindowFocus();
         // The game stays visible behind a dark veil, as in its own pause menu.
         c.list->AddRectFilledMultiColor(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(10, 12, 26, 228),
@@ -1048,28 +1145,29 @@ void DrawOptionsMenu() {
 
         // Banner: OPTIONS, the tab, and (a controller last used) the L and R that change it.
         if (!TabShown(g_menu.tab)) g_menu.tab = kTabGraphics;
-        MK::Plate(c, -462, 178, 210, 224, 0x14182AFFu, 14.0f);
-        c.list->AddRectFilledMultiColor(c.P(-462, 176.5f), c.P(330, 173), MK::Col(MK::kOrange), MK::Col(MK::kOrange, 0.0f),
+        const float rise = g_menuRise;
+        MK::Plate(c, -462, 178 + rise, 210, 224 + rise, 0x14182AFFu, 14.0f);
+        c.list->AddRectFilledMultiColor(c.P(-462, 176.5f + rise), c.P(330, 173 + rise), MK::Col(MK::kOrange), MK::Col(MK::kOrange, 0.0f),
                                         MK::Col(MK::kOrange, 0.0f), MK::Col(MK::kOrange));
-        MK::Text(c, *MK::TitleFont(), "OPTIONS", -442, 201, 44, 0xFFF3B0FFu, MK::kOrange, 0, 0, true);
+        MK::Text(c, *MK::TitleFont(), "OPTIONS", -442, 201 + rise, 44, 0xFFF3B0FFu, MK::kOrange, 0, 0, true);
         const float titleW = MK::HaveVectorFonts() ? MK::VTextWidth(c, MK::Fonts().display, "OPTIONS", 44 * 0.94f) : 240.0f;
         float tx = -442 + titleW + 26;
         const bool rowsTab = g_menu.tab != kTabResume && g_menu.tab != kTabOnline && g_menu.tab != kTabQuit;
         const bool padPrompts = MK::LastInputController() && rowsTab;
-        if (padPrompts) tx += ButtonGlyph(c, 1, "L", tx, 199, 0x4A5272FFu) + 10;
+        if (padPrompts) tx += ButtonGlyph(c, 1, "L", tx, 199 + rise, 0x4A5272FFu) + 10;
         const float nameW = MK::HaveVectorFonts() ? std::min(200.0f, MK::VTextWidth(c, MK::Fonts().display, kTabNames[g_menu.tab], 24 * 0.94f)) : 200.0f;
-        MK::Text(c, *MK::TitleFont(), kTabNames[g_menu.tab], tx, 198, 24, MK::kSnow, 0xFFC86AFFu, 0, 200, true);
-        if (padPrompts) ButtonGlyph(c, 1, "R", tx + nameW + 10, 199, 0x4A5272FFu);
-        MK::SmashBall(c, 404, 200, 52, c.t * 0.35f);
+        MK::Text(c, *MK::TitleFont(), kTabNames[g_menu.tab], tx, 198 + rise, 24, MK::kSnow, 0xFFC86AFFu, 0, 200, true);
+        if (padPrompts) ButtonGlyph(c, 1, "R", tx + nameW + 10, 199 + rise, 0x4A5272FFu);
+        MK::SmashBall(c, 404, 200 + rise, 52, c.t * 0.35f);
 
         // Tabs.
         int shownTabs = 0;
         for (int i = 0; i < kTabCount; ++i) shownTabs += TabShown(i) ? 1 : 0;
-        const float tabStep = std::min(kRowStep, (kRowTop - (kHintY - 14)) / std::max(1, shownTabs - 1));
+        const float tabStep = std::min(kRowStep, (RowTop() - (HintY() - 14)) / std::max(1, shownTabs - 1));
         const int tabFocus = g_menu.inRows ? -1 : g_menu.tab;
         for (int i = 0, shown = 0; i < kTabCount; ++i) {
             if (!TabShown(i)) continue;
-            const float y = kRowTop - shown++ * tabStep;
+            const float y = RowTop() - shown++ * tabStep;
             const float half = std::min(16.0f, tabStep * 0.5f - 3.0f);
             const uint32_t color = i == kTabQuit ? MK::kPlayer[0] : i == g_menu.tab ? 0x3A4670FFu : 0x232A42FFu;
             const std::string label = i == kTabQuit && g_menu.quitArmed ? "QUIT? PRESS AGAIN" : kTabNames[i];
@@ -1082,7 +1180,7 @@ void DrawOptionsMenu() {
                 g_menu.scroll = g_menu.scrollTarget = 0;
                 if (i == kTabResume) SetTopBarVisible(false);
                 if (i == kTabOnline) { OnlineMenu::SetOpen(true); SetTopBarVisible(false); }
-                if (i == kTabQuit) { if (g_menu.quitArmed) ExitForAuroraWindowClose(); g_menu.quitArmed = true; }
+                if (i == kTabQuit) { if (g_menu.quitArmed) QuitFromMenu(); else g_menu.quitArmed = true; }
             }
             if (focus != tabFocus && focus == i && !g_menu.inRows) g_menu.tab = i;  // hovered
             if (i == g_menu.tab && g_menu.inRows) MK::Arrow(c, kTabX1 + 14, y, 13, 3, MK::kOrange);
@@ -1105,10 +1203,10 @@ void DrawOptionsMenu() {
         }
         if (g_menu.follow) {
             g_menu.follow = false;
-            g_menu.scrollTarget = std::clamp(g_menu.scrollTarget, static_cast<float>(g_menu.row - kVisibleRows + 1),
+            g_menu.scrollTarget = std::clamp(g_menu.scrollTarget, static_cast<float>(g_menu.row - g_visibleRows + 1),
                                              static_cast<float>(g_menu.row));
         }
-        const float maxScroll = static_cast<float>(std::max(0, count - kVisibleRows));
+        const float maxScroll = static_cast<float>(std::max(0, count - g_visibleRows));
         g_menu.scrollTarget = std::clamp(g_menu.scrollTarget, 0.0f, maxScroll);
         g_menu.scroll += (g_menu.scrollTarget - g_menu.scroll) * std::min(1.0f, io.DeltaTime * 18.0f);
         if (std::fabs(g_menu.scrollTarget - g_menu.scroll) < 0.002f) g_menu.scroll = g_menu.scrollTarget;
@@ -1136,15 +1234,15 @@ void DrawOptionsMenu() {
         }
 
         // Rows part-way in or out are cut at the list's edges (the focus outline included).
-        const ImVec2 clipLo = c.P(kRowX0 - 30, kListTop), clipHi = c.P(kScrollBarX - 12, kListBottom);
-        ScrollBarDraw(c, kListTop - 4, kListBottom + 4, count, maxScroll, capturing);
+        const ImVec2 clipLo = c.P(kRowX0 - 30, ListTop()), clipHi = c.P(kScrollBarX - 12, ListBottom());
+        ScrollBarDraw(c, ListTop() - 4, ListBottom() + 4, count, maxScroll, capturing);
         // While the scroll bar's thumb or a slider is dragged, the rows the mouse passes over are not chosen or clicked.
         const bool mouseInList = !g_menu.dragging && g_menu.sliderRow < 0 && ImGui::IsMouseHoveringRect(clipLo, clipHi, false);
         c.list->PushClipRect(clipLo, clipHi, true);
         const int firstShown = static_cast<int>(std::floor(g_menu.scroll));
         const float mouseX = (io.MousePos.x - c.view.centerX) / c.view.scale;
-        for (int i = firstShown; i < std::min(count, firstShown + kVisibleRows + 1); ++i) {
-            const float y = kRowTop - (i - g_menu.scroll) * kRowStep;
+        for (int i = firstShown; i < std::min(count, firstShown + g_visibleRows + 1); ++i) {
+            const float y = RowTop() - (i - g_menu.scroll) * kRowStep;
             const ImVec2 lo = c.P(kRowX0 - 7, y + kRowHalf), hi = c.P(kRowX1 + 7, y - kRowHalf);
             const bool hovered = mouseInList && ImGui::IsMouseHoveringRect(lo, hi);
             if (hovered && g_menu.mouse && !capturing) {
@@ -1196,7 +1294,7 @@ void DrawOptionsMenu() {
             if (nav.confirm || nav.right) {
                 if (g_menu.tab == kTabResume) SetTopBarVisible(false);
                 else if (g_menu.tab == kTabOnline) { OnlineMenu::SetOpen(true); SetTopBarVisible(false); }
-                else if (g_menu.tab == kTabQuit) { if (nav.confirm && g_menu.quitArmed) ExitForAuroraWindowClose(); g_menu.quitArmed = nav.confirm; }
+                else if (g_menu.tab == kTabQuit) { if (nav.confirm && g_menu.quitArmed) QuitFromMenu(); else g_menu.quitArmed = nav.confirm; }
                 else if (count > 0) g_menu.inRows = true, g_menu.row = 0, g_menu.scroll = g_menu.scrollTarget = 0;
             }
             if (nav.back) SetTopBarVisible(false);

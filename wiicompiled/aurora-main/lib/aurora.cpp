@@ -1,10 +1,17 @@
 #include <aurora/aurora.h>
 #if defined(__linux__)
 #include <pthread.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+#include <atomic>
+#include <cstdint>
 #endif
 
 #ifdef AURORA_ENABLE_GX
 #include "gfx/common.hpp"
+#include "gfx/outline.hpp"
 #include "gfx/efb_ram_copy.hpp"
 #include "gfx/pipeline_cache.hpp"
 #include "gfx/texture_replacement.hpp"
@@ -62,6 +69,7 @@ void report_presentation_health(uint32_t reasons) noexcept;
 #endif
 
 namespace aurora {
+void note_worker_tid(int slot) noexcept;  // the worker threads' kernel ids: below, with aurora_worker_tids
 AuroraConfig g_config;
 uint32_t g_sdlCustomEventsStart;
 char g_gameName[4];
@@ -333,6 +341,7 @@ void frame_worker_main() noexcept {
 #if defined(__linux__)
   pthread_setname_np(pthread_self(), "aurora-frame");  // per-thread CPU in top / schedstat (Android: all else is "SDLThread")
 #endif
+  note_worker_tid(1);
   {
     std::lock_guard lock(g_frameWorker.mutex);
     g_frameWorker.threadId = std::this_thread::get_id();
@@ -837,7 +846,11 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
         break;
       } else {
         rememberGraphicsError();
-        clear_vulkan_start_mark();
+        // The mark stays through the failed device's shutdown and the next backend's start, up to the first picture
+        // (or the end of the search below): bug report #761 (launcher 0.2.49, v0.7.24, RTX 5070 with HudSight's,
+        // Overwolf's and OBS's Vulkan layers) refused the swapchain and then crashed at every start right after
+        // "Failed to claim the window", before Direct3D 12 had a device. Cleared here, as it was, no start learnt
+        // from that.
         vulkanFailed = vulkanFailed || backendType == BACKEND_VULKAN;
         // The failed device goes with its window. Kept, it was the device the next backend's gpu::initialize took
         // (it makes one only when there is none): Direct3D 12 was never tried, the same Vulkan device claimed the
@@ -846,6 +859,17 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
         // handle").
         gpu::shutdown();
         window::destroy_window();
+#if defined(_WIN32)
+        // Test hook: AURORA_TEST_VULKAN_START_CRASHES=2 (with AURORA_TEST_VULKAN_SWAPCHAIN_FAILS=1) crashes after the
+        // failed Vulkan start, as #761 did: the next start must go to Direct3D 12.
+        if (backendType == BACKEND_VULKAN && g_vulkanStartMarked.load(std::memory_order_acquire)) {
+          const char* crash = std::getenv("AURORA_TEST_VULKAN_START_CRASHES");
+          if (crash != nullptr && crash[0] == '2') {
+            volatile int* volatile nowhere = nullptr;
+            *nowhere = 761;
+          }
+        }
+#endif
       }
     }
 #if defined(_WIN32)
@@ -861,6 +885,8 @@ AuroraInfo initialize(int argc, char* argv[], const AuroraConfig& config) noexce
   }
 
   if (!windowCreated) {
+    // No backend started, and none crashed: not a Vulkan crash for the next start to avoid.
+    clear_vulkan_start_mark();
     if (firstGraphicsError.empty()) firstGraphicsError = "No supported graphics backend is available";
     SDL_SetError("%s", firstGraphicsError.c_str());
     Log.error("Graphics initialization failed: {}", firstGraphicsError);
@@ -1015,8 +1041,31 @@ struct PresentHold {
   static constexpr size_t MinSamples = 20;
   static constexpr double MaxHoldMs = 8.0;
   static constexpr double StallMs = 1000.0 * 1001.0 / 60000.0;
+  // On a screen that follows the frames (G-Sync, FreeSync) each refresh lasts as long as the gap before the next
+  // picture, so the hold itself must not jump: the 99th percentile of 120 arrivals is the third latest of the last two
+  // seconds, and as one of those left the window the hold dropped by up to several ms from one frame to the next. That
+  // frame came that much early (with Interpolate its inserted frame as little as 1-4 ms after the picture before), a
+  // short refresh the screen shows as a flicker, several times a second in a busy match (Brawl Online bug report #706,
+  // Samsung Odyssey G40B 240 Hz). There the hold rises at once (a frame later than it shows late anyway) and falls by at
+  // most this much a frame (0.05 ms: 8 ms back to 1 ms in ~2.3 s, steps no screen shows). AURORA_VRR_HOLD_FALL_US (A/B
+  // runs): the fall in microseconds a frame, 0 for the plain percentile. Fixed-rate screens keep the plain percentile.
+  static constexpr double VrrFallMs = 0.05;
   std::array<double, Window> arrivals{};
   size_t count = 0;
+  double vrrOffset = -1.0;  // the hold last used on a screen that follows the frames (-1: none)
+
+  double vrr_offset(double percentile) {
+    static const double fallMs = [] {
+      const char* v = std::getenv("AURORA_VRR_HOLD_FALL_US");
+      return v != nullptr ? std::atof(v) / 1000.0 : VrrFallMs;
+    }();
+    if (fallMs <= 0.0 || g_displayVariableRefresh.load(std::memory_order_acquire) != 1) {
+      vrrOffset = -1.0;
+      return percentile;
+    }
+    vrrOffset = vrrOffset < 0.0 ? percentile : (std::max)(percentile, vrrOffset - fallMs);
+    return vrrOffset;
+  }
 
   std::optional<double> offset_ms() const {
     const size_t n = (std::min)(count, Window);
@@ -1056,14 +1105,16 @@ struct PresentHold {
     }();
     if (!enabled || dueNanos == 0) {
       count = 0;
+      vrrOffset = -1.0;
       return now;
     }
     const PresentClock::time_point due{std::chrono::nanoseconds{dueNanos}};
     const double arrival = std::chrono::duration<double, std::milli>(now - due).count();
     PresentClock::time_point held = now;
-    if (const auto offset = offset_ms()) {
+    if (const auto percentile = offset_ms()) {
+      const double offset = vrr_offset(*percentile);
       const auto target = due + std::chrono::duration_cast<PresentClock::duration>(
-                                    std::chrono::duration<double, std::milli>(*offset));
+                                    std::chrono::duration<double, std::milli>(offset));
       // AURORA_PRESENT_HOLD_MAX_MS (A/B runs): the longest hold (8 ms, as Dolphin's).
       static const double maxHoldMs = [] {
         const char* v = std::getenv("AURORA_PRESENT_HOLD_MAX_MS");
@@ -1344,6 +1395,7 @@ void presenter_main() noexcept {
 #if defined(__linux__)
   pthread_setname_np(pthread_self(), "aurora-present");  // per-thread CPU in top / schedstat (Android: all else is "SDLThread")
 #endif
+  note_worker_tid(2);
   if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH)) {
     Log.warn("Could not raise the asynchronous presenter thread priority: {}", SDL_GetError());
   }
@@ -1570,6 +1622,25 @@ bool recover_lost_device() noexcept {
     gpu::shutdown();
     ok = gpu::initialize(next);
 #if defined(_WIN32) && defined(AURORA_GPU_D3D12_SHADERS)
+    // Direct3D 12 again for a few seconds after a loss on it: a driver that is still resetting gives no device yet
+    // (SDL: "direct3d12 unsupported"), and a Vulkan device made then sits in the same driver's reset for ~4 s anyway.
+    // Moving to Vulkan after a Direct3D 12 loss was followed by the game freezing in NVIDIA's Vulkan present minutes
+    // later, more than once (Brawl Online bug reports #534 #603 #604 #684).
+    if (!ok && lostOn == BACKEND_D3D12 && next == BACKEND_D3D12) {
+      constexpr auto kD3d12RetryFor = std::chrono::seconds(5);
+      constexpr auto kD3d12RetryEvery = std::chrono::milliseconds(250);
+      const auto retryStarted = std::chrono::steady_clock::now();
+      int tries = 1;
+      while (!ok && std::chrono::steady_clock::now() - retryStarted < kD3d12RetryFor) {
+        gpu::shutdown();
+        std::this_thread::sleep_for(kD3d12RetryEvery);
+        ok = gpu::initialize(next);
+        ++tries;
+      }
+      Log.error("{} on D3D12 after {} tries in {} ms", ok ? "A new device" : "Still no device", tries,
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - retryStarted)
+                    .count());
+    }
     // The other API when this one gives no device (or no swapchain on the window).
     if (!ok && (next == BACKEND_VULKAN || next == BACKEND_D3D12)) {
       const AuroraBackend other = next == BACKEND_VULKAN ? BACKEND_D3D12 : BACKEND_VULKAN;
@@ -1619,6 +1690,8 @@ void encode_presentation_snapshot(gpu::Encoder& encoder, const gpu::PresentSourc
   if (window::get_present_aspect_ratio(presentAspect)) {
     viewport = gpu::calculate_present_viewport_for_aspect(target.width, target.height, presentAspect);
   }
+  // Locals Mode draws the whole target (the room around the TV); its scene uploads before any render pass.
+  const bool locals = gpu::prepare_locals(encoder);
   if (includeImGui) {
     // The ImGui backend uploads its vertex data in a copy pass of its own, before the render pass.
     encoder.end_copy_pass();
@@ -1633,9 +1706,18 @@ void encode_presentation_snapshot(gpu::Encoder& encoder, const gpu::PresentSourc
   SDL_GPURenderPass* pass = encoder.begin_render_pass(&colorTarget, 1, nullptr);
   const SDL_GPUViewport gameViewport{viewport.left, viewport.top, viewport.width, viewport.height,
                                      viewport.znear, viewport.zfar};
-  SDL_SetGPUViewport(pass, &gameViewport);
-  gpu::draw_present_picture(encoder.cmd(), pass, presentSource.texture, presentSource.sampler, viewport.width,
-                            viewport.height);
+  if (locals) {
+    const SDL_GPUViewport fullViewport{0.f, 0.f, static_cast<float>(target.width), static_cast<float>(target.height),
+                                       0.f, 1.f};
+    SDL_SetGPUViewport(pass, &fullViewport);
+    gpu::draw_locals(encoder.cmd(), pass, presentSource.texture, presentSource.sampler,
+                     static_cast<float>(target.width), static_cast<float>(target.height),
+                     viewport.height > 0.f ? viewport.width / viewport.height : 0.f);
+  } else {
+    SDL_SetGPUViewport(pass, &gameViewport);
+    gpu::draw_present_picture(encoder.cmd(), pass, presentSource.texture, presentSource.sampler, viewport.width,
+                              viewport.height);
+  }
   if (includeImGui) {
     const SDL_GPUViewport fullViewport{0.f, 0.f, static_cast<float>(target.width), static_cast<float>(target.height),
                                        0.f, 1.f};
@@ -1683,6 +1765,7 @@ bool begin_frame_impl(bool pumpEvents, ImGuiFramePolicy imguiPolicy, bool* imgui
       g_surfaceReconfigurePending.load(std::memory_order_acquire);
   const bool surfaceMutationRequired =
       surfaceReconfigurePending || gpu::vsync_change_pending() || gpu::msaa_change_pending() ||
+      gfx::outline::style_change_pending() ||
       !window::is_presentable() || !gpu::has_surface() ||
       window::native_resize_pending() ||
       !window::native_window_size_matches(
@@ -1737,8 +1820,8 @@ bool begin_frame_impl(bool pumpEvents, ImGuiFramePolicy imguiPolicy, bool* imgui
       const auto size = window::get_window_size();
       gpu::resize_swapchain(size.fb_width, size.fb_height, size.native_fb_width, size.native_fb_height, true);
     }
-    // So does an anti-aliasing change: new render targets, and the cached pipelines at the new sample count.
-    if (gpu::take_msaa_change()) {
+    // Change the outline mode, depth target and compatible pipelines at the same idle boundary.
+    if (gpu::take_target_change()) {
       gfx::prewarm_for_sample_count(gpu::g_graphicsConfig.msaaSamples);
     }
   } else if (window::is_paused()) {
@@ -2401,10 +2484,16 @@ bool begin_frame() noexcept {
   // end_frame already synced; anything submitted since must still land in the frame it was meant for.
   gx::worker::sync();
 #ifdef AURORA_ENABLE_GX
-  if (gpu::device_lost() && !gpu::closing_for_lost_device() && !recover_lost_device()) {
-    return false;
+  if (gpu::device_lost() && !gpu::closing_for_lost_device()) {
+    recover_lost_device();  // false: it called gpu::close_for_lost_device, handled below
   }
   if (gpu::closing_for_lost_device()) {
+    // The frame worker sealed the last frame but waits for this begin to let it prepare the next one
+    // (prepareAllowed), and the game's next GXDrawDone waits for that seal: without the stop the game thread never
+    // gets back to the window's events, so the quit close_for_lost_device sent is never read and the window hangs
+    // until Windows closes it as Not responding (Brawl Online bug report #824: exit 0xCFFFFFFF, not 0x4C).
+    // recover_lost_device stops it the same way; once stopped, nothing waits for it and it is not started again.
+    stop_frame_worker();
     return false;
   }
 #endif
@@ -2582,6 +2671,30 @@ void aurora_set_frame_worker_wait_callback(AuroraFrameWorkerWaitCallback callbac
 void aurora_wait_for_frame_worker() { aurora::wait_for_frame_worker(); }
 // Wait until the GX thread has decoded everything submitted so far (gx_worker.hpp); no-op when it is off. For runtime
 // code about to reuse memory it handed to GX by pointer.
+// The kernel thread ids of Aurora's worker threads (0 GX decoding, 1 frame worker, 2 presenter), as each starts: Android's
+// performance hint session takes them with the game thread (runtime android_perf_hint.cpp), since a rollback's state load
+// and every frame wait on them (aurora_gx_sync, the frame worker), so a scheduler that leaves them on slow cores slows
+// the game thread too. 0: not started (or not Linux).
+namespace aurora {
+static std::atomic<int32_t> g_workerTids[3]{};
+void note_worker_tid(int slot) noexcept {
+#if defined(__linux__)
+  if (slot >= 0 && slot < 3)
+    g_workerTids[slot].store(static_cast<int32_t>(::syscall(SYS_gettid)), std::memory_order_release);
+#else
+  (void)slot;
+#endif
+}
+} // namespace aurora
+extern "C" int aurora_worker_tids(int32_t* out, int max) {
+  int n = 0;
+  for (const auto& tid : aurora::g_workerTids) {
+    const int32_t value = tid.load(std::memory_order_acquire);
+    if (value > 0 && n < max)
+      out[n++] = value;
+  }
+  return n;
+}
 extern "C" void aurora_gx_sync() { aurora::gx::worker::sync(); }
 // An ordering point, not a wait: everything recorded so far is decoded before anything recorded after (drained; with
 // the GX thread on, handed to it in order). What GXDrawDone does for a copy that only needs FIFO order, without
@@ -2742,8 +2855,23 @@ void aurora_set_texture_anisotropy(uint32_t maxAnisotropy) {
 }
 uint32_t aurora_get_texture_anisotropy() { return aurora::gpu::texture_anisotropy(); }
 void aurora_set_picture_adjustments(float sharpening, float brightness, float contrast, float vibrance) {
-  aurora::gpu::set_picture_adjust({.sharpening = sharpening, .brightness = brightness, .contrast = contrast,
-                                   .vibrance = vibrance});
+  aurora::gpu::PictureAdjust adjust = aurora::gpu::picture_adjust();
+  adjust.sharpening = sharpening;
+  adjust.brightness = brightness;
+  adjust.contrast = contrast;
+  adjust.vibrance = vibrance;
+  aurora::gpu::set_picture_adjust(adjust);
+}
+void aurora_set_crt_filter(uint32_t mode) {
+  aurora::gpu::PictureAdjust adjust = aurora::gpu::picture_adjust();
+  adjust.crt = mode <= 3 ? mode : 0;
+  aurora::gpu::set_picture_adjust(adjust);
+}
+void aurora_set_locals_scene(const uint8_t* room, uint32_t roomWidth, uint32_t roomHeight, const uint8_t* light,
+                             uint32_t lightWidth, uint32_t lightHeight, const uint8_t* glass, uint32_t glassWidth,
+                             uint32_t glassHeight) {
+  aurora::gpu::set_locals_scene(room, roomWidth, roomHeight, light, lightWidth, lightHeight, glass, glassWidth,
+                                glassHeight);
 }
 namespace aurora::gx { extern std::atomic<bool> g_pacingExempt; }
 void aurora_set_frame_pacing_exempt(bool exempt) { aurora::gx::g_pacingExempt.store(exempt, std::memory_order_release); }
@@ -2943,6 +3071,11 @@ bool aurora_closing_for_lost_device() {
   return false;
 #endif
 }
+// Brawl Online bug reports #791/#793 (YOI#294, launcher 0.2.57, v0.7.27, RTX 3080): the first start after the update
+// ended cleanly 7 s in, before its first picture (exit 0), and left vulkan-start.txt. The next start read that as
+// Vulkan taking the game down and pinned Automatic to Direct3D 12, where the game lost its device 6 times in two
+// hours (NVIDIA MMU faults) on a PC whose System log had no driver reset in the two weeks on Vulkan before.
+void aurora_forget_vulkan_start() { aurora::clear_vulkan_start_mark(); }
 const AuroraBackend* aurora_get_available_backends(size_t* count) {
   if (count != nullptr) {
     *count = aurora::PreferredBackendOrder.size();
@@ -2952,13 +3085,38 @@ const AuroraBackend* aurora_get_available_backends(size_t* count) {
 void aurora_set_log_level(AuroraLogLevel level) { aurora::g_config.logLevel = level; }
 void aurora_set_pause_on_focus_lost(bool value) { aurora::g_config.pauseOnFocusLost = value; }
 void aurora_set_disable_copy_filter(bool disabled) { aurora::g_config.disableCopyFilter = disabled; }
+void aurora_set_outline_style(float widthFraction, float painterly) {
+#ifdef AURORA_ENABLE_GX
+  aurora::gfx::outline::set_style(widthFraction, painterly);
+#endif
+}
 bool aurora_get_disable_copy_filter() { return aurora::g_config.disableCopyFilter; }
+bool aurora_get_outlines_on() {
+#ifdef AURORA_ENABLE_GX
+  return aurora::gfx::outline::hulls_on();
+#else
+  return false;
+#endif
+}
 void aurora_set_background_input(bool value) {
   aurora::g_config.allowJoystickBackgroundEvents = value;
   aurora::window::set_background_input(value);
 }
 void aurora_set_display_mode(AuroraDisplayMode mode) { aurora::window::set_display_mode(mode); }
 AuroraDisplayMode aurora_get_display_mode() { return aurora::window::get_display_mode(); }
+int aurora_get_display_count() { return aurora::window::get_display_count(); }
+int aurora_get_window_display() { return aurora::window::get_window_display(); }
+const char* aurora_get_display_name(int index) { return aurora::window::get_display_name(index); }
+void aurora_move_to_display(int index) { aurora::window::move_to_display(index); }
+bool aurora_window_focused() { return aurora::window::window_focused(); }
+float aurora_get_display_scale() { return aurora::window::get_display_scale(); }
+void aurora_place_window(int32_t x, int32_t y, uint32_t w, uint32_t h, bool borderless, bool raise) {
+  aurora::window::place_window(x, y, w, h, borderless, raise);
+}
+bool aurora_window_place_on_current_display(bool hasPosition, int32_t x, int32_t y, uint32_t w, uint32_t h,
+                                            int32_t* outX, int32_t* outY) {
+  return aurora::window::window_place_on_current_display(hasPosition, x, y, w, h, outX, outY);
+}
 void aurora_set_metalfx_spatial(bool enabled) { aurora::g_metalfxRequested.store(enabled); }
 bool aurora_get_metalfx_spatial() { return aurora::g_metalfxRequested.load(); }
 bool aurora_is_metalfx_spatial_supported() { return aurora::g_metalfxSupported.load(); }

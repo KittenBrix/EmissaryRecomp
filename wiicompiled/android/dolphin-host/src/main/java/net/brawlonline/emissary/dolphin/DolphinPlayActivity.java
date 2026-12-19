@@ -1,5 +1,6 @@
 package net.brawlonline.emissary.dolphin;
 
+import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Bundle;
@@ -37,6 +38,8 @@ public class DolphinPlayActivity extends FragmentActivity {
     private static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
     private static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
     private static final String EXTRA_REPLAY_COMM = "net.brawlonline.emissary.dolphin.REPLAY_COMM";
+    /** A game added on the launcher's Games page (Brawl Online test build): its disc image, booted as it is. */
+    private static final String EXTRA_GAME = "net.brawlonline.emissary.dolphin.GAME";
 
     private static final String DOLPHIN = "Dolphin";
     private static final int BASE = NativeConfig.LAYER_BASE;
@@ -44,6 +47,29 @@ public class DolphinPlayActivity extends FragmentActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // A game the player added (a content:// document; Dolphin's ContentHandler opens it): no room, no replay, no
+        // card of Brawl Online's (Project+'s card left alone), the player's own settings otherwise.
+        final String game = getIntent().getStringExtra(EXTRA_GAME);
+        if (game != null) {
+            try {
+                Os.unsetenv("PPR_MODS_ROOM");
+                Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
+                Os.unsetenv("BRAWL_ONLINE_MOBILE_DATA");
+                Os.unsetenv("BRAWL_ONLINE_SWING_DELAY");
+                Os.unsetenv("BRAWL_ONLINE_STEADY_PATH");
+            } catch (ErrnoException e) {
+                Log.w(TAG, "unsetenv", e);
+            }
+            new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
+                NativeConfig.setBoolean(BASE, DOLPHIN, "Core", "WiiSDCard", false);
+                NativeConfig.setBoolean(BASE, DOLPHIN, "Analytics", "PermissionAsked", true);
+                NativeConfig.save(BASE);
+                DolphinGamepad.askAdapterPermission(this, () -> {
+                    if (!isFinishing() && !isDestroyed()) start(game, null);
+                });
+            });
+            return;
+        }
         final String boot = getIntent().getStringExtra(EXTRA_BOOT);
         final String disc = getIntent().getStringExtra(EXTRA_DISC);
         final String card = getIntent().getStringExtra(EXTRA_CARD);
@@ -68,6 +94,23 @@ public class DolphinPlayActivity extends FragmentActivity {
             else Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
         } catch (ErrnoException e) {
             Log.w(TAG, "BRAWL_ONLINE_REPLAY_COMM", e);
+        }
+        // On mobile data a frame more of input delay on a profile (core GameplaySession.cpp MobileDataFrames), read at
+        // each game's start: the app's NetworkWatch.onMobileData, from the network the game will be held on.
+        try {
+            if (Boolean.TRUE.equals(AppCalls.call("NetworkWatch", "onMobileData", new Class<?>[] {Context.class}, this))) {
+                Os.setenv("BRAWL_ONLINE_MOBILE_DATA", "1", true);
+                Log.i(TAG, "on mobile data: a frame more of input delay on a profile");
+            } else {
+                Os.unsetenv("BRAWL_ONLINE_MOBILE_DATA");
+            }
+            // The profile's delay follows how much the round trip swings before each game (core
+            // GameplaySession.cpp SwingDelay): a phone's link, Wi-Fi or mobile data, swings more than a desktop's.
+            Os.setenv("BRAWL_ONLINE_SWING_DELAY", "1", true);
+            // A player with IPv4 and IPv6 is sent to over the steadier of the two (core SteadyPath).
+            Os.setenv("BRAWL_ONLINE_STEADY_PATH", "1", true);
+        } catch (ErrnoException e) {
+            Log.w(TAG, "BRAWL_ONLINE_MOBILE_DATA", e);
         }
         new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
             applySettings(disc, card);

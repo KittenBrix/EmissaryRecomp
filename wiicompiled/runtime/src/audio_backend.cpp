@@ -109,7 +109,8 @@ AudioBackend& AudioBackend::Instance() {
 }
 
 float AudioBackend::EffectiveGainLocked() const {
-    return m_muted ? 0.0f : m_masterVolume;
+    const bool unheard = !m_windowFocused && (!m_backgroundAudio || m_silentUnfocused);
+    return m_muted || unheard ? 0.0f : m_masterVolume;
 }
 
 void AudioBackend::ApplyGainLocked() {
@@ -124,10 +125,41 @@ void AudioBackend::SetMasterVolume(float volume) {
     ApplyGainLocked();
 }
 
+float AudioBackend::OutputGain() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return EffectiveGainLocked();
+}
+
 void AudioBackend::SetMuted(bool muted) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_muted = muted;
     ApplyGainLocked();
+}
+
+void AudioBackend::SetBackgroundAudio(bool on) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_backgroundAudio = on;
+    ApplyGainLocked();
+}
+
+void AudioBackend::SetAlwaysSilentUnfocused(bool on) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (on == m_silentUnfocused) {
+        return;
+    }
+    m_silentUnfocused = on;
+    ApplyGainLocked();
+}
+
+void AudioBackend::SetWindowFocus(bool focused) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (focused == m_windowFocused) {
+        return;
+    }
+    m_windowFocused = focused;
+    ApplyGainLocked();
+    RT_LOGF(RT_TAG_AUDIO, "Window %s%s\n", focused ? "in focus" : "out of focus",
+            !focused && EffectiveGainLocked() == 0.0f && !m_muted ? ", silent (Background Audio off)" : "");
 }
 
 // Opens the default playback device for this format; null on failure (reported when `report`). Touches no member

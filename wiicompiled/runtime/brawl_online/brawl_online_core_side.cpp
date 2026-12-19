@@ -3,6 +3,7 @@
 // main loop's hooks into the core. Only the core's headers here (brawlonline.net core/).
 
 #include "brawl_online_bridge.h"
+#include "env_utf8.h"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +38,7 @@
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
 #include "Common/Logging/LogManager.h"
+#include "Common/StringUtil.h"
 #include "Core/Core.h"
 #include "Core/Online/SpecialAssets.h"
 #include "Core/Rollback/GameplayOnlineBackend.h"
@@ -507,7 +509,8 @@ const Core::CPUThreadGuard& Guard() {
 // patch, which Dolphin applies at every retrace (PatchEngine IsEnabledMusicCode, Sys/GameSettings
 // "ID-Project+ Netplay Launcher.ini"): 0 into the music volume float. It is outside the rollback
 // region set and the song streams either way, so only this PC's music goes quiet, in menus and matches.
-// That fixed word only where Dolphin's patch is (P+'s Netplay Launcher's game settings): a build booted with a
+// That fixed word only where Dolphin's patch is (P+'s Netplay and Offline Launchers' game settings; the Offline
+// Launcher is Project Punch's boot, whose card has no plugin: Brawl Online bug report #809): a build booted with a
 // launcher of its own (BRAWL_ONLINE_BOOT_FILE: REX's, vBrawl's) gets the same float through g_sndSystem once its
 // plugin is up (below), never the fixed word before (another build's sound heap may be elsewhere).
 // Worked out once per build: at the start, and again after a game switch (CoreGameSwitched), which names another boot file.
@@ -517,12 +520,13 @@ bool MusicPatchApplies() {
     const int known = s_musicPatch.load(std::memory_order_relaxed);
     if (known >= 0) return known != 0;
     const bool applies = [] {
-        const char* boot = std::getenv("BRAWL_ONLINE_BOOT_FILE");
-        if (!boot || !*boot) return true;  // P+ (the launcher names no boot file for it, or P+'s own)
-        std::string name = std::filesystem::path(boot).stem().string();
+        // UTF-8 (env_utf8.h, bug report #641), as StringToPath reads it.
+        const std::string boot = EnvUtf8::Get("BRAWL_ONLINE_BOOT_FILE");
+        if (boot.empty()) return true;  // P+ (the launcher names no boot file for it, or P+'s own)
+        std::string name = PathToString(StringToPath(boot).stem());
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return std::tolower(ch); });
-        const bool pplus = name == "project+ netplay launcher";
-        if (!pplus) INFO_LOG_FMT(BRAWLBACK, "music setting: not applied, {} is not P+'s Netplay Launcher", boot);
+        const bool pplus = name == "project+ netplay launcher" || name == "project+ offline launcher";
+        if (!pplus) INFO_LOG_FMT(BRAWLBACK, "music setting: not applied, {} is not one of P+'s launchers", boot);
         return pplus;
     }();
     s_musicPatch.store(applies ? 1 : 0, std::memory_order_relaxed);
@@ -643,7 +647,8 @@ void CoreGameSwitched(const char* card, const char* boot) {
     // The boot file names the build (its key for mm, the music setting's patch): the rest of the run reads it from here.
     const std::string bootFile = boot ? boot : "";
 #ifdef _WIN32
-    _putenv_s("BRAWL_ONLINE_BOOT_FILE", bootFile.c_str());
+    // Wide: the path is UTF-8, which _putenv_s would take for the ANSI code page (bug report #641).
+    _wputenv_s(L"BRAWL_ONLINE_BOOT_FILE", UTF8ToWString(bootFile).c_str());
 #else
     if (bootFile.empty()) unsetenv("BRAWL_ONLINE_BOOT_FILE");
     else setenv("BRAWL_ONLINE_BOOT_FILE", bootFile.c_str(), 1);
@@ -718,6 +723,9 @@ bool CoreSoundStop(uint32_t sound) { return Gprb::Session::OnSoundStop(Guard(), 
 void CoreLoopEnd() { Gprb::Session::OnLoopEnd(Guard()); }
 bool CoreDrivesLoop() { return Gprb::Session::DrivesLoop(); }
 bool CorePlayback() { return Gprb::Session::IsPlayback(); }
+bool CoreInSession() {
+    return Gprb::Session::GetLobby().active || Gprb::Session::DrivesLoop() || Gprb::Session::IsPlayback();
+}
 int CoreMotorPad(int chan, uint32_t* generation) {
     *generation = Gprb::MotorRouteGeneration();
     return Gprb::MotorPadOf(chan);

@@ -22,6 +22,7 @@
 #include <absl/container/flat_hash_set.h>
 #include <fmt/format.h>
 #include <aurora/profiling.hpp>
+#include <SDL3/SDL_thread.h>
 
 namespace aurora::gfx {
 static Module Log("aurora::gfx::pipeline_cache");
@@ -59,8 +60,15 @@ constexpr size_t MaxQueuedPipelineBuilds = 256;
 // render and game threads, and cap large hosts to limit driver submissions and memory use.
 constexpr size_t ReservedLogicalProcessors = 2;
 constexpr size_t MaxPipelineWorkers = 22;
-// Cached clear and GX pipelines are prewarmed using the full worker pool.
-constexpr size_t MaxBackgroundPipelineWorkers = MaxPipelineWorkers;
+// Background builds (the boot prewarm of the cached configurations, a prewarm for a new anti-aliasing setting, a
+// pipeline first asked for outside a frame) have their own workers, at most half the logical processors, at low
+// thread priority. On the priority workers' pool they held every logical processor but two for the whole prewarm
+// (7-11 s for 7,500-10,400 P+ pipelines on a Ryzen 7 5700X3D), and on Windows above every other program, the game's
+// process being ABOVE_NORMAL_PRIORITY_CLASS (RaiseWindowsProcessPriority): the whole PC slowed at each start (bug
+// report #850; a normal program's 1 ms timer woke up to a second late). A frame's pipeline also waited for one of
+// them to finish. Now the game's own threads come first, other programs get their share, and a frame's pipeline
+// (promoted out of the background queue when drawn) has the priority workers to itself.
+constexpr size_t MaxBackgroundPipelineWorkers = MaxPipelineWorkers / 2;
 // For synchronous pipeline fallback (OpenGL)
 #ifdef NDEBUG
 constexpr size_t BuildPipelinesPerFrame = 5;
@@ -69,7 +77,6 @@ constexpr size_t BuildPipelinesPerFrame = 1;
 #endif
 static std::vector<std::thread> g_pipelineThreads;
 static bool g_pipelineThreadEnd = false;
-static size_t g_activeBackgroundPipelineWorkers = 0;
 static std::condition_variable g_pipelineCv;
 static absl::flat_hash_map<PipelineRef, CachedPipeline> g_pipelines;
 static std::deque<PendingPipeline> g_priorityPipelines;
@@ -371,7 +378,7 @@ static bool write_pipeline_cache_record(std::FILE* file, const PipelineCacheWrit
 
 static std::vector<PipelineCacheWrite> read_pipeline_cache_file(const std::string& path) {
   std::vector<PipelineCacheWrite> records;
-  std::FILE* file = std::fopen(path.c_str(), "rb");
+  std::FILE* file = fs_fopen(path, "rb");
   if (file == nullptr) {
     return records;
   }
@@ -448,7 +455,7 @@ static bool prepare_pipeline_cache_file() {
                      return a.firstFrameUsed < b.firstFrameUsed;
                    });
 
-  std::FILE* file = std::fopen(path.c_str(), "wb");
+  std::FILE* file = fs_fopen(path, "wb");
   if (file == nullptr) {
     Log.error("Failed to open pipeline cache '{}' for writing", path);
     pipeline_cache_abort();
@@ -471,22 +478,40 @@ static bool prepare_pipeline_cache_file() {
   return true;
 }
 
+// The driver's pipeline data (gpu::save_pipeline_cache, Vulkan): a pipeline built since the last save marks it, and
+// the writer thread saves it at most every DriverCacheSaveInterval, once nothing is queued (a boot's prewarm is one
+// save at its end), and once more when the cache stops.
+static std::atomic_bool g_driverCacheDirty{false};
+constexpr auto DriverCacheSaveInterval = std::chrono::seconds(20);
+constexpr auto DriverCacheCheckInterval = std::chrono::seconds(2);
+
 static void pipeline_cache_writer() {
 #ifdef TRACY_ENABLE
   tracy::SetThreadName("Pipeline cache writer thread");
 #endif
 
+  auto lastDriverCacheSave = std::chrono::steady_clock::now();
   while (true) {
     std::deque<PipelineCacheWrite> batch;
     {
       std::unique_lock lock{g_pipelineCacheWriterMutex};
-      g_pipelineCacheWriterCv.wait(lock,
-                                   [] { return g_pipelineCacheWriterStop || !g_pipelineCacheWriteQueue.empty(); });
+      g_pipelineCacheWriterCv.wait_for(lock, DriverCacheCheckInterval,
+                                       [] { return g_pipelineCacheWriterStop || !g_pipelineCacheWriteQueue.empty(); });
       if (g_pipelineCacheWriterStop && g_pipelineCacheWriteQueue.empty()) {
         return;
       }
       batch.swap(g_pipelineCacheWriteQueue);
       g_pipelineCachePendingWrites.clear();
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastDriverCacheSave >= DriverCacheSaveInterval && queuedPipelines.load() == 0 &&
+        g_driverCacheDirty.exchange(false, std::memory_order_acq_rel)) {
+      gpu::save_pipeline_cache();
+      lastDriverCacheSave = now;
+    }
+    if (batch.empty()) {
+      continue;
     }
 
     bool ok = true;
@@ -538,6 +563,7 @@ static void compile_pending_pipeline(PendingPipeline pending) {
   const auto buildStart = std::chrono::steady_clock::now();
   auto result = pending.create();
   note_pipeline_build(std::chrono::steady_clock::now() - buildStart);
+  g_driverCacheDirty.store(true, std::memory_order_release);
   std::optional<PipelineCacheWrite> cacheWrite;
   {
     std::lock_guard lock{g_pipelineMutex};
@@ -566,41 +592,32 @@ static void compile_pending_pipeline(PendingPipeline pending) {
   }
 }
 
-static void pipeline_worker() {
+// A priority worker builds only what a frame is waiting for; a background worker (low thread priority) only the
+// background queue.
+static void pipeline_worker(bool background) {
 #ifdef TRACY_ENABLE
-  tracy::SetThreadName("Pipeline compilation thread");
+  tracy::SetThreadName(background ? "Background pipeline compilation thread" : "Pipeline compilation thread");
 #endif
+  if (background) {
+    // Windows: THREAD_PRIORITY_LOWEST, in the game's above-normal process class a normal program's priority (8),
+    // below the game's threads (10); background mode (4) would leave a driver or glslang lock with a thread a busy PC
+    // never runs, which a frame's pipeline may be waiting for. Linux: nice 19; macOS: the lowest pthread priority.
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+  }
+  auto& source = background ? g_backgroundPipelines : g_priorityPipelines;
 
   while (true) {
     PendingPipeline pending;
-    bool background = false;
     {
       std::unique_lock lock{g_pipelineMutex};
-      g_pipelineCv.wait(lock, [] {
-        return !g_priorityPipelines.empty() ||
-               (!g_backgroundPipelines.empty() &&
-                g_activeBackgroundPipelineWorkers < MaxBackgroundPipelineWorkers) ||
-               g_pipelineThreadEnd;
-      });
+      g_pipelineCv.wait(lock, [&] { return !source.empty() || g_pipelineThreadEnd; });
       if (g_pipelineThreadEnd) {
         return;
       }
-      background = g_priorityPipelines.empty();
-      auto& source = background ? g_backgroundPipelines : g_priorityPipelines;
       pending = std::move(source.front());
       source.pop_front();
-      if (background) {
-        ++g_activeBackgroundPipelineWorkers;
-      }
     }
     compile_pending_pipeline(std::move(pending));
-    if (background) {
-      {
-        std::lock_guard lock{g_pipelineMutex};
-        --g_activeBackgroundPipelineWorkers;
-      }
-      g_pipelineCv.notify_all();
-    }
   }
 }
 
@@ -629,6 +646,10 @@ static size_t pipeline_worker_count() {
   const size_t availableWorkers =
       logicalProcessors > ReservedLogicalProcessors ? logicalProcessors - ReservedLogicalProcessors : 1;
   return std::clamp(availableWorkers, size_t{1}, MaxPipelineWorkers);
+}
+
+static size_t background_pipeline_worker_count() {
+  return std::clamp(size_t{std::thread::hardware_concurrency()} / 2, size_t{1}, MaxBackgroundPipelineWorkers);
 }
 
 // Every loaded record, kept for prewarm_for_sample_count: the boot prewarm drops g_loadedPipelineRecords.
@@ -661,7 +682,13 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
       }
     }
 
-    config.msaaSamples = samples;
+    // A worker can finish after a settings change. Capture the attachment in the key and callback.
+    config.msaaSamples = static_cast<uint16_t>(samples);
+    config.depthFormat = gpu::g_graphicsConfig.depthFormat;
+    if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+      if (config.depthFormat == SDL_GPU_TEXTUREFORMAT_D32_FLOAT && config.shaderConfig.outlineHull >= 2)
+        continue;
+    }
     find_pipeline_impl(type, config, [=] { return create(config); }, false, record.firstFrameUsed);
   }
 }
@@ -702,6 +729,10 @@ static void stop_pipeline_cache_writer() {
     }
     g_pipelineCacheWriterCv.notify_one();
     g_pipelineCacheWriterThread.join();
+    // The pipeline workers have stopped (shutdown_pipeline_cache), and the device is still there.
+    if (g_driverCacheDirty.exchange(false, std::memory_order_acq_rel)) {
+      gpu::save_pipeline_cache();
+    }
   } else {
     g_pipelineCacheWriterStop = false;
   }
@@ -725,17 +756,20 @@ void initialize_pipeline_cache() {
   g_pipelineCacheWriterStop = false;
   g_pipelineFrameActive = false;
   g_pipelineThreadEnd = false;
-  g_activeBackgroundPipelineWorkers = 0;
 
   {
     g_hasPipelineThread = true;
     const size_t workerCount = pipeline_worker_count();
-    g_pipelineThreads.reserve(workerCount);
+    const size_t backgroundCount = background_pipeline_worker_count();
+    g_pipelineThreads.reserve(workerCount + backgroundCount);
     for (size_t i = 0; i < workerCount; ++i) {
-      g_pipelineThreads.emplace_back(pipeline_worker);
+      g_pipelineThreads.emplace_back(pipeline_worker, false);
     }
-    Log.info("Enabled {} priority pipeline compilation workers ({} background prewarm)",
-             workerCount, MaxBackgroundPipelineWorkers);
+    for (size_t i = 0; i < backgroundCount; ++i) {
+      g_pipelineThreads.emplace_back(pipeline_worker, true);
+    }
+    Log.info("Enabled {} priority pipeline compilation workers ({} background prewarm, low priority)", workerCount,
+             backgroundCount);
   }
 
   load_pipeline_cache();
@@ -764,7 +798,6 @@ void shutdown_pipeline_cache() {
   }
   g_pipelineThreads.clear();
   g_hasPipelineThread = false;
-  g_activeBackgroundPipelineWorkers = 0;
 
   stop_pipeline_cache_writer();
   pipeline_cache_abort();

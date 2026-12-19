@@ -81,6 +81,16 @@ void SetLeanBase(uint8_t* base);
 // of the const view may be scheduled before the SetLeanBase call that precedes it).
 uint8_t* LeanBaseAtInit();
 MKW_MEMORY_FORCE_INLINE uint8_t* LeanHost(uint32_t address) { return g_leanBase + (address & kLeanMask); }
+// A guest load that reads 0, as on Dolphin: an address no BAT maps for a Wii title with translation on (MMU.cpp,
+// "Invalid read from ..."). Mapped are the cached and uncached views, 1x0 in the top three bits (0x8, 0x9, 0xC, 0xD),
+// and the locked cache at 0xE0000000 (256 KiB, guest_memory_map.h). The mask would fold the rest onto the window: a
+// null pointer's field onto MEM1's low memory (0x0003E964 is 0x8003E964's main.dol code), 0xF03F0000 onto unbacked
+// memory (an access violation). REX's PSA command code in main.dol reads a script whose pointer is an offset, 0x3E960,
+// where Dolphin reads 0 and takes the command as having no arguments (Brawl Online bug report #654). The interpreter
+// and the JIT test the same (ppc_interpreter_internal.h GuestLoadUnmapped, jit_x64_mem.cpp).
+MKW_MEMORY_FORCE_INLINE bool LeanLoadUnmapped(uint32_t address) {
+    return (address & 0xA0000000u) != 0x80000000u && address - 0xE0000000u >= 0x00040000u;
+}
 MKW_MEMORY_FORCE_INLINE bool LeanStoreNeedsPolicy(uint32_t address) {
     return g_leanBase[kLeanPolicyOffset + ((address & kLeanMask) >> kLeanPolicyShift)] != 0;
 }
@@ -110,6 +120,8 @@ static_assert(kLeanRangePolicyOffset + (kLeanWindowSize >> kLeanPolicyShift) <= 
 inline constexpr uint32_t kLeanMaxSegmentRange = 4096;
 static_assert(kLeanMaxSegmentRange <= (1u << kLeanPolicyShift), "a segment range spans at most two policy pages");
 inline constexpr uint64_t kLeanGuardSize = 1ull << 16;
+// What a read range starting where LeanLoadUnmapped holds points at: zeros for its longest length, never written.
+alignas(64) inline const uint8_t kLeanZeroRange[kLeanMaxSegmentRange + 64] = {};
 #endif
 inline constexpr uint32_t kPageShift = 20;
 inline constexpr uint32_t kPageSize = 1u << kPageShift;
@@ -787,10 +799,13 @@ MKW_MEMORY_FORCE_INLINE bool LeanSegmentStore(uint8_t* host, uint32_t rangeOffse
 MKW_MEMORY_FORCE_INLINE uint8_t* ResolveSegmentRange(uint32_t base, int32_t minOffset, uint32_t length,
                                                     bool needsWrite) {
 #if MKW_LEAN_MEMORY
-    const uint32_t canonical = (base + static_cast<uint32_t>(minOffset)) & kLeanMask;
+    const uint32_t start = base + static_cast<uint32_t>(minOffset);
+    const uint32_t canonical = start & kLeanMask;
     if (needsWrite) {
         if (g_leanBase[kLeanRangePolicyOffset + (canonical >> kLeanPolicyShift)] != 0) [[unlikely]] return nullptr;
         LeanMarkSpan(canonical, length);
+    } else if (LeanLoadUnmapped(start)) [[unlikely]] {
+        return const_cast<uint8_t*>(kLeanZeroRange);  // its loads read 0 (a range is no longer than kLeanMaxSegmentRange)
     }
     return g_leanBase + canonical;
 #else
@@ -933,6 +948,7 @@ MKW_MEMORY_FORCE_INLINE T FlatLoad(uint32_t address) {
     return MaybeByteSwap(value);
 #elif MKW_LEAN_MEMORY
     T value{};
+    if (LeanLoadUnmapped(address)) [[unlikely]] return value;
     std::memcpy(&value, LeanHost(address), sizeof(T));
     return MaybeByteSwap(value);
 #else

@@ -237,6 +237,9 @@ jobs:
       - name: Build (Linux)
         if: runner.os == 'Linux'
         run: |
+          # The runner image's own extra apt sources (packages.microsoft.com) aren't needed for the build; v0.7.24's run
+          # died at apt-get update on a 403 from that repo while Ubuntu's mirrors answered.
+          grep -rlZ 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null | xargs -0r sudo rm -f
           sudo bash tools/linux-build-deps.sh
           EMISSARY_RELEASE_IN_PLACE=1 EMISSARY_RELEASE_WORK="$PWD/build/ci" \
             bash tools/release-linux.sh "$PWD" "$EMISSARY_GAME" "$PWD/out/linux-native" 4 "$TAG" "$GITHUB_SHA"

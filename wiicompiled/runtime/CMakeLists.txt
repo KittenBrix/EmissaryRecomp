@@ -493,6 +493,12 @@ file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/lean_base.cpp" PROPERTIES
     SKIP_UNITY_BUILD_INCLUSION ON
     SKIP_PRECOMPILE_HEADERS ON)
+# Locals Mode's Ogg Vorbis and JPEG decoders (stb_vorbis, stb_image): their macros stay out of unity batches and the
+# precompiled header.
+set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/locals_vorbis.cpp" "${CMAKE_CURRENT_LIST_DIR}/src/locals_image.cpp"
+    PROPERTIES
+    SKIP_UNITY_BUILD_INCLUSION ON
+    SKIP_PRECOMPILE_HEADERS ON)
 # macOS's display timing (V-Sync's display lock) includes CoreVideo, whose headers don't mix with the Wii SDK's.
 set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/src/display_timing_macos.cpp" PROPERTIES
     SKIP_UNITY_BUILD_INCLUSION ON
@@ -871,6 +877,25 @@ if(MINGW)
 endif()
 target_compile_features(mkw_disc_image_compare PRIVATE cxx_std_20)
 
+# Draw selection for the optional 3DS mesh shells; no graphics device or game data is needed.
+add_executable(mkw_fighter_outline_tests "${CMAKE_CURRENT_LIST_DIR}/tests/fighter_outline_tests.cpp")
+target_include_directories(mkw_fighter_outline_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+target_compile_features(mkw_fighter_outline_tests PRIVATE cxx_std_20)
+add_test(NAME mkw_fighter_outline_tests COMMAND mkw_fighter_outline_tests)
+
+add_executable(mkw_edge_mesh_tests "${CMAKE_CURRENT_LIST_DIR}/tests/edge_mesh_tests.cpp")
+target_include_directories(mkw_edge_mesh_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/lib")
+target_link_libraries(mkw_edge_mesh_tests PRIVATE absl::flat_hash_map)
+target_compile_features(mkw_edge_mesh_tests PRIVATE cxx_std_20)
+add_test(NAME mkw_edge_mesh_tests COMMAND mkw_edge_mesh_tests)
+
+add_executable(mkw_outline_config_tests "${CMAKE_CURRENT_LIST_DIR}/tests/outline_config_tests.cpp")
+target_include_directories(mkw_outline_config_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/lib")
+target_link_libraries(mkw_outline_config_tests PRIVATE aurora::gx aurora::pad aurora::mtx aurora::vi aurora::si
+    absl::btree absl::flat_hash_map)
+target_compile_features(mkw_outline_config_tests PRIVATE cxx_std_20)
+add_test(NAME mkw_outline_config_tests COMMAND mkw_outline_config_tests)
+
 add_executable(mkw_runtime_config_tests "${CMAKE_CURRENT_LIST_DIR}/tests/runtime_config_tests.cpp")
 target_include_directories(mkw_runtime_config_tests PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/include"
@@ -1094,4 +1119,16 @@ else()
     endif()
     add_custom_target(mkw_platform_paths_check DEPENDS mkw_platform)
     message(STATUS "Translated product targets disabled (MKW_BUILD_PRODUCTS=OFF)")
+endif()
+
+option(MKW_OUTLINE_GPU_TESTS "Build outline pixel tests requiring a Vulkan device" OFF)
+if(MKW_OUTLINE_GPU_TESTS)
+    add_executable(mkw_outline_render_tests "${CMAKE_CURRENT_LIST_DIR}/tests/outline_render_tests.cpp")
+    target_include_directories(mkw_outline_render_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/lib")
+    target_link_libraries(mkw_outline_render_tests PRIVATE aurora::core aurora::gx aurora::pad aurora::mtx
+        aurora::vi aurora::si absl::btree absl::flat_hash_map)
+    target_compile_features(mkw_outline_render_tests PRIVATE cxx_std_20)
+    add_test(NAME mkw_outline_render_tests COMMAND mkw_outline_render_tests "${CMAKE_CURRENT_BINARY_DIR}/outline-test-cache")
+    add_test(NAME mkw_outline_render_msaa_tests COMMAND mkw_outline_render_tests "${CMAKE_CURRENT_BINARY_DIR}/outline-msaa-test-cache" 4)
+    set_tests_properties(mkw_outline_render_tests mkw_outline_render_msaa_tests PROPERTIES TIMEOUT 60)
 endif()

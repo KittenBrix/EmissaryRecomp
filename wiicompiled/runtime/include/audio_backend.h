@@ -26,6 +26,13 @@ public:
     // Applied to the final host output, covering both AX and direct AI DMA.
     void SetMasterVolume(float volume);
     void SetMuted(bool muted);
+    // Background Audio: off, the output is silent while the window is not in focus (SetWindowFocus, every frame);
+    // SetAlwaysSilentUnfocused (Brawl Online's Multiview cell) makes it silent then whatever the setting. Any thread.
+    void SetBackgroundAudio(bool on);
+    void SetWindowFocus(bool focused);
+    void SetAlwaysSilentUnfocused(bool on);
+    // The master volume, 0 while muted: what other sounds of the program's own (Locals Mode's crowd) play under.
+    float OutputGain() const;
 
     // Since the start: blocks offered, those dropped because the output queue was full (trims included), and what was
     // queued ahead of each offered block (the output's latency then), for the session's logs. The times the device
@@ -78,6 +85,9 @@ private:
     bool m_initialized = false;
     float m_masterVolume = 1.0f;
     bool m_muted = false;
+    bool m_backgroundAudio = false;
+    bool m_windowFocused = true;
+    bool m_silentUnfocused = false;
     bool m_reportedDroppedBlock = false;
     Stats m_stats;
     bool m_openFailed = false;  // no output device: the retry thread owns reopening (EnsureInitializedLocked)

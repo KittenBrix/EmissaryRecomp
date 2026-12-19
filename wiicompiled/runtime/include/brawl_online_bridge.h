@@ -146,6 +146,7 @@ bool CoreFrameEnd();                         // 0x80017504; true: done, on at 0x
 void CoreLoopEnd();                          // 0x80017508
 bool CoreDrivesLoop();                       // the pacing pcs 0x800172D0 and 0x8001730C
 bool CorePlayback();                         // a replay or a spectated game is armed or plays
+bool CoreInSession();                        // a match's network session (connecting .. its set's end) or a playback
 // The local controller in-game port `chan`'s motor command goes to (-1: none) and the route's generation (it
 // changed: stop every motor). Online only the player's own port rumbles, on their controller (Gprb::MotorPadOf).
 int CoreMotorPad(int chan, uint32_t* generation);

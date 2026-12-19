@@ -8,10 +8,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cwctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -38,7 +41,9 @@
 #include <psapi.h>
 #endif
 
+#include "../fs_helper.hpp"
 #include "../gfx/common.hpp"
+#include "../gfx/outline_state.hpp"
 #include "../internal.hpp"
 #include "../system_info.hpp"
 #include "../window.hpp"
@@ -63,6 +68,8 @@ TextureWithSampler g_frameBufferResolved;
 TextureWithSampler g_depthBuffer;
 GraphicsPipeline g_CopyPipeline;
 GraphicsPipeline g_PicturePipeline;  // draw_present_picture: the copy with the picture adjustments
+GraphicsPipeline g_CrtPipeline;      // draw_present_picture with a CRT filter on (PictureAdjust::crt)
+GraphicsPipeline g_LocalsPipeline;   // draw_locals: Locals Mode (PictureAdjust::crt 3)
 bool g_bcTexturesSupported = false;
 bool g_safeVertexFetch = false;
 uint32_t g_shaderDebug = 0;
@@ -928,7 +935,17 @@ SDL_GPUPresentMode best_present_mode() {
     // Mailbox: no tearing, and a frame waiting for the screen is replaced by a newer one instead of queueing behind
     // it, so a hitch's catch-up frames never pile up as delay (Fifo's queue holds up to the swapchain's images).
     // AURORA_GFX_FLAGS=fifo keeps Fifo (measurements).
-    if (!gfx_flag("fifo") && supports(SDL_GPU_PRESENTMODE_MAILBOX)) {
+    // Not under gamescope (SteamOS Game Mode, a Steam Machine or Deck): its WSI layer reports Mailbox to the
+    // compositor as an async present, which tears like Immediate whenever Steam's Allow Tearing is on (wlserver.cpp
+    // wlserver_surface_is_async); only Fifo waits for vblank there (Brawl Online bug #748: V-Sync on still tore on
+    // a 60 Hz TV). The layer is active only when GAMESCOPE_WAYLAND_DISPLAY is set.
+    static const bool underGamescope = [] {
+      const char* display = std::getenv("GAMESCOPE_WAYLAND_DISPLAY");
+      const bool set = display != nullptr && display[0] != '\0';
+      if (set) Log.info("V-Sync: Fifo under gamescope (its Mailbox tears)");
+      return set;
+    }();
+    if (!gfx_flag("fifo") && !underGamescope && supports(SDL_GPU_PRESENTMODE_MAILBOX)) {
       return SDL_GPU_PRESENTMODE_MAILBOX;
     }
     return SDL_GPU_PRESENTMODE_VSYNC;
@@ -1112,6 +1129,231 @@ static void create_copy_pipeline() {
   SDL_GPUGraphicsPipelineCreateInfo pictureInfo = info;
   pictureInfo.fragment_shader = pictureFragment->handle;
   g_PicturePipeline = create_graphics_pipeline(pictureInfo, "Picture adjust pipeline");
+
+  // The CRT filter: the picture as a cathode-ray tube would show it, in one pass at the screen's own pixels. The
+  // same steps as the CRT shaders thought closest to a real tube (crt-guest-advanced, CRT-Royale, Sony Megatron,
+  // Lottes), in the order the signal meets them:
+  //  1. The video signal's bandwidth, in the game's gamma space (the cable carries the gamma-encoded picture): each
+  //     scan line is the picture filtered across, luma and chroma (YIQ) apart. Mode 1, a consumer TV on the Wii's
+  //     own AV cable (composite, 480i): luma a little soft, colour much softer (its colour bleed). Mode 2, a studio
+  //     monitor (PVM) on component, 480p: sharp, the same for every channel.
+  //  2. The tube's gamma (2.4) to light.
+  //  3. The electron beam: each line a Gaussian whose width grows with its brightness (brighter lines bloom into
+  //     the dark gap, darker ones stay thin), its light kept (energy-normalized), so a flat field stays as bright.
+  //     On the TV the beam is wide (480i's fields interleave: lines barely show); on the monitor the gaps show.
+  //  4. The phosphor mask at the screen's pixels: a slot mask on the TV, an aperture grille on the monitor; RGB
+  //     triads 3 pixels wide on a picture 1300 pixels tall or more, magenta/green pairs 2 wide below that. The
+  //     light the mask takes is given back (a boost by its mean) and what passes white spills into the other
+  //     channels, as a bright phosphor glows over its neighbours.
+  //  5. The TV's glass: gently curved, rounded corners, a little darker toward them. The monitor stays flat.
+  //  6. The screen's gamma (2.2) back, then the player's brightness, contrast and vibrance (sharpening is off).
+  // The number of scan lines is the game's own (480; fewer when it renders below 480 lines); on a screen with
+  // under 3 pixels a line, thin lines would beat against the pixel rows, so the beam stays wider there.
+  shader::Interface crtFs{
+      .stage = SDL_GPU_SHADERSTAGE_FRAGMENT,
+      .uniforms = {{"crt", "vec4 mode; vec4 view; vec4 adjust;"}},
+      .textures = {{"efb_texture"}},
+      .varyings = {{"vec2", "uv"}},
+  };
+  constexpr std::string_view crtBody = R"(
+  bool tv = crt.mode.x < 1.5;
+  float lines = crt.mode.y;
+  float cols = crt.mode.z;
+  vec2 view = crt.view.xy;
+  vec2 texel = crt.view.zw;
+  vec2 uv = vin.uv;
+  float edge = 1.0;
+  if (tv) {
+    vec2 c = uv * 2.0 - vec2(1.0);
+    c = c * (vec2(1.0) + vec2(0.030, 0.045) * c.yx * c.yx);
+    uv = c * 0.5 + vec2(0.5);
+    vec2 hv = view * 0.5;
+    float radius = 0.035 * view.y;
+    vec2 q = abs(c) * hv - (hv - vec2(radius));
+    float dist = length(max(q, vec2(0.0))) - radius;
+    float v = dot(c * c, vec2(0.5));
+    edge = clamp(0.5 - dist, 0.0, 1.0) * (1.0 - 0.18 * v * v);
+  }
+  float y = uv.y * lines - 0.5;
+  float base = floor(y);
+  float f = y - base;
+  float dx = 1.0 / cols;
+  float sub = 0.25 / lines;
+  float sigY = sel(0.35, 0.60, tv);
+  float sigC = sel(0.35, 1.70, tv);
+  float reach = sel(1.0, 3.0, tv);
+  float density = view.y / lines;
+  float sMax = sel(0.34, 0.60, tv);
+  float sMin = mix(sMax, sel(0.18, 0.42, tv), clamp((density - 1.5) / 1.5, 0.0, 1.0));
+  vec3 light = vec3(0.0);
+  for (int j = 0; j < 2; j++) {
+    float vy = clamp((base + float(j) + 0.5) / lines, 0.5 * texel.y, 1.0 - 0.5 * texel.y);
+    float accY = 0.0;
+    vec2 accC = vec2(0.0);
+    float wy = 0.0;
+    float wc = 0.0;
+    for (int k = -3; k <= 3; k++) {
+      float t = float(k);
+      if (abs(t) > reach) {
+        continue;
+      }
+      float gy = exp2(-0.7213 * t * t / (sigY * sigY));
+      float gc = exp2(-0.7213 * t * t / (sigC * sigC));
+      float px = clamp(uv.x + t * dx, 0.5 * texel.x, 1.0 - 0.5 * texel.x);
+      vec3 s = 0.5 * (SAMPLE(efb_texture, vec2(px, max(vy - sub, 0.5 * texel.y))).rgb +
+                      SAMPLE(efb_texture, vec2(px, min(vy + sub, 1.0 - 0.5 * texel.y))).rgb);
+      accY = accY + gy * dot(s, vec3(0.299, 0.587, 0.114));
+      accC = accC + gc * vec2(dot(s, vec3(0.596, -0.274, -0.322)), dot(s, vec3(0.211, -0.523, 0.312)));
+      wy = wy + gy;
+      wc = wc + gc;
+    }
+    float lum = accY / wy;
+    vec2 iq = accC / wc;
+    vec3 rgb = vec3(lum + 0.956 * iq.x + 0.621 * iq.y, lum - 0.272 * iq.x - 0.647 * iq.y,
+                    lum - 1.106 * iq.x + 1.703 * iq.y);
+    vec3 lin = pow(clamp(rgb, vec3(0.0), vec3(1.0)), vec3(2.4));
+    float d = sel(f, 1.0 - f, j == 1);
+    vec3 sigma = mix(vec3(sMin), vec3(sMax), sqrt(lin));
+    light = light + lin * exp2(vec3(-0.7213 * d * d) / (sigma * sigma)) / (sigma * 2.5066);
+  }
+  float px = floor(frag_pos.x);
+  float py = floor(frag_pos.y);
+  bool fine = view.y < 1300.0;
+  float period = sel(3.0, 2.0, fine);
+  float phase = px - period * floor(px / period);
+  vec3 pattern = sel(sel(sel(vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), phase < 1.5), vec3(1.0, 0.0, 0.0), phase < 0.5),
+                     sel(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 1.0), phase < 0.5), fine);
+  float patternMean = sel(1.0 / 3.0, 0.5, fine);
+  if (tv) {
+    float rows = sel(4.0, 3.0, fine);
+    float triad = floor(px / period);
+    float shift = (triad - 2.0 * floor(triad * 0.5)) * floor(rows * 0.5);
+    float row = (py + shift) - rows * floor((py + shift) / rows);
+    pattern = sel(pattern, vec3(0.0), row < 0.5);
+    patternMean = patternMean * (rows - 1.0) / rows;
+  }
+  float strength = sel(0.45, 0.30, tv);
+  vec3 m = mix(vec3(1.0), pattern, strength);
+  vec3 color = light * m / mix(1.0, patternMean, strength);
+  vec3 over = max(color - vec3(1.0), vec3(0.0));
+  color = min(color, vec3(1.0));
+  color = min(color + vec3(0.2 * (over.r + over.g + over.b)), vec3(1.0));
+  color = pow(color, vec3(1.0 / 2.2)) * edge;
+  color = color * crt.adjust.x;
+  color = (color - vec3(0.5)) * crt.adjust.y + vec3(0.5);
+  float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  float saturation = clamp(max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b)), 0.0, 1.0);
+  float vibrance = crt.adjust.z - 1.0;
+  float amount = sel(1.0 + vibrance * (1.0 - saturation), 1.0 + vibrance, vibrance < 0.0);
+  color = mix(vec3(luma), color, amount);
+  out_color = vec4(clamp(color, vec3(0.0), vec3(1.0)), 1.0);)";
+  const auto crtFragment = shader::create(crtFs, {}, crtBody, "CRT filter fragment");
+  if (!crtFragment) {
+    return;
+  }
+  SDL_GPUGraphicsPipelineCreateInfo crtInfo = info;
+  crtInfo.fragment_shader = crtFragment->handle;
+  g_CrtPipeline = create_graphics_pipeline(crtInfo, "CRT filter pipeline");
+
+  // Locals Mode: a still of a room (rendered offline) with the game on its CRT, in one pass over the whole window,
+  // in linear light. The window's pixel -> the still through a homography (cover fit plus the seat's slight sway, a
+  // camera turning in place), so the room, the glass's coverage, the screen's light on the room and the glass's own
+  // UVs all move together. The room gets the light a white screen throws on it times the picture's mean colour; on
+  // the glass, the picture as the TV filter's consumer set shows it (the AV cable's bandwidth, the beam, no phosphor
+  // mask: the screen is a few hundred pixels tall here, a mask would only beat against them), with a little
+  // halation (an even glow of the picture's mean), added to the glass's own reflections. Film grain last, a trace.
+  shader::Interface localsFs{
+      .stage = SDL_GPU_SHADERSTAGE_FRAGMENT,
+      .uniforms = {{"locals", "vec4 h0; vec4 h1; vec4 h2; vec4 pic; vec4 look; vec4 src; vec4 adjust;"}},
+      .textures = {{"efb_texture"}, {"room_texture"}, {"light_texture"}, {"glass_texture"}},
+      .varyings = {{"vec2", "uv"}},
+  };
+  constexpr std::string_view localsHelpers = R"(
+float srgb_encode(float c) { return sel(1.055 * pow(max(c, 0.0031308), 1.0 / 2.4) - 0.055, c * 12.92, c < 0.0031308); }
+)";
+  constexpr std::string_view localsBody = R"(
+  vec3 sp = vec3(vin.uv, 1.0);
+  vec2 s = vec2(dot(locals.h0.xyz, sp), dot(locals.h1.xyz, sp)) / dot(locals.h2.xyz, sp);
+  vec4 room = SAMPLE(room_texture, s);
+  vec3 spill = SAMPLE(light_texture, s).rgb;
+  vec4 glass = SAMPLE(glass_texture, s);
+  // The glass's reflections as rendered (a dark tube) veil a lit picture more than a camera sees them: half.
+  vec3 col = room.rgb * (1.0 - 0.3 * room.a);
+  vec2 texel = locals.src.xy;
+  // The picture's mean colour (linear, 12 taps): the light it throws on the room, and its glow inside the glass.
+  vec3 mean = vec3(0.0);
+  if (max(spill.r, max(spill.g, spill.b)) > 0.0002 || room.a > 0.002) {
+    for (int i = 0; i < 4; i++) {
+      for (int j = 0; j < 3; j++) {
+        vec3 g = SAMPLE_LEVEL(efb_texture, vec2((float(i) + 0.5) * 0.25, (float(j) + 0.5) / 3.0), 0.0).rgb;
+        mean = mean + g * g;
+      }
+    }
+    mean = mean / 12.0;
+    col = col + spill * (1.0 - room.a) * mean * locals.look.x;  // the room, not the glass that lights it
+  }
+  if (room.a > 0.002) {
+    float lines = locals.pic.z;
+    float cols = locals.pic.w;
+    vec2 uv = vec2((glass.x - 0.5) * locals.pic.x + 0.5, (0.5 - glass.y) * locals.pic.y + 0.5);
+    vec2 inner = (vec2(0.5) - abs(uv - vec2(0.5))) * vec2(cols, lines);
+    float inside = clamp(min(inner.x, inner.y) + 0.5, 0.0, 1.0);
+    float y = uv.y * lines - 0.5;
+    float base = floor(y);
+    float f = y - base;
+    float dx = 1.0 / cols;
+    float density = locals.src.z;
+    float sMax = 0.60;
+    float sMin = mix(sMax, 0.42, clamp((density - 1.5) / 1.5, 0.0, 1.0));
+    vec3 light = vec3(0.0);
+    for (int j = 0; j < 2; j++) {
+      float vy = clamp((base + float(j) + 0.5) / lines, 0.5 * texel.y, 1.0 - 0.5 * texel.y);
+      float accY = 0.0;
+      vec2 accC = vec2(0.0);
+      float wy = 0.0;
+      float wc = 0.0;
+      for (int k = -3; k <= 3; k++) {
+        float t = float(k);
+        float gy = exp2(-0.7213 * t * t / 0.36);
+        float gc = exp2(-0.7213 * t * t / 2.89);
+        float px = clamp(uv.x + t * dx, 0.5 * texel.x, 1.0 - 0.5 * texel.x);
+        vec3 c = SAMPLE_LEVEL(efb_texture, vec2(px, vy), 0.0).rgb;
+        accY = accY + gy * dot(c, vec3(0.299, 0.587, 0.114));
+        accC = accC + gc * vec2(dot(c, vec3(0.596, -0.274, -0.322)), dot(c, vec3(0.211, -0.523, 0.312)));
+        wy = wy + gy;
+        wc = wc + gc;
+      }
+      float lum = accY / wy;
+      vec2 iq = accC / wc;
+      vec3 rgb = vec3(lum + 0.956 * iq.x + 0.621 * iq.y, lum - 0.272 * iq.x - 0.647 * iq.y,
+                      lum - 1.106 * iq.x + 1.703 * iq.y);
+      rgb = clamp(rgb, vec3(0.0), vec3(1.0)) * locals.adjust.x;
+      rgb = (rgb - vec3(0.5)) * locals.adjust.y + vec3(0.5);
+      float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+      float saturation = clamp(max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b)), 0.0, 1.0);
+      float vibrance = locals.adjust.z - 1.0;
+      rgb = mix(vec3(luma), rgb, sel(1.0 + vibrance * (1.0 - saturation), 1.0 + vibrance, vibrance < 0.0));
+      vec3 lin = pow(clamp(rgb, vec3(0.0), vec3(1.0)), vec3(2.4));
+      float d = sel(f, 1.0 - f, j == 1);
+      vec3 sigma = mix(vec3(sMin), vec3(sMax), sqrt(lin));
+      light = light + lin * exp2(vec3(-0.7213 * d * d) / (sigma * sigma)) / (sigma * 2.5066);
+    }
+    // Halation: the light the glass scatters, as an even glow of the picture's mean (point taps around the pixel
+    // would draw faint copies of the picture on a dark screen).
+    col = col + room.a * inside * (light + mean * 0.048) * locals.look.y;
+  }
+  vec2 p = floor(frag_pos.xy) + vec2(locals.look.w * 5.588238, locals.look.w * 3.123451);
+  float n = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+  vec3 enc = vec3(srgb_encode(col.r), srgb_encode(col.g), srgb_encode(col.b));
+  enc = enc + vec3((n - 0.5) * locals.look.z);
+  out_color = vec4(clamp(enc, vec3(0.0), vec3(1.0)), 1.0);)";
+  const auto localsFragment = shader::create(localsFs, localsHelpers, localsBody, "Locals Mode fragment");
+  if (!localsFragment) {
+    return;
+  }
+  SDL_GPUGraphicsPipelineCreateInfo localsInfo = info;
+  localsInfo.fragment_shader = localsFragment->handle;
+  g_LocalsPipeline = create_graphics_pipeline(localsInfo, "Locals Mode pipeline");
 }
 
 void draw_copy(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Texture& source, const Sampler& sampler) {
@@ -1132,6 +1374,26 @@ void draw_present_picture(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, co
     draw_copy(cmd, pass, source, sampler);
     return;
   }
+  if (adjust.crt != 0 && g_CrtPipeline) {
+    const float sourceWidth = static_cast<float>(std::max<uint32_t>(source->width, 1));
+    const float sourceHeight = static_cast<float>(std::max<uint32_t>(source->height, 1));
+    const float lines = std::min(sourceHeight, 480.f);
+    struct {
+      float mode[4];
+      float view[4];
+      float adjust[4];
+    } crt{
+        {adjust.crt == 2 ? 2.f : 1.f, lines, lines * sourceWidth / sourceHeight, 0.f},
+        {width, height, 1.f / sourceWidth, 1.f / sourceHeight},
+        {adjust.brightness, adjust.contrast, adjust.vibrance, 0.f},
+    };
+    SDL_BindGPUGraphicsPipeline(pass, g_CrtPipeline->handle);
+    SDL_PushGPUFragmentUniformData(cmd, 0, &crt, sizeof(crt));
+    const SDL_GPUTextureSamplerBinding binding{.texture = source->handle, .sampler = sampler->handle};
+    SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+    return;
+  }
   struct {
     float params[4];
     float texel[4];
@@ -1144,6 +1406,248 @@ void draw_present_picture(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, co
   SDL_PushGPUFragmentUniformData(cmd, 0, &uniforms, sizeof(uniforms));
   const SDL_GPUTextureSamplerBinding binding{.texture = source->handle, .sampler = sampler->handle};
   SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+  SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+}
+
+// Locals Mode's scene: the CPU copy (kept for a new device after a lost one) and its GPU textures.
+namespace {
+struct LocalsScene {
+  std::vector<uint8_t> room;   // RGBA8
+  std::vector<uint8_t> light;  // RGBA8
+  std::vector<uint8_t> glass;  // RGBA8, UVs packed in 16 bits each
+  uint32_t roomWidth = 0, roomHeight = 0, lightWidth = 0, lightHeight = 0, glassWidth = 0, glassHeight = 0;
+  float glassRows = 0.f;  // the share of the still's rows the glass covers (its on-screen height)
+  uint64_t version = 0;
+};
+std::mutex g_localsMutex;
+std::shared_ptr<const LocalsScene> g_localsScene;
+uint64_t g_localsVersion = 0;
+// Presenter-thread only.
+Texture g_localsRoom, g_localsLight, g_localsGlass;
+Sampler g_localsSampler;
+uint64_t g_localsUploaded = 0;     // the scene version tried on this device (0 none)
+uint32_t g_localsGeneration = 0;   // the device it was tried on
+float g_localsGlassRows = 0.f;
+
+void release_locals_textures() {
+  g_localsRoom = {};
+  g_localsLight = {};
+  g_localsGlass = {};
+  g_localsSampler = {};
+  g_localsUploaded = 0;
+}
+
+uint16_t half_from_unit(float v) {
+  // [0, 1] to an IEEE half (for the RG16F fallback): normal halves only, no rounding subtleties needed here.
+  if (v <= 0.f) {
+    return 0;
+  }
+  uint32_t bits = 0;
+  std::memcpy(&bits, &v, 4);
+  const int32_t exponent = static_cast<int32_t>((bits >> 23) & 0xFF) - 127 + 15;
+  if (exponent <= 0) {
+    return 0;
+  }
+  return static_cast<uint16_t>((exponent << 10) | ((bits >> 13) & 0x3FF));
+}
+
+Texture upload_locals_texture(Encoder& encoder, const void* data, uint32_t width, uint32_t height,
+                              SDL_GPUTextureFormat format, uint32_t bytesPerPixel, uint32_t mips, const char* label) {
+  SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+  if (mips > 1) {
+    usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+  }
+  Texture texture = create_texture_2d(width, height, format, usage, label, mips);
+  const uint32_t size = width * height * bytesPerPixel;
+  TransferBuffer transfer = texture ? create_transfer_buffer(true, size) : nullptr;
+  if (!transfer) {
+    return nullptr;
+  }
+  void* mapped = SDL_MapGPUTransferBuffer(g_device, transfer->handle, false);
+  if (mapped == nullptr) {
+    Log.error("Locals Mode: could not map an upload buffer: {}", SDL_GetError());
+    return nullptr;
+  }
+  std::memcpy(mapped, data, size);
+  SDL_UnmapGPUTransferBuffer(g_device, transfer->handle);
+  upload_to_texture(encoder, *transfer, 0, width, height, *texture, 0, 0, width, height);
+  return texture;
+}
+} // namespace
+
+void set_locals_scene(const uint8_t* room, uint32_t roomWidth, uint32_t roomHeight, const uint8_t* light,
+                      uint32_t lightWidth, uint32_t lightHeight, const uint8_t* glass, uint32_t glassWidth,
+                      uint32_t glassHeight) noexcept {
+  std::shared_ptr<LocalsScene> scene;
+  if (room != nullptr && light != nullptr && glass != nullptr && roomWidth && roomHeight && lightWidth &&
+      lightHeight && glassWidth && glassHeight) {
+    scene = std::make_shared<LocalsScene>();
+    scene->room.assign(room, room + size_t(roomWidth) * roomHeight * 4);
+    scene->light.assign(light, light + size_t(lightWidth) * lightHeight * 4);
+    scene->glass.assign(glass, glass + size_t(glassWidth) * glassHeight * 4);
+    scene->roomWidth = roomWidth;
+    scene->roomHeight = roomHeight;
+    scene->lightWidth = lightWidth;
+    scene->lightHeight = lightHeight;
+    scene->glassWidth = glassWidth;
+    scene->glassHeight = glassHeight;
+    uint32_t rows = 0;
+    for (uint32_t y = 0; y < roomHeight; ++y) {
+      const uint8_t* row = room + size_t(y) * roomWidth * 4;
+      for (uint32_t x = 0; x < roomWidth; ++x) {
+        if (row[x * 4 + 3] >= 128) {
+          ++rows;
+          break;
+        }
+      }
+    }
+    scene->glassRows = static_cast<float>(rows) / static_cast<float>(roomHeight);
+  }
+  std::lock_guard lock(g_localsMutex);
+  if (scene) {
+    scene->version = ++g_localsVersion;
+  }
+  g_localsScene = std::move(scene);
+}
+
+bool prepare_locals(Encoder& encoder) {
+  std::shared_ptr<const LocalsScene> scene;
+  if (picture_adjust().crt == 3 && g_LocalsPipeline) {
+    std::lock_guard lock(g_localsMutex);
+    scene = g_localsScene;
+  }
+  if (!scene) {
+    if (g_localsRoom || g_localsUploaded != 0) {
+      release_locals_textures();  // the mode is off: its ~40 MB of textures go
+    }
+    return false;
+  }
+  const uint32_t generation = g_deviceGeneration.load(std::memory_order_relaxed);
+  if (g_localsUploaded == scene->version && g_localsGeneration == generation) {
+    return g_localsRoom && g_localsLight && g_localsGlass && g_localsSampler;
+  }
+  release_locals_textures();
+  g_localsUploaded = scene->version;  // one try per scene and device: a failure is logged once, then crt 1 shows
+  g_localsGeneration = generation;
+  uint32_t mips = 1;
+  while ((std::max(scene->roomWidth, scene->roomHeight) >> mips) != 0) {
+    ++mips;
+  }
+  g_localsRoom = upload_locals_texture(encoder, scene->room.data(), scene->roomWidth, scene->roomHeight,
+                                       SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, 4, mips, "Locals room");
+  g_localsLight = upload_locals_texture(encoder, scene->light.data(), scene->lightWidth, scene->lightHeight,
+                                        SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, 4, 1, "Locals screen light");
+  // The glass's UVs as two 16-bit channels, filtered (RG16 unorm; RG16 float where that can't be sampled).
+  const bool unorm = SDL_GPUTextureSupportsFormat(g_device, SDL_GPU_TEXTUREFORMAT_R16G16_UNORM,
+                                                  SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+  std::vector<uint16_t> uv(size_t(scene->glassWidth) * scene->glassHeight * 2);
+  for (size_t i = 0; i < uv.size() / 2; ++i) {
+    const uint8_t* p = &scene->glass[i * 4];
+    const uint16_t u = static_cast<uint16_t>((p[0] << 8) | p[1]);
+    const uint16_t v = static_cast<uint16_t>((p[2] << 8) | p[3]);
+    uv[i * 2] = unorm ? u : half_from_unit(u / 65535.f);
+    uv[i * 2 + 1] = unorm ? v : half_from_unit(v / 65535.f);
+  }
+  g_localsGlass = upload_locals_texture(encoder, uv.data(), scene->glassWidth, scene->glassHeight,
+                                        unorm ? SDL_GPU_TEXTUREFORMAT_R16G16_UNORM : SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT,
+                                        4, 1, "Locals glass UVs");
+  if (!g_localsRoom || !g_localsLight || !g_localsGlass) {
+    Log.error("Locals Mode: the scene's textures could not be made; the TV filter shows instead");
+    g_localsRoom = {};
+    g_localsLight = {};
+    g_localsGlass = {};
+    return false;
+  }
+  encoder.end_copy_pass();
+  SDL_GenerateMipmapsForGPUTexture(encoder.cmd(), g_localsRoom->handle);
+  g_localsSampler = linear_clamp_sampler();
+  g_localsGlassRows = scene->glassRows;
+  Log.info("Locals Mode: scene {}x{} uploaded ({} mips, glass UVs {})", scene->roomWidth, scene->roomHeight, mips,
+           unorm ? "RG16" : "RG16F");
+  return g_localsSampler != nullptr;
+}
+
+void draw_locals(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Texture& source, const Sampler& sampler,
+                 float width, float height, float pictureAspect) {
+  if (!g_LocalsPipeline || !g_localsRoom || !g_localsLight || !g_localsGlass || !g_localsSampler || !source ||
+      !sampler || width < 1.f || height < 1.f) {
+    return;
+  }
+  const PictureAdjust adjust = picture_adjust();
+  // The still's camera: a 16:9 frame whose half height is tan(kTanV) (a long lens, as from a seat a couple of metres
+  // back); the window shows it at the window's shape (cover fit) and 1.5% in, the margin the sway turns in, the crop
+  // kept round the TV (a little right of and below the still's middle) so an ultrawide window keeps its controls.
+  constexpr float kTanV = 0.10540f;
+  const float sceneAspect = static_cast<float>(g_localsRoom->width) / static_cast<float>(g_localsRoom->height);
+  const float tanH = kTanV * sceneAspect;
+  const float windowAspect = width / height;
+  float spanX = windowAspect < sceneAspect ? windowAspect / sceneAspect : 1.f;
+  float spanY = windowAspect < sceneAspect ? 1.f : sceneAspect / windowAspect;
+  spanX *= 0.985f;
+  spanY *= 0.985f;
+  // The sway: a head held still, never quite. Slow incommensurate sines, a few hundredths of a degree.
+  const double t = static_cast<double>(SDL_GetTicksNS()) * 1e-9;
+  const float deg = 3.14159265f / 180.f;
+  const float yaw = deg * static_cast<float>(0.030 * std::sin(t * 0.37) + 0.018 * std::sin(t * 0.91 + 1.3) +
+                                             0.008 * std::sin(t * 2.3 + 0.4));
+  const float pitch = deg * static_cast<float>(0.024 * std::sin(t * 0.29 + 2.1) + 0.014 * std::sin(t * 0.77 + 0.2) +
+                                               0.006 * std::sin(t * 1.9 + 2.7));
+  const float roll = deg * static_cast<float>(0.035 * std::sin(t * 0.23 + 0.8) + 0.012 * std::sin(t * 0.61));
+  // window uv -> still uv (A), -> camera ray (B), turned (R), -> still uv (C): H = C R B A.
+  const float originX = std::clamp(0.56f - 0.5f * spanX, 0.f, 1.f - spanX);
+  const float originY = std::clamp(0.56f - 0.5f * spanY, 0.f, 1.f - spanY);
+  const float A[9] = {spanX, 0.f, originX, 0.f, spanY, originY, 0.f, 0.f, 1.f};
+  const float B[9] = {2.f * tanH, 0.f, -tanH, 0.f, -2.f * kTanV, kTanV, 0.f, 0.f, 1.f};
+  const float cy = std::cos(yaw), sy = std::sin(yaw), cx = std::cos(pitch), sx = std::sin(pitch), cz = std::cos(roll),
+              sz = std::sin(roll);
+  const float Ry[9] = {cy, 0.f, sy, 0.f, 1.f, 0.f, -sy, 0.f, cy};
+  const float Rx[9] = {1.f, 0.f, 0.f, 0.f, cx, -sx, 0.f, sx, cx};
+  const float Rz[9] = {cz, -sz, 0.f, sz, cz, 0.f, 0.f, 0.f, 1.f};
+  const float C[9] = {0.5f / tanH, 0.f, 0.5f, 0.f, -0.5f / kTanV, 0.5f, 0.f, 0.f, 1.f};
+  const auto mul = [](const float* a, const float* b, float* out) {
+    for (int r = 0; r < 3; ++r) {
+      for (int c = 0; c < 3; ++c) {
+        out[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+      }
+    }
+  };
+  float m0[9], m1[9], m2[9], m3[9], h[9];
+  mul(B, A, m0);
+  mul(Rz, m0, m1);
+  mul(Rx, m1, m2);
+  mul(Ry, m2, m3);
+  mul(C, m3, h);
+  // The picture on the 4:3 glass: a wider picture letterboxed, a narrower one pillarboxed, overscanned as a real set
+  // is (the raster runs a little past the glass the bezel leaves showing, whose UVs are about 0.04..0.96).
+  constexpr float kGlass = 4.f / 3.f;
+  constexpr float kPictureSpan = 1.0f;
+  const float aspect = pictureAspect > 0.1f ? pictureAspect : kGlass;
+  const float picW = kPictureSpan * (aspect > kGlass ? 1.f : aspect / kGlass);
+  const float picH = kPictureSpan * (aspect > kGlass ? kGlass / aspect : 1.f);
+  const float sourceWidth = static_cast<float>(std::max<uint32_t>(source->width, 1));
+  const float sourceHeight = static_cast<float>(std::max<uint32_t>(source->height, 1));
+  const float lines = std::min(sourceHeight, 480.f);
+  const float density = g_localsGlassRows * height / spanY * picH / lines;
+  struct {
+    float h0[4], h1[4], h2[4], pic[4], look[4], src[4], adjust[4];
+  } u{
+      {h[0], h[1], h[2], 0.f},
+      {h[3], h[4], h[5], 0.f},
+      {h[6], h[7], h[8], 0.f},
+      {1.f / picW, 1.f / picH, lines, lines * aspect},
+      {2.2f, 1.15f, 0.010f, static_cast<float>(std::fmod(t * 60.0, 1024.0))},
+      {1.f / sourceWidth, 1.f / sourceHeight, density, 0.f},
+      {adjust.brightness, adjust.contrast, adjust.vibrance, 0.f},
+  };
+  SDL_BindGPUGraphicsPipeline(pass, g_LocalsPipeline->handle);
+  SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
+  const SDL_GPUTextureSamplerBinding bindings[4] = {
+      {.texture = source->handle, .sampler = sampler->handle},
+      {.texture = g_localsRoom->handle, .sampler = g_localsSampler->handle},
+      {.texture = g_localsLight->handle, .sampler = g_localsSampler->handle},
+      {.texture = g_localsGlass->handle, .sampler = g_localsSampler->handle},
+  };
+  SDL_BindGPUFragmentSamplers(pass, 0, bindings, 4);
   SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
 }
 
@@ -1220,6 +1724,15 @@ uint32_t normalized_msaa(uint32_t samples) noexcept {
   return samples >= 8 ? 8 : samples >= 4 ? 4 : samples >= 2 ? 2 : 1;
 }
 
+SDL_GPUTextureFormat depth_format(bool stencil) {
+  if (!stencil)
+    return SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+  return SDL_GPUTextureSupportsFormat(g_device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTURETYPE_2D,
+                                      SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)
+             ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT
+             : SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
+}
+
 // The largest count up to `samples` that both the color and the depth target take.
 uint32_t supported_msaa(uint32_t samples) noexcept {
   samples = normalized_msaa(samples);
@@ -1245,16 +1758,21 @@ bool msaa_change_pending() noexcept { return g_msaaRequest.load(std::memory_orde
 
 uint32_t requested_msaa() noexcept { return normalized_msaa(g_config.msaa); }
 
-bool take_msaa_change() noexcept {
+bool take_target_change() noexcept {
+  gfx::outline::apply_pending_style();
+  const bool stencil = gfx::outline::three_ds_on();
+  const bool depthChanged = stencil != (g_graphicsConfig.depthFormat != SDL_GPU_TEXTUREFORMAT_D32_FLOAT);
   const uint32_t request = g_msaaRequest.exchange(0, std::memory_order_acq_rel);
-  if (request == 0) {
+  if (!depthChanged && request == 0)
+    return false;
+  if (depthChanged)
+    g_graphicsConfig.depthFormat = depth_format(stencil);
+  const uint32_t requested = request ? request : requested_msaa();
+  const uint32_t samples = supported_msaa(requested);
+  if (!depthChanged && samples == g_graphicsConfig.msaaSamples) {
     return false;
   }
-  const uint32_t samples = supported_msaa(request);
-  if (samples == g_graphicsConfig.msaaSamples) {
-    return false;
-  }
-  Log.info("MSAA {}x (asked for {}x)", samples, request);
+  Log.info("MSAA {}x (asked for {}x), stencil {}", samples, requested, stencil);
   g_graphicsConfig.msaaSamples = samples;
   // New targets at the new count, at today's sizes; recorded passes keep the old ones alive until they are done.
   gx::clear_display_copy_cache();
@@ -1496,8 +2014,156 @@ void load_custom_vulkan_driver() noexcept {
 #endif
 }
 
+// ---- the Vulkan pipeline cache file ----
+
+// SDL_GPU's Vulkan pipelines go through a VkPipelineCache seeded from UserData/Cache/vulkan_pipeline_cache.bin
+// (AuroraSDL3Patches.cmake, "Vulkan pipeline cache"), and its data is saved there again as pipelines are built
+// (gfx/pipeline_cache.cpp: the cache writer thread, at most every 20 s once the build queue is empty, and at the end).
+// Without it a start was quick only while the driver's own disk cache still held this game's pipelines: on Brawl
+// Online bug report #646 (Ubuntu, NVIDIA RTX A5000) every start built its ~3,900 cached pipelines at 60-120 ms each.
+// No Vulkan headers here (see VK_EXT_device_fault): the cache is a non-dispatchable handle, a pointer on 64-bit.
+// AURORA_GFX_FLAGS=novkcache: no cache, as before (A/B).
+namespace {
+using PFN_GetPipelineCacheData = int32_t (*)(void* device, void* cache, size_t* size, void* data);
+constexpr int32_t VkSuccess = 0;
+struct VulkanPipelineCacheFile {
+  void* device = nullptr;
+  void* cache = nullptr;
+  PFN_GetPipelineCacheData get = nullptr;
+  std::string path;
+  size_t savedBytes = 0;
+};
+std::mutex g_vkPipelineCacheMutex;
+VulkanPipelineCacheFile g_vkPipelineCache;
+std::string g_vkPipelineCachePath;
+} // namespace
+
+static void read_vulkan_pipeline_cache(SDL_PropertiesID props) {
+  std::lock_guard lock{g_vkPipelineCacheMutex};
+  g_vkPipelineCache = {};
+  if (g_backendName != "vulkan") {
+    return;
+  }
+  const char* status = SDL_GetStringProperty(props, "WiiCompiled.vulkan.pipeline_cache_status", nullptr);
+  void* cache = SDL_GetPointerProperty(props, "WiiCompiled.vulkan.pipeline_cache", nullptr);
+  void* instance = SDL_GetPointerProperty(props, "WiiCompiled.vulkan.instance", nullptr);
+  void* device = SDL_GetPointerProperty(props, "WiiCompiled.vulkan.device", nullptr);
+  if (status == nullptr || g_vkPipelineCachePath.empty()) {
+    Log.info("Vulkan pipeline cache: off");
+    return;
+  }
+  const auto loaded = static_cast<size_t>(
+      std::max<Sint64>(SDL_GetNumberProperty(props, "WiiCompiled.vulkan.pipeline_cache_loaded", 0), 0));
+  if (cache == nullptr) {
+    Log.warn("Vulkan pipeline cache: none ({})", status);
+    return;
+  }
+  if (loaded > 0) {
+    Log.info("Vulkan pipeline cache: {:.1f} MiB from {}", loaded / 1048576.0, g_vkPipelineCachePath);
+  } else {
+    Log.info("Vulkan pipeline cache: starts empty ({})", status);
+  }
+  using PFN_GetInstanceProcAddr = void* (*)(void*, const char*);
+  using PFN_GetDeviceProcAddr = void* (*)(void*, const char*);
+  const auto getInstanceProc = reinterpret_cast<PFN_GetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+  const auto getDeviceProc = getInstanceProc != nullptr && instance != nullptr
+                                 ? reinterpret_cast<PFN_GetDeviceProcAddr>(getInstanceProc(instance, "vkGetDeviceProcAddr"))
+                                 : nullptr;
+  if (getDeviceProc == nullptr || device == nullptr) {
+    return;
+  }
+  g_vkPipelineCache = {
+      .device = device,
+      .cache = cache,
+      .get = reinterpret_cast<PFN_GetPipelineCacheData>(getDeviceProc(device, "vkGetPipelineCacheData")),
+      .path = g_vkPipelineCachePath,
+      .savedBytes = loaded,
+  };
+}
+
+bool save_pipeline_cache() noexcept {
+  std::lock_guard lock{g_vkPipelineCacheMutex};
+  auto& cache = g_vkPipelineCache;
+  if (cache.get == nullptr || device_lost()) {
+    return false;
+  }
+  const auto started = std::chrono::steady_clock::now();
+  size_t size = 0;
+  if (cache.get(cache.device, cache.cache, &size, nullptr) != VkSuccess || size == 0 || size == cache.savedBytes) {
+    return false;
+  }
+  constexpr size_t HeaderSize = 24;  // "WCVKPC1\0", CRC-32 of the data, 4 zero bytes, the data's size (64 bits)
+  const std::string temp = cache.path + ".tmp";
+  long long driverMs = 0;
+  try {
+    std::vector<uint8_t> file(HeaderSize + size);
+    // VK_INCOMPLETE (5): it grew since the size was read; the next save has it.
+    if (cache.get(cache.device, cache.cache, &size, file.data() + HeaderSize) != VkSuccess) {
+      return false;
+    }
+    file.resize(HeaderSize + size);
+    driverMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    const uint32_t crc = SDL_crc32(0, file.data() + HeaderSize, size);
+    const uint64_t size64 = size;
+    std::memcpy(file.data(), "WCVKPC1", 8);
+    std::memcpy(file.data() + 8, &crc, 4);
+    std::memset(file.data() + 12, 0, 4);
+    std::memcpy(file.data() + 16, &size64, 8);
+    std::FILE* out = fs_fopen(temp, "wb");
+    if (out == nullptr) {
+      Log.warn("Vulkan pipeline cache: could not write {}", temp);
+      return false;
+    }
+    const bool written = std::fwrite(file.data(), file.size(), 1, out) == 1;
+    if (std::fclose(out) != 0 || !written) {
+      Log.warn("Vulkan pipeline cache: could not write {}", temp);
+      std::error_code ignored;
+      std::filesystem::remove(fs_path_from_string(temp), ignored);
+      return false;
+    }
+    std::error_code error;
+    std::filesystem::rename(fs_path_from_string(temp), fs_path_from_string(cache.path), error);
+    if (error) {
+      Log.warn("Vulkan pipeline cache: could not replace {}: {}", cache.path, error.message());
+      std::error_code ignored;
+      std::filesystem::remove(fs_path_from_string(temp), ignored);
+      return false;
+    }
+  } catch (const std::exception& e) {
+    Log.warn("Vulkan pipeline cache: not saved: {}", e.what());
+    return false;
+  }
+  cache.savedBytes = size;
+  const auto took =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+  Log.info("Vulkan pipeline cache: saved {:.1f} MiB in {} ms ({} ms of it the driver's)", size / 1048576.0, took,
+           driverMs);
+  return true;
+}
+
+#if defined(_WIN32)
+// d3d12.dll and dxgi.dll stay loaded for the whole run. SDL's D3D12 driver frees d3d12.dll when its device goes
+// (D3D12_DestroyDevice) and loads it again for the next (D3D12_PrepareDriver, then the device). A lost device whose
+// objects are still held keeps D3D12Core.dll loaded, and D3D12Core keeps pointers into the d3d12.dll it was loaded
+// with; when the new d3d12.dll lands at another address (something took the old one meanwhile), the next
+// D3D12CreateDevice calls through them and the game crashes while it makes the new device (Brawl Online bug report
+// #675: an NVIDIA reset, then c0000005 in D3D12Core under SDL's D3D12_PrepareDriver, twice). One extra reference of
+// our own, never freed, keeps both images where they are.
+static void keep_d3d12_loaded() noexcept {
+  static const bool kept = [] {
+    LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    LoadLibraryExW(L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    return true;
+  }();
+  (void)kept;
+}
+#endif
+
 bool initialize(AuroraBackend auroraBackend) {
   load_gfx_flags();
+#if defined(_WIN32)
+  keep_d3d12_loaded();
+#endif
   const char* driver = sdl_driver(auroraBackend);
   if (auroraBackend != BACKEND_AUTO && driver == nullptr) {
     Log.error("Backend {} is not available on SDL_GPU", static_cast<int>(auroraBackend));
@@ -1516,6 +2182,11 @@ bool initialize(AuroraBackend auroraBackend) {
     // Vulkan bounds-checks buffer reads only with robustBufferAccess, which SDL leaves off (AuroraSDL3Patches.cmake
     // turns it on where the device has it). AURORA_GFX_FLAGS=norobust: off, to compare.
     SDL_SetHint("WiiCompiled.vulkan.robust_buffer_access", gfx_flag("norobust") ? "0" : "1");
+    g_vkPipelineCachePath = g_config.pipelineCachePath != nullptr && !gfx_flag("novkcache")
+                                ? fs_path_to_string(fs_path_from_string(g_config.pipelineCachePath) /
+                                                    "vulkan_pipeline_cache.bin")
+                                : std::string();
+    SDL_SetHint("WiiCompiled.vulkan.pipeline_cache_file", g_vkPipelineCachePath.c_str());
 #if defined(__ANDROID__)
     // SDL's Vulkan backend refuses a device without shaderClipDistance unless told it isn't needed, and no Mali GPU
     // has it (Pixel 7's Mali-G710: "SDL_HINT_GPU_DRIVER vulkan unsupported!" at start). aurora's shaders never write
@@ -1556,6 +2227,7 @@ bool initialize(AuroraBackend auroraBackend) {
     Log.info("Graphics driver: {}{}{}", version, info != nullptr ? ", " : "", info != nullptr ? info : "");
   }
   read_device_fault_support(props);
+  read_vulkan_pipeline_cache(props);
   log_foreign_modules("now");
   if (g_backendName == "vulkan" || g_backendName == "direct3d12") {
     g_deviceFacts = g_backendName == "vulkan" ? read_vulkan_device_facts(g_adapterName)
@@ -1583,7 +2255,7 @@ bool initialize(AuroraBackend auroraBackend) {
       .surfaceFormat = SDL_GetGPUSwapchainTextureFormat(g_device, g_window),
       .surfaceWidth = size.native_fb_width,
       .surfaceHeight = size.native_fb_height,
-      .depthFormat = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+      .depthFormat = depth_format(gfx::outline::three_ds_on()),
       .msaaSamples = g_config.msaa,
       .textureAnisotropy = g_config.maxTextureAnisotropy,
       .maxTextureDimension2D = 16384,
@@ -1615,11 +2287,18 @@ void shutdown() {
   }
   g_CopyPipeline = {};
   g_PicturePipeline = {};
+  g_CrtPipeline = {};
+  g_LocalsPipeline = {};
+  release_locals_textures();
   g_frameBuffer = {};
   g_frameBufferResolved = {};
   g_depthBuffer = {};
   clear_present_source_override();
   release_surface();
+  {
+    std::lock_guard lock{g_vkPipelineCacheMutex};
+    g_vkPipelineCache = {};
+  }
   if (g_device != nullptr) {
     SDL_DestroyGPUDevice(g_device);
     g_device = nullptr;

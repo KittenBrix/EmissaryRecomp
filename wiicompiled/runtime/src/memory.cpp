@@ -403,11 +403,12 @@ void RefreshLeanStorePolicy() {
 // Correct guest code does load there: P+'s pad hook (0x800489F8) dereferences a pointer slot in sora_melee's bss
 // (0x80B84EB0) whenever it is >= 0x80000000, and while that module loads the slot holds the game's 0xCC heap fill, so
 // the hook reads 0xCCCCCD14 every frame until the module links (a few frames on Horizon, many on a Wii's disc).
-// Nothing else is mapped. A guest store there takes the checked path (RefreshLeanStorePolicy) and raises its
-// AccessViolation, as without the window. A guest load there faults and ends the process (so does a store the
-// translator proved to be a stack slot, which skips the policy byte); without the window the same access (no region
-// maps it) raised an AccessViolation, which is fatal from translated code as well. So a run that hits no fatal error
-// without the window touches only backed bytes with it.
+// The holes under the views a Wii's BATs map are read-only views of one object of zeros (BackLeanHoles): a guest load
+// there reads zero, as on Dolphin (Brawl Online bug report #838). Nothing else is mapped. A guest store outside the
+// regions takes the checked path (RefreshLeanStorePolicy) and raises its AccessViolation, as without the window. A
+// guest load elsewhere faults and ends the process (so does a store the translator proved to be a stack slot, which
+// skips the policy byte); without the window the same access (no region maps it) raised an AccessViolation, which is
+// fatal from translated code as well.
 uint64_t g_leanBackedBytes = 0;
 // The window's 64 KiB chunks already backed (aliased views share their backing): BackLeanWindow's, and MEM1's and its
 // mirrors' shared views (MapLeanBanks).
@@ -821,6 +822,67 @@ void MapLeanBanks(const std::vector<LeanBankCopies>& banks, uint8_t* window) {
 #endif
     }
 }
+
+// The window's holes under the views a Wii's BATs map read zero, as on Dolphin. Every address LeanLoadUnmapped lets
+// through (0x8, 0x9, 0xC, 0xD and the locked cache's 256 KiB at 0xE0000000) masks into [0, kLeanHoleEnd). Where no
+// bank lies there (guest_memory_map.h: past MEM1's four copies 0x08000000-0x0C000000, past the MMIO window
+// 0x0E000000-0x10000000, past MEM2's 80 MiB 0x15000000-0x20000000) nothing was backed, so a guest load faulted and ended
+// the process. Dolphin's MMU answers it with 0 (MMU.cpp ReadFromHardware, "Unable to resolve read address", a panic
+// Brawl Online never shows). R+'s Roxas loads through 0xD53EA989, 85 MiB into MEM2's uncached view, seconds into a
+// match (Brawl Online bug report #838: a spectator's recomp crashed there twice, guest pc 0x8072BC74, each time where
+// the players' own game had ended in a disconnect). The holes are views of one object of zeros (kLeanHoleObject),
+// read-only in every copy: 272 MiB of address space for 8 MiB of memory, of which only the pages a load touches are
+// ever made. Stores are unchanged: the store policy flags every page outside the regions (RefreshLeanStorePolicy), so a
+// store there takes the checked path and raises its AccessViolation as before, and the read-only views fault a store
+// that skips the policy. Horizon cannot map one object twice: there the holes stay unbacked, as before.
+constexpr uint64_t kLeanHoleEnd = 0x20040000u;
+constexpr uint64_t kLeanHoleObject = uint64_t{8} << 20;
+void BackLeanHoles(uint8_t* window) {
+    constexpr uint32_t kShift = MemoryInline::kLeanChunkShift;
+    struct Piece {
+        uint64_t offset, length;
+    };
+    std::vector<Piece> pieces;
+    for (uint64_t chunk = 0; chunk < (kLeanHoleEnd >> kShift);) {
+        if (g_leanChunkBacked[chunk] != 0) {
+            ++chunk;
+            continue;
+        }
+        const uint64_t first = chunk;
+        while (chunk < (kLeanHoleEnd >> kShift) && g_leanChunkBacked[chunk] == 0 &&
+               ((chunk + 1 - first) << kShift) <= kLeanHoleObject)
+            ++chunk;
+        pieces.push_back(Piece{first << kShift, (chunk - first) << kShift});
+    }
+    if (pieces.empty()) return;
+    std::vector<LeanWindow::View> views;
+    for (const Piece& piece : pieces) {
+        LeanWindow::View v[kLeanMaxViews];
+        const int n = LeanAliasViews(piece.offset, 0, piece.length, v);
+        views.insert(views.end(), v, v + n);
+    }
+    std::string error;
+    if (!LeanWindow::MapSharedViews(kLeanHoleObject, views.data(), static_cast<int>(views.size()), &error)) {
+        RT_LOG(RT_TAG_MEMORY) << "lean window: the holes stay unbacked (" << error
+                              << "): a load there ends the process where Dolphin reads 0" << std::endl;
+        return;
+    }
+    uint64_t bytes = 0;
+    for (const LeanWindow::View& view : views)
+        if (LeanWindow::Protect(view.at, view.length, false) != 0)
+            throw std::runtime_error("lean memory: could not make a hole of the window read-only");
+    for (const Piece& piece : pieces) {
+        std::memset(g_leanChunkBacked + (piece.offset >> kShift), 1, piece.length >> kShift);
+        bytes += piece.length;
+    }
+    // A load there reads zero, in the window and in every alias (the object is never written: every view is read-only).
+    for (const LeanWindow::View& view : views)
+        if (view.at[0] != 0 || view.at[view.length - 1] != 0)
+            throw std::runtime_error("lean memory: a hole of the window does not read zero");
+    RT_LOG(RT_TAG_MEMORY) << "lean window: " << (bytes >> 10) << " KiB of holes under the mapped views read zero ("
+                          << views.size() << " read-only views of one " << (kLeanHoleObject >> 20) << " MiB object)"
+                          << std::endl;
+}
 #endif
 
 template <typename T>
@@ -996,6 +1058,7 @@ void Memory::Init(const Config& config) {
     BrawlDirtyMemory::flatBase = reinterpret_cast<uintptr_t>(window);
     g_leanBankCopies = LeanBankLayout(config.regions);
     MapLeanBanks(g_leanBankCopies, window);
+    BackLeanHoles(window);
     // With the store view the JIT marks a store group's bytes once its leader's own store went through (jit_x64_mem.cpp):
     // the marks of a group's other bytes may lie past a region's slice (where that store then faults), and it finds the marks
     // from the unmasked address of a cached-view store, so a group starting below 0x80000000 marks up to 3 bytes below the

@@ -14,6 +14,7 @@
 #include "memory.h"
 #include "gx_guest_write.h"
 #include "ppc_runtime.h"
+#include "ppc_interpreter.h"
 #include "save_states.h"
 #include "gekkonet.h"
 #include "hle_stubs.h"
@@ -517,7 +518,7 @@ void UpdateSystem(CpuContext* ctx,GuestFunction update) {
     update(ctx);
 }
 
-void AnchorPads() {
+static void AnchorPadsNow() {
     // Brawl Online's core takes the pad thread's read (GameplayRollback's pads).
     // The pad thread's call of updateLow returns to 0x8002BA84 (P+'s own code at updateLow's end has
     // run): Dolphin's PadsOnPadRead and GprbPadThreadLoopHook, in that order.
@@ -537,6 +538,38 @@ void AnchorPads() {
     }
     auto pad=Read(0x805A0040);
     if (Memory::Contains(pad+0x34)) Memory::Write8(pad+0x34,Memory::Read8(pad+0x34)&~8u);
+}
+
+// The pad thread's loop (0x8002B9C4, gfPadSystem's thread) never returns: its translation runs for good once the
+// thread has started, so a mod's hook inside the loop would never run (a function whose code changed runs in the
+// interpreter from its next entry, MKW_GUEST_CODE_GUARD). P+ Training Mode hooks 0x8002BA84, right after this call,
+// for the player's own controllers while a replay plays (its takeover). Here the translated loop has stored every
+// register in ctx (it reloads them all after a call), so the loop goes on in the interpreter from the return address,
+// hook included, and does not come back while the thread runs.
+static void ContinuePatchedPadLoop() {
+    constexpr uint32_t kReturn = 0x8002BA84u, kOriginal = 0x881F0340u;  // lbz r0, 0x340(r31)
+    static thread_local bool interpreted = false;
+    CpuContext* const ctx = g_currentCpuContext;
+    if (interpreted || ctx == nullptr) return;
+    const uint32_t word = Memory::Read32(kReturn);
+    const uint32_t frame = ctx->gpr[1];
+    if (word == kOriginal || !Memory::Contains(frame + 0x34) || !PpcInterpreter::CanRun(kReturn)) return;
+    interpreted = true;
+    std::fprintf(stderr, "[runtime] pad thread: a mod changed its loop (0x%08X = %08X), the loop runs in the interpreter\n",
+                 kReturn, word);
+    const CpuContext atReturn = *ctx;
+    ctx->lr = Memory::Read32(frame + 0x34);  // the loop function's own return: the interpreter's run ends with it
+    PpcInterpreter::Run(ctx, kReturn);
+    // The loop's flag (0x340(r31)) was cleared and the function returned. The translation goes on after the call with
+    // the registers it had there: it reads the flag (clear), cancels the thread's alarm again (OSCancelAlarm of an
+    // alarm already cancelled does nothing) and returns.
+    *ctx = atReturn;
+    interpreted = false;
+}
+
+void AnchorPads(bool translatedCall) {
+    AnchorPadsNow();
+    if (translatedCall) ContinuePatchedPadLoop();
 }
 
 void WriteMatchSeeds(const char* seed,const char* when,bool serial=true) {
@@ -941,7 +974,7 @@ void RunLoop(CpuContext* ctx,GuestFunction gameProc) {
         const auto frame=Read(0x901812A4);
         if(melee && frame<10) session.sawMatchReset=true;
         if (!melee || !session.sawMatchReset || frame<session.start) {
-            if(session.live && crossplayStageSeen) AnchorPads();
+            if(session.live && crossplayStageSeen) AnchorPads(false);
             gameProc(ctx);
             if(session.live && crossplayStageSeen && melee && session.trace) {
                 std::fprintf(session.trace,"-1,%u,%08x,%08x,%08x,00000000,0,%08x,",
@@ -1041,7 +1074,7 @@ void RunLoop(CpuContext* ctx,GuestFunction gameProc) {
             g3dn::SetDrawSuppressed(light);
             {
                 ResimHide hide(hiddenAdvance && HideLevel()==1);
-                AnchorPads();gameProc(ctx);
+                AnchorPads(false);gameProc(ctx);
                 WaitForResourceLoads(ctx);
             }
             g3dn::SetDrawSuppressed(false);

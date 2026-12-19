@@ -25,6 +25,9 @@
 #include <pthread.h>
 #endif
 #include "g3d_native.h"
+#include "fighter_outline_runtime.h"
+#include <aurora/gfx.h>
+#include <dolphin/gx/GXAurora.h>
 #include "gx_guest_write.h"
 #include "memory.h"
 #include "runtime_log.h"
@@ -1435,6 +1438,7 @@ struct Job {
     std::vector<uint8_t> shadow;       // its Aurora register shadow
     uint32_t mxcsr = 0;                // its float environment (the HLE and Aurora convert floats)
     bool compiled = false;
+    FighterOutline::ModelState outline;
     // Nothing entered the command stream since the previous job's item (begin_deferred_job): the GX thread decodes
     // this job from the state the previous one left, which the worker's published-state mirrors describe, so it keeps
     // them (otherwise invalidated: every vertex descriptor, array and texture published again).
@@ -1545,8 +1549,16 @@ private:
                 GX_HLE_InvalidatePublishedState();
             }
             aurora::gx::worker::attach_deferred_job(job.aurora);
+            if (job.outline.character || job.outline.pass) {
+                job.outline.Emit();
+                FighterOutline::current.worldNormals = job.outline.worldNormals;
+            }
             g_nativeDraw = job.compiled;
             if (!Replay(job.rec, job.plans.data())) s_jobStats.failed.fetch_add(1, std::memory_order_relaxed);
+            if (job.outline.character || job.outline.pass) {
+                FighterOutline::ModelState{}.Emit();
+                FighterOutline::current.worldNormals.reset();
+            }
             g_nativeDraw = false;
             if (GXShadowDirtyState() != 0) {
                 GXShadowFlushDirty();
@@ -1836,6 +1848,7 @@ void RunNative(CpuContext* ctx, uint32_t mdl, bool compiled) {
                     job->rec.swap(s_rec);  // s_rec gets the slot's old buffer, cleared before the next recording
                     job->mxcsr = MkwGetHostFpControl();  // MXCSR or FPCR (the worker applies it)
                     job->compiled = compiled;
+                    job->outline = FighterOutline::current;
                     job->carry = carry;
                     s_jobStats.carried += carry;
                     job->aurora = aj;
@@ -2083,6 +2096,8 @@ struct Install {
 } s_install;
 
 }  // namespace
+
+bool IsDrawSuppressed() { return s_drawSuppressed.load(std::memory_order_relaxed); }
 
 void SetDrawSuppressed(bool suppressed) { s_drawSuppressed.store(suppressed, std::memory_order_relaxed); }
 }  // namespace g3dn

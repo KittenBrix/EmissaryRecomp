@@ -1,4 +1,5 @@
 ﻿#include "frame_interpolation.hpp"
+#include "../gfx/outline_state.hpp"
 
 #include "../internal.hpp"
 #include "aurora/gfx.h"
@@ -161,6 +162,12 @@ struct FrameTransformSnapshot {
   Mat3x4<float> position{};
   Mat3x4<float> normal{};
   uint16_t usedMatrixMask = 1;
+  struct OutlineNormals {
+    OutlineNormalMatrices matrices;
+    uint16_t validMask;
+    uint32_t currentSlot;
+  };
+  std::shared_ptr<const OutlineNormals> outlineNormals;
   struct IndexedMatrices {
     std::array<Mat3x4<float>, MaxPnMtx> position{};
     std::array<Mat3x4<float>, MaxPnMtx> normal{};
@@ -207,6 +214,8 @@ struct PendingUniformInterpolation {
   uint32_t numerator = 0;
   uint32_t denominator = 1;
   bool indexedMatrices = false;
+  uint8_t* outlineData = nullptr;
+  bool outlineAbsoluteSlots = true;
   bool arrival = false;  // Predict's arrival copy: the frame itself plus its glide offset
 };
 
@@ -602,6 +611,7 @@ struct PreparedAffinePair {
 struct PreparedTransformInterpolation {
   size_t nonIndexedPairOffset = kNoPreparedPair;
   std::array<size_t, MaxPnMtx> indexedPairOffsets{};
+  std::array<size_t, MaxPnMtx> outlinePairOffsets{};
   // Previous-frame entry the projection interpolates from. For a draw that borrowed
   // its matrices from a sibling, that is the sibling's partner.
   size_t previousProjectionEntry = kNoPreparedPair;
@@ -609,6 +619,7 @@ struct PreparedTransformInterpolation {
 
   PreparedTransformInterpolation() {
     indexedPairOffsets.fill(kNoPreparedPair);
+    outlinePairOffsets.fill(kNoPreparedPair);
   }
 };
 
@@ -1082,12 +1093,23 @@ void report_presentation_health(uint32_t reasons) noexcept {
                   "could not show their inserted frames on time (frame late %u, inserted frame late %u, dropped for a "
                   "newer frame %u, presenter behind %u)",
                   s_reasonCounts[0], s_reasonCounts[1], s_reasonCounts[2], s_reasonCounts[3]);
-    std::fill(std::begin(s_reasonCounts), std::end(s_reasonCounts), 0u);
   }
   // A quarter of a second's frames, not a tenth: the frames here are on time (the game's schedule holds them), only
   // some inserted frames missed theirs, and a lower count costs every frame. Never below one inserted frame (120 at
-  // 240): no inserted frames at all is the 60 Hz picture this is meant to keep away.
-  pacing_window_step(late, maximumSamples, what, 25, std::min<uint32_t>(1, maximumSamples));
+  // 240): no inserted frames at all is the 60 Hz picture this is meant to keep away. Except when the presenter's queue
+  // overflowed in a quarter of the window's frames: then the GPU can't draw even the game's own pictures with one
+  // inserted frame each, and that also holds the game back. Bug report #682 (RTX 2070, 3x with MSAA 4x on a 4K screen,
+  // 180, Combo Mode's Edo Town, ~900 KB of GX a frame): every present waited 17-36 ms for a swapchain image, the
+  // presenter dropped 40-100 jobs a second at one inserted frame for half a minute, the game ran at 52-54 frames a
+  // second and the sound skipped; the floor held it at one.
+  uint32_t floorSamples = std::min<uint32_t>(1, maximumSamples);
+  if (s_pacingWindowFrames.load(std::memory_order_acquire) + 1 >= kPacingWindowFrames) {
+    if (s_reasonCounts[3] * 100u >= kPacingWindowFrames * 25u) floorSamples = 0;
+    std::fill(std::begin(s_reasonCounts), std::end(s_reasonCounts), 0u);
+  } else if (g_pacingExempt.load(std::memory_order_acquire)) {
+    std::fill(std::begin(s_reasonCounts), std::end(s_reasonCounts), 0u);
+  }
+  pacing_window_step(late, maximumSamples, what, 25, floorSamples);
 }
 
 void begin_frame_interpolation() noexcept {
@@ -1533,6 +1555,30 @@ void finalize_frame_interpolation() noexcept {
       return pairOffset;
     };
 
+    const auto prepareOutlinePair = [&](const FrameTransformSnapshot& previous, size_t previousSlot,
+                                        const FrameTransformSnapshot& current, size_t currentSlot, bool indexed) {
+      const bool previousValid = previousSlot < MaxPnMtx && previous.outlineNormals &&
+                                 (previous.outlineNormals->validMask & (1u << previousSlot)) != 0;
+      const bool currentValid = currentSlot < MaxPnMtx && current.outlineNormals &&
+                                (current.outlineNormals->validMask & (1u << currentSlot)) != 0;
+      if (!previousValid && !currentValid)
+        return kNoPreparedPair;
+      const size_t offset = preparedPairs.size();
+      PreparedAffinePair pair{};
+      if (previousValid && currentValid) {
+        const auto matrix = [](const std::array<float, 9>& values) {
+          return Mat3x4<float>{{values[0], values[1], values[2], 0.f},
+                               {values[3], values[4], values[5], 0.f},
+                               {values[6], values[7], values[8], 0.f}};
+        };
+        const auto a = matrix(previous.outlineNormals->matrices[previousSlot]);
+        const auto b = matrix(current.outlineNormals->matrices[currentSlot]);
+        pair = indexed ? prepare_indexed_pair(a, b) : prepare_affine_pair(a, b);
+      }
+      preparedPairs.push_back(pair);
+      return offset;
+    };
+
     // Content-keyed palette pairing: a mesh split across draws repeats bone matrices byte
     // for byte, so a chunk with no partner of its own can borrow a sibling's.
     static std::vector<int32_t> paletteDrawIndex; // draw -> compact palette index
@@ -1556,6 +1602,8 @@ void finalize_frame_interpolation() noexcept {
     struct ResolvedSlot {
       const Mat3x4<float>* position = nullptr;
       const Mat3x4<float>* normal = nullptr;
+      const FrameTransformSnapshot* source = nullptr;
+      uint32_t sourceSlot = 0;
     };
     static std::vector<PaletteSlotKey> paletteSlotKeys;
     static std::vector<ResolvedSlot> resolvedSlots;
@@ -1616,6 +1664,7 @@ void finalize_frame_interpolation() noexcept {
       // disagree had different matrices last frame that are equal now (see below).
       const Mat3x4<float>* sourcePosition = nullptr;
       const Mat3x4<float>* sourceNormal = nullptr;
+      uint32_t sourceSlot = 0;
       size_t sourceEntry = kNoPreparedPair;
       HashType sourceHash = 0;
       bool ambiguous = false;
@@ -1639,6 +1688,7 @@ void finalize_frame_interpolation() noexcept {
           sourceNormal = &previous.indexedMatrices->normal[slot];
           sourceHash = candidateHash;
           sourceEntry = previousIndex;
+          sourceSlot = slot;
         } else if (candidateHash != sourceHash) {
           ambiguous = true;
         }
@@ -1664,7 +1714,8 @@ void finalize_frame_interpolation() noexcept {
             continue;
           }
           resolvedSlots[static_cast<size_t>(key.palette) * MaxPnMtx + key.slot] = {
-              &previous.indexedMatrices->position[key.slot], &previous.indexedMatrices->normal[key.slot]};
+              &previous.indexedMatrices->position[key.slot], &previous.indexedMatrices->normal[key.slot], &previous,
+              key.slot};
           if (resolvedProjectionEntry[key.palette] == kNoPreparedPair) {
             resolvedProjectionEntry[key.palette] = previousIndex;
           }
@@ -1678,8 +1729,8 @@ void finalize_frame_interpolation() noexcept {
       }
       for (size_t keyIndex = runStart; keyIndex < runEnd; ++keyIndex) {
         const auto& key = paletteSlotKeys[keyIndex];
-        resolvedSlots[static_cast<size_t>(key.palette) * MaxPnMtx + key.slot] = {sourcePosition,
-                                                                                sourceNormal};
+        resolvedSlots[static_cast<size_t>(key.palette) * MaxPnMtx + key.slot] = {
+            sourcePosition, sourceNormal, &s_previousFrameTransforms[sourceEntry].transform, sourceSlot};
         if (resolvedProjectionEntry[key.palette] == kNoPreparedPair) {
           resolvedProjectionEntry[key.palette] = sourceEntry;
         }
@@ -1718,6 +1769,12 @@ void finalize_frame_interpolation() noexcept {
               appendPreparedPair(*resolved.position, current.indexedMatrices->position[slot],
                                  *resolved.normal, current.indexedMatrices->normal[slot], true);
           prepared.indexedPairOffsets[slot] = pairOffset;
+          const size_t outlinePair = prepareOutlinePair(*resolved.source, resolved.sourceSlot, current, slot, true);
+          prepared.outlinePairOffsets[slot] = outlinePair;
+          if (outlinePair != kNoPreparedPair && !preparedPairs[outlinePair].valid) {
+            allSlotsValid = false;
+            break;
+          }
           if (!preparedPairs[pairOffset].valid || !preparedPairs[pairOffset + 1].valid) {
             allSlotsValid = false;
             break;
@@ -1733,6 +1790,14 @@ void finalize_frame_interpolation() noexcept {
         prepared.previousProjectionEntry = previousTransformIndex;
         prepared.nonIndexedPairOffset = appendPreparedPair(
             previous.position, current.position, previous.normal, current.normal, false);
+        const size_t previousSlot = previous.outlineNormals ? previous.outlineNormals->currentSlot : 0;
+        const size_t currentSlot = current.outlineNormals ? current.outlineNormals->currentSlot : 0;
+        const size_t outlinePair = prepareOutlinePair(previous, previousSlot, current, currentSlot, false);
+        prepared.outlinePairOffsets[task.currentMatrix] = outlinePair;
+        if (outlinePair != kNoPreparedPair && !preparedPairs[outlinePair].valid) {
+          preparedPairs[prepared.nonIndexedPairOffset].valid = false;
+          preparedPairs[prepared.nonIndexedPairOffset + 1].valid = false;
+        }
       }
     }
 
@@ -2028,6 +2093,20 @@ void finalize_frame_interpolation() noexcept {
       const auto& current = s_currentFrameTransforms[task.currentTransformIndex].transform;
       std::memcpy(task.uniformData, task.sourceUniformData, task.uniformSize);
       const auto& prepared = preparedTransforms[task.currentTransformIndex];
+      const auto writeOutlineSlot = [&](size_t shaderSlot, size_t pairOffset, float weight) {
+        if (!task.outlineData || pairOffset == kNoPreparedPair)
+          return;
+        Mat3x4<float> matrix{};
+        if (!evaluate_affine_pair(preparedPairs[pairOffset], weight, matrix))
+          return;
+        const size_t slot = task.outlineAbsoluteSlots ? shaderSlot : 0;
+        std::array<float, 9> values{};
+        const std::array rows{matrix.m0, matrix.m1, matrix.m2};
+        for (size_t i = 0; i < 3; ++i)
+          for (size_t j = 0; j < 3; ++j)
+            values[i * 3 + j] = rows[i][j];
+        std::memcpy(task.outlineData + slot * sizeof(values), values.data(), sizeof(values));
+      };
       if (predicts) {
         // Held draws keep the frame's own uniforms (the copy above) in every slot.
         if (predictHold[task.currentTransformIndex] != 0) {
@@ -2070,6 +2149,8 @@ void finalize_frame_interpolation() noexcept {
             Mat3x4<float> normal{};
             evaluate_affine_pair(preparedPairs[pairOffset], 1.0f + t, position);
             evaluate_affine_pair(preparedPairs[pairOffset + 1], 1.0f + t, normal);
+            if (preparedPairs[pairOffset].valid)
+              writeOutlineSlot(currentIndex, prepared.outlinePairOffsets[currentIndex], 1.0f + t);
             std::memcpy(task.uniformData + task.normalOffset + currentIndex * sizeof(Mat3x4<float>), &normal,
                         sizeof(normal));
           }
@@ -2118,6 +2199,8 @@ void finalize_frame_interpolation() noexcept {
         Mat3x4<float> interpolatedNormal{};
         evaluate_affine_pair(preparedPairs[pairOffset], weight, interpolatedPosition);
         evaluate_affine_pair(preparedPairs[pairOffset + 1], weight, interpolatedNormal);
+        if (preparedPairs[pairOffset].valid)
+          writeOutlineSlot(currentIndex, prepared.outlinePairOffsets[currentIndex], weight);
         std::memcpy(task.uniformData + task.positionOffset + currentIndex * sizeof(Mat3x4<float>),
                     &interpolatedPosition, sizeof(interpolatedPosition));
         std::memcpy(task.uniformData + task.normalOffset + currentIndex * sizeof(Mat3x4<float>),
@@ -2216,6 +2299,37 @@ bool frame_interpolation_replay_safe() noexcept {
   return s_frameInterpolationReplaySafe.load(std::memory_order_acquire);
 }
 
+void record_outline_normal_interpolation(const OutlineNormalMatrices& matrices, uint16_t validMask,
+                                         bool absoluteSlots, const OutlineNormalBuffers& buffers) noexcept {
+  if (s_currentFrameTransforms.empty())
+    return;
+  const size_t index = s_currentFrameTransforms.size() - 1;
+  auto& snapshot = s_currentFrameTransforms[index].transform;
+  snapshot.outlineNormals = std::make_shared<FrameTransformSnapshot::OutlineNormals>(
+      FrameTransformSnapshot::OutlineNormals{matrices, validMask, g_gxState.currentPnMtx});
+  if (snapshot.indexedMatrices) {
+    for (size_t slot = 0; slot < MaxPnMtx; ++slot) {
+      if ((snapshot.usedMatrixMask & validMask & (1u << slot)) != 0)
+        snapshot.indexedMatrices->slotHash[slot] =
+            xxh3_hash_s(matrices[slot].data(), sizeof(matrices[slot]), snapshot.indexedMatrices->slotHash[slot]);
+    }
+  }
+  // Pending tasks for this draw are contiguous at the end of the list. Their
+  // storage pointers are dropped with the uniform pointers before staging rotates.
+  for (auto it = s_pendingUniformInterpolations.rbegin(); it != s_pendingUniformInterpolations.rend(); ++it) {
+    if (it->currentTransformIndex != index)
+      break;
+    auto* buffer = buffers[it->numerator - 1];
+    if (!buffer)
+      continue;
+    std::memcpy(buffer, matrices.data(), sizeof(matrices));
+    if (!absoluteSlots && g_gxState.currentPnMtx < MaxPnMtx)
+      std::memcpy(buffer, matrices[g_gxState.currentPnMtx].data(), sizeof(matrices[0]));
+    it->outlineData = buffer;
+    it->outlineAbsoluteSlots = absoluteSlots;
+  }
+}
+
 void extend_interpolation_draw(uint16_t usedPnMtxMask) noexcept {
   if (s_currentFrameTransforms.empty()) {
     return;
@@ -2239,6 +2353,10 @@ void extend_interpolation_draw(uint16_t usedPnMtxMask) noexcept {
     snapshot.indexedMatrices->slotHash[slot] =
         xxh3_hash_s(&g_gxState.pnMtx[slot].pos, sizeof(Mat3x4<float>),
                     xxh3_hash_s(&g_gxState.pnMtx[slot].nrm, sizeof(Mat3x4<float>)));
+    if (snapshot.outlineNormals && (snapshot.outlineNormals->validMask & (1u << slot)) != 0)
+      snapshot.indexedMatrices->slotHash[slot] =
+          xxh3_hash_s(snapshot.outlineNormals->matrices[slot].data(), sizeof(snapshot.outlineNormals->matrices[slot]),
+                      snapshot.indexedMatrices->slotHash[slot]);
   }
   snapshot.usedMatrixMask |= addedSlots;
 }

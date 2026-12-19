@@ -17,6 +17,8 @@
 #include <io.h>
 #else
 #include <cerrno>
+#include <ctime>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -75,6 +77,13 @@ public:
         TerminateProcess(GetCurrentProcess(), EXIT_FAILURE);
         std::_Exit(EXIT_FAILURE);
 #else
+        // The same wait for the transcript's pipe as on Windows (Brawl Online bug report #654: a Linux crash
+        // left console.log without its report).
+        struct stat err {};
+        if (fstat(STDERR_FILENO, &err) == 0 && S_ISFIFO(err.st_mode)) {
+            timespec wait{0, 250 * 1000 * 1000};
+            while (nanosleep(&wait, &wait) != 0 && errno == EINTR) {}
+        }
         // The runtime's abort handler also exits with failure. Preserve that
         // outcome without calling handlers, flushing streams or creating a core.
         std::_Exit(EXIT_FAILURE);

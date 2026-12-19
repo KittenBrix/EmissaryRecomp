@@ -310,7 +310,7 @@ bool DiscardStaleSafeTemp(const std::filesystem::path& tempPath) {
     return false;
 }
 
-// Retire a handle: flush writable handles all the way to disk and, when the handle is a
+// Retire a handle: flush handles written through (FileHandle::written) all the way to disk and, when the handle is a
 // shadow, atomically publish it over its commit target. On any failure the shadow is
 // dropped and the original is left exactly as it was, and the error is returned so the
 // guest's close call fails instead of silently reporting success.
@@ -318,7 +318,7 @@ int32_t CommitAndCloseFd(const char* who, int32_t fd, bool missingFdIsError) {
     std::filesystem::path tempPath;
     std::filesystem::path commitPath;
     FILE* file = nullptr;
-    int32_t mode = 0;
+    bool written = false;
 
     {
         std::lock_guard<std::mutex> lock(g_fdMutex);
@@ -333,16 +333,17 @@ int32_t CommitAndCloseFd(const char* who, int32_t fd, bool missingFdIsError) {
         tempPath = it->second.path;
         commitPath = it->second.safeCommitPath;
         file = it->second.file;
-        mode = it->second.mode;
+        written = it->second.written;
         g_fileHandles.erase(it);
     }
 
     const bool needsCommit = !commitPath.empty();
-    const bool writable = needsCommit || mode >= 2;
+    const bool changed = needsCommit || written;
 
-    // Only writable handles get the fsync: _commit/FlushFileBuffers fails on a handle that
-    // was opened read-only.
-    const bool flushed = writable ? FlushFileToDisk(file) : true;
+    // Only a handle that changed the file gets the fsync: _commit/FlushFileBuffers fails on a
+    // handle that was opened read-only, and on a read/write handle that only read it still
+    // waits for the drive, on the game's thread (bug report #768: 16 s).
+    const bool flushed = changed ? FlushFileToDisk(file) : true;
     if (file) {
         std::fclose(file);
     }

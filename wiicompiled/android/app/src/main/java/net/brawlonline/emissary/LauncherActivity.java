@@ -7,7 +7,9 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
+import android.content.ComponentCallbacks2;
 import android.webkit.ConsoleMessage;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -17,6 +19,7 @@ import android.webkit.WebViewClient;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
@@ -70,6 +73,7 @@ public final class LauncherActivity extends Activity {
     static final String TAG = "BrawlOnlineLauncher";
     /** The page's origin: an https one, so the page has localStorage and a secure context. */
     static final String ORIGIN = "https://launcher.emissary.android";
+    static final String GAME_ASSET_PATH = "/game-asset/";
 
     private WebView webView;
     private LauncherBridge bridge;
@@ -110,14 +114,30 @@ public final class LauncherActivity extends Activity {
             public boolean onConsoleMessage(ConsoleMessage message) {
                 final String line = message.message() + " (" + message.sourceId() + ":" + message.lineNumber() + ")";
                 switch (message.messageLevel()) {
-                    case ERROR: Log.e(TAG, line); break;
-                    case WARNING: Log.w(TAG, line); break;
-                    default: Log.i(TAG, line); break;
+                    case ERROR: Log.e(TAG, line); LauncherLog.add(LauncherActivity.this, 'E', line); break;
+                    case WARNING: Log.w(TAG, line); LauncherLog.add(LauncherActivity.this, 'W', line); break;
+                    default: Log.i(TAG, line); LauncherLog.add(LauncherActivity.this, 'I', line); break;
                 }
                 return true;
             }
         });
+        // The page's renderer is its own process: while the launcher is hidden (a game on screen) Android may end it
+        // to give the game its memory, as it may when it crashes. Unhandled, Android ends the app with it (Android 8
+        // and newer); onRenderProcessGone below starts the launcher again instead.
+        webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                Log.w(TAG, "the launcher page's renderer " + (detail.didCrash() ? "crashed" : "was ended for memory")
+                        + " (priority " + detail.rendererPriorityAtExit() + "): starting the page again");
+                if (view == webView) {
+                    webView = null;  // nothing of the gone page is saved (onSaveInstanceState): the page loads afresh
+                    view.destroy();
+                    recreate();
+                }
+                return true;
+            }
+
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return serveAsset(request.getUrl());
@@ -138,10 +158,9 @@ public final class LauncherActivity extends Activity {
         });
         setContentView(webView);
         update = new AppUpdate(this);
-        if (savedInstanceState == null) {
+        // Nothing to restore (a first start, or the page started again after its renderer went): the page itself.
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(ORIGIN + "/index.html");
-        } else {
-            webView.restoreState(savedInstanceState);
         }
     }
 
@@ -186,6 +205,17 @@ public final class LauncherActivity extends Activity {
         if (path == null || path.isEmpty() || path.equals("/")) path = "/index.html";
         final String ext = path.contains(".") ? path.substring(path.lastIndexOf('.') + 1).toLowerCase() : "";
         final String type = TYPES.containsKey(ext) ? TYPES.get(ext) : "application/octet-stream";
+        // The stock icons taken off the player's disc (StockIcons), where the Android build's GAME_ASSET_BASE_URL
+        // (game_assets/types.ts) points.
+        if (path.startsWith(GAME_ASSET_PATH)) {
+            final File file = StockIcons.file(this, path.substring(GAME_ASSET_PATH.length()));
+            if (file == null) return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null);
+            try {
+                return new WebResourceResponse(type, null, new java.io.FileInputStream(file));
+            } catch (IOException e) {
+                return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", null, null);
+            }
+        }
         try {
             final InputStream in = getAssets().open("launcher" + path);
             final WebResourceResponse response = new WebResourceResponse(type, "utf-8", in);
@@ -238,6 +268,19 @@ public final class LauncherActivity extends Activity {
         if (controller != null) {
             controller.hide(WindowInsets.Type.systemBars());
             controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        }
+    }
+
+    /**
+     * Android short of memory with the launcher hidden (a game on screen): the page's in-memory cache goes (its files
+     * are the APK's, read again when it shows), so the game keeps more of it.
+     */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && webView != null) {
+            webView.clearCache(false);
+            Log.i(TAG, "memory trim " + level + ": the launcher page's memory cache cleared");
         }
     }
 

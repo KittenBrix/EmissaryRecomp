@@ -8,7 +8,7 @@
 // Each presented frame reports the game thread's work: from the end of the previous present to the start of this one's
 // pacing, less the time the deterministic clock slept inside it (det_clock.cpp, the online match's pacing). API 33
 // (Android 13): looked up at run time, as the app runs from API 30. BRAWL_PERF_HINT=0: no session; =log: also log the
-// reported work every 600 frames.
+// reported work every 600 frames; =game: the game thread alone in the session (else Aurora's worker threads too).
 #if defined(__ANDROID__)
 
 #include "android_perf_hint.h"
@@ -20,6 +20,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+extern "C" int aurora_worker_tids(int32_t* out, int max);  // aurora.cpp: its worker threads' kernel ids
 
 namespace AndroidPerfHint {
 namespace {
@@ -54,14 +56,26 @@ bool Open(int64_t targetNs) {
     }
     void* manager = g_api.getManager();
     if (!manager) return false;
-    const int32_t tid = static_cast<int32_t>(gettid());
-    g_session = g_api.createSession(manager, &tid, 1, targetNs);
+    // The game thread, and Aurora's GX, frame and present threads (aurora_worker_tids): the game thread waits on them
+    // at every rollback's state load (aurora_gx_sync) and for each frame, so left on slow cores at low clocks they make
+    // its frame late as surely as its own work does. BRAWL_PERF_HINT=game: the game thread alone, as before.
+    int32_t tids[4] = {static_cast<int32_t>(gettid())};
+    size_t count = 1;
+    const char* env = std::getenv("BRAWL_PERF_HINT");
+    if (!(env && std::strcmp(env, "game") == 0)) count += static_cast<size_t>(aurora_worker_tids(tids + 1, 3));
+    g_session = g_api.createSession(manager, tids, count, targetNs);
+    if (!g_session && count > 1) {
+        std::fprintf(stderr, "[perf-hint] the device refused %zu threads; the game thread alone\n", count);
+        count = 1;
+        g_session = g_api.createSession(manager, tids, count, targetNs);
+    }
     if (!g_session) {
         std::fprintf(stderr, "[perf-hint] the device refused a hint session\n");
         return false;
     }
     g_targetNs = targetNs;
-    std::fprintf(stderr, "[perf-hint] session for the game thread (tid %d), target %.2f ms\n", tid, targetNs / 1e6);
+    std::fprintf(stderr, "[perf-hint] session for %zu threads (game tid %d), target %.2f ms\n", count, tids[0],
+                 targetNs / 1e6);
     return true;
 }
 }  // namespace

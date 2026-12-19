@@ -5,8 +5,8 @@
 // writes its register, then an update form writes rA; a store that leaves the lean window's fast path (the policy byte of
 // its first byte's 4 KiB page is set: MMIO, guarded code in the page or the next (unless head-open), anything outside the guest regions) calls the same routine the
 // interpreter's FlatWriteN ends in for such a chunk, before rA is written, so an access violation it throws leaves rA as
-// it was. A guest access is [r12 + (ea & kLeanMask)] (memory_access.h): loads are the test of the address's top bit (one
-// below 0x80000000 reads 0 in cold code, GuestLoadUnmapped), and, load, byte swap; stores are the policy test, the
+// it was. A guest access is [r12 + (ea & kLeanMask)] (memory_access.h): loads are the tests of the address's top bits (one
+// no BAT maps reads 0 in cold code, GuestLoadUnmapped), and, load, byte swap; stores are the policy test, the
 // swapped bytes, then the dirty marks (LeanTryStore's 16-bit pair).
 //
 // Registers inside an op: eax holds the effective address, ecx its canonical form (ea & kLeanMask), edx the value (host
@@ -361,7 +361,7 @@ uint32_t SubnormalSingle(uint64_t bits) noexcept {
 uint32_t PsqLoad(Frame* f, uint32_t ea, uint32_t packed) noexcept {
     try {
         const uint32_t wi = packed >> 8;
-        SetPaired(*f, packed & 0xFFu, GuestPsqL(ea, wi >> 3, wi & 7u));  // 0 below 0x80000000 (GuestLoadUnmapped)
+        SetPaired(*f, packed & 0xFFu, GuestPsqL(ea, wi >> 3, wi & 7u));  // 0 where no BAT maps (GuestLoadUnmapped)
         JitNoteEpoch();
         return 0;
     } catch (...) {
@@ -591,18 +591,39 @@ void Resolve(Xbyak::CodeGenerator& a, Patch p) {
 uint32_t Here(Xbyak::CodeGenerator& a) { return static_cast<uint32_t>(a.getSize()); }
 void JmpTo(Xbyak::CodeGenerator& a, uint32_t offset) { a.jmp(static_cast<const void*>(a.getCode() + offset), CG::T_NEAR); }
 
-// A load below 0x80000000 reads 0, as the interpreter's (GuestLoadUnmapped, ppc_interpreter_internal.h): with the effective
-// address in eax, the jump to cold code that writes 0 where the load's value goes and comes back after the load.
-Patch EmitUnmappedLoadTest(Xbyak::CodeGenerator& a) {
+// A load no BAT maps reads 0, as the interpreter's (GuestLoadUnmapped, ppc_interpreter_internal.h): with the effective
+// address in eax, the jumps to cold code that writes 0 where the load's value goes and comes back after the load. Mapped
+// is 1x0 in the top three bits (0x8, 0x9, 0xC, 0xD): bit 31 clear (below 0x80000000) is one jump, bit 29 set (0xA, 0xB,
+// 0xE, 0xF) the other, which the cold code sends back to the load for the locked cache (0xE0000000, 256 KiB).
+struct UnmappedLoadTest {
+    Patch low, high;
+    uint32_t load;  // the load, after the two tests
+};
+UnmappedLoadTest EmitUnmappedLoadTest(Xbyak::CodeGenerator& a) {
+    UnmappedLoadTest t;
     a.test(eax, eax);
-    return EmitJcc(a, kNs);
+    t.low = EmitJcc(a, kNs);
+    a.test(eax, 0x20000000u);
+    t.high = EmitJcc(a, kNe);
+    t.load = Here(a);
+    return t;
+}
+// In cold code: the locked cache back to the load, and from here on both jumps' unmapped addresses (only flags change).
+void ResolveUnmappedLoad(Xbyak::CodeGenerator& a, const UnmappedLoadTest& t) {
+    Resolve(a, t.high);
+    a.cmp(eax, 0xE0000000u);
+    const Patch below = EmitJcc(a, kB);
+    a.cmp(eax, 0xE0040000u);
+    a.jb(static_cast<const void*>(a.getCode() + t.load));  // near, as JmpTo
+    Resolve(a, below);
+    Resolve(a, t.low);
 }
 struct UnmappedLoadCold {
-    Patch low;
+    UnmappedLoadTest test;
     uint32_t join;
     int reg;  // the 32-bit register the load writes (zeroing it clears its upper half too)
     void operator()(BlockEmitter& e) const {
-        Resolve(e.a, low);
+        ResolveUnmappedLoad(e.a, test);
         const Xbyak::Reg32 r(reg);
         e.a.xor_(r, r);
         JmpTo(e.a, join);
@@ -1318,7 +1339,7 @@ uint32_t EmitIntLoad(BlockEmitter& e, const Op& o, const Shape& s) {
     Xbyak::Reg32 dst = edx;
     if (cached) dst = e.WriteGpr(o.d, keep);
     else e.DropGpr(o.d);
-    const Patch low = EmitUnmappedLoadTest(a);
+    const UnmappedLoadTest low = EmitUnmappedLoadTest(a);
     EmitLoadSwappedAt(a, s.width, dst, at, s.reverse);
     const uint32_t join = Here(a);
     if (s.sign) a.movsx(dst, dst.cvt16());
@@ -1368,13 +1389,13 @@ uint32_t EmitIntStore(BlockEmitter& e, const Op& o, const Shape& s, bool fromFpr
 
 // lmw: one load per register (unrolled), each as FlatRead32 at ea + 4 * k. The words lie in the lean window one after
 // the other (the last 128 bytes below the window's top are unbacked, the first word faults there as in the interpreter).
-// lmw below 0x80000000: every register it loads reads 0 (GuestLoadUnmapped); the cache is flushed, so in memory.
+// lmw at an address no BAT maps: every register it loads reads 0 (GuestLoadUnmapped); the cache is flushed, so in memory.
 struct LmwUnmappedCold {
-    Patch low;
+    UnmappedLoadTest low;
     uint32_t join;
     uint8_t d;
     void operator()(BlockEmitter& e) const {
-        Resolve(e.a, low);
+        ResolveUnmappedLoad(e.a, low);
         for (uint32_t k = d; k < 32; ++k) e.a.mov(e.Gpr(k), 0);
         JmpTo(e.a, join);
     }
@@ -1389,7 +1410,7 @@ uint32_t EmitLmw(BlockEmitter& e, const Op& o) {
     if (LeanWindow::g_aliased) first = AliasedAtEax();
     else EmitCanonical(e);
     e.FlushAllGprs();
-    const Patch low = EmitUnmappedLoadTest(a);
+    const UnmappedLoadTest low = EmitUnmappedLoadTest(a);
     for (uint32_t k = o.d; k < 32; ++k) {
         const Xbyak::RegExp at = first + static_cast<int>(4 * (k - o.d));
 #if defined(__MOVBE__)
@@ -1542,9 +1563,9 @@ Xbyak::RegExp EmitFloatLoadAddress(BlockEmitter& e, const Op& o, bool indexed, b
     return kLean + rcx;
 }
 
-// A float load's bytes into edx (rdx for 8), or 0 for an address below 0x80000000 (GuestLoadUnmapped).
+// A float load's bytes into edx (rdx for 8), or 0 for an address no BAT maps (GuestLoadUnmapped).
 void EmitFloatLoad(BlockEmitter& e, unsigned width, const Xbyak::RegExp& at) {
-    const Patch low = EmitUnmappedLoadTest(e.a);
+    const UnmappedLoadTest low = EmitUnmappedLoadTest(e.a);
     EmitLoadSwappedAt(e.a, width, edx, at);
     e.Cold(UnmappedLoadCold{low, Here(e.a), edx.getIdx()});
 }
@@ -1742,7 +1763,8 @@ uint32_t EmitStf(BlockEmitter& e, const Op& o, bool single, bool update, bool in
 // psq_l: the float GQR (the test PPC_PsqLInline makes) is native; any other state calls PPC_PsqL in a shim. Both shims write
 // the destination in memory.
 struct PsqLCold {
-    Patch generic, quiet, low;
+    Patch generic, quiet;
+    UnmappedLoadTest low;
     uint32_t join, pcIndex, imm;
     uint8_t d, b, ra;
     bool update, hasQuiet;
@@ -1759,8 +1781,8 @@ struct PsqLCold {
             if (update) EmitRebuildEa(a, e, ra, imm);
             JmpTo(a, join);
         }
+        ResolveUnmappedLoad(a, low);  // the locked cache back to the load; the others to the shim with the generic forms
         Resolve(a, generic);
-        Resolve(a, low);
         e.EmitFlushSnapshot(snap);
         e.StorePc(pcIndex);
         e.CallHelper(&PsqLoad, kFrame, eax, static_cast<uint32_t>(d) | (static_cast<uint32_t>(b) << 8));
@@ -1781,7 +1803,7 @@ uint32_t EmitPsqL(BlockEmitter& e, const Op& o, bool update) {
     if (w == 0) a.test(e.Gqr(i), 0xFFFF0000u);  // type 0 and load scale 0
     else a.test(e.Gqr(i), 0x00070000u);         // type 0
     cold.generic = EmitJcc(a, kNe);
-    cold.low = EmitUnmappedLoadTest(a);  // below 0x80000000: the shim's GuestPsqL (the lanes of zero bytes)
+    cold.low = EmitUnmappedLoadTest(a);  // no BAT maps it: the shim's GuestPsqL (the lanes of zero bytes)
     // the bytes at eax unmasked in the aliased view (EmitAliasedAddress), else at the canonical address
     Xbyak::RegExp at = kLean + rcx;
     if (LeanWindow::g_aliased) at = kLean + rax + (LeanWindow::g_storeView ? static_cast<int>(LeanWindow::kStoreViewOffset) : 0);

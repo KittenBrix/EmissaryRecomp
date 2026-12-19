@@ -31,6 +31,8 @@
 #include "BrawlOnline/UI/OnlineChatUI.h"
 #include "BrawlOnline/UI/ReplayOverlayUI.h"
 #include "BrawlOnline/UI/Style.h"
+#include "Core/Rollback/ReplayPlayback.h"
+#include "audio_backend.h"
 #include "Common/CommonPaths.h"
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
@@ -212,6 +214,8 @@ void CoreUiStart() {
     hooks.make_image = [](const std::string& path) { return PngImage(path); };
     hooks.card_mark = File::GetSysDirectory() + RESOURCES_DIR DIR_SEP "emissary_mask.png";
     hooks.show_messages = [] { return Config::Get(OSD_MESSAGES); };
+    // The click that focuses the window does not pause a replay (the overlay's).
+    hooks.window_focused = [] { return aurora_window_focused(); };
     // The chat box has the keyboard: Dolphin's controls' keyboard and mouse rest (OnlineChatUI calls it every frame).
     hooks.block_keyboard_mouse = [](bool blocked) { DolphinControlsBlockKeyboardMouse(blocked); };
     hooks.message_added = [](std::string_view text, u32 ms, u32 argb) {
@@ -231,25 +235,49 @@ void CoreUiDraw(float top) {
     // A replay or a watched game (the launcher's playback, BRAWL_ONLINE_REPLAY_COMM): nobody presses
     // A on the title card, which would cover it the whole time.
     if (Gprb::Session::GetPlaybackInfo().active) settings_overlay::NotifyStrapInputAccepted();
+    // A cell of the launcher's Multiview (docs/design/multiview.md): the window where the launcher puts it, without a
+    // frame, and its sound only while it is in focus (whatever Background Audio says).
+    {
+        static u64 s_window_seq = 0;
+        static u64 s_window_raise = 0;
+        const auto place = Gprb::Replay::Playback::GetWindowPlacement();
+        if (place.seq != s_window_seq) {
+            s_window_seq = place.seq;
+            const bool raise = place.raise != s_window_raise;
+            s_window_raise = place.raise;
+            if (place.set) {
+                INFO_LOG_FMT(BRAWLBACK, "Multiview: the window at {},{} {}x{}{}{}", place.x, place.y, place.width,
+                             place.height, place.multiview ? ", no frame" : "", raise ? ", raised" : "");
+                aurora_place_window(place.x, place.y, static_cast<uint32_t>(place.width),
+                                    static_cast<uint32_t>(place.height), place.multiview, raise);
+            }
+            AudioBackend::Instance().SetAlwaysSilentUnfocused(place.multiview);
+        }
+    }
 
-    // Dolphin's ImGui coordinates are the backbuffer's pixels, its scale the screen's DPI scale; the
-    // runtime's are the window's points, its framebuffer scale applied when drawn. So: scale 1, and
-    // no framebuffer scale while this draws (the OSD's margins read it). The runtime's own style
-    // and font come back after.
+    // Dolphin's ImGui coordinates are the backbuffer's pixels, its scale the screen's DPI scale. The
+    // runtime's are the window's coordinates, its framebuffer scale (pixels per coordinate) applied
+    // when drawn: points on a Retina Mac (2 x 2 pixels each, the screen's scale already), pixels on
+    // Windows, where a 4K screen at 200 % drew the ping, the chat and a replay's controls at half
+    // Dolphin's size (bug report #798). So the scale is the screen's over the framebuffer's: 2 there,
+    // 1 on a Mac, as Dolphin's is on each; and it stands in for the framebuffer scale while this draws
+    // (the OSD's margins read it). The runtime's own style and font come back after.
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 framebuffer_scale = io.DisplayFramebufferScale;
-    io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+    const float pixels_per_coordinate = framebuffer_scale.x > 0.0f ? framebuffer_scale.x : 1.0f;
+    const float scale = std::clamp(aurora_get_display_scale() / pixels_per_coordinate, 1.0f, 4.0f);
+    io.DisplayFramebufferScale = ImVec2(scale, scale);
     const ImGuiStyle runtime_style = ImGui::GetStyle();
     ImGuiStyle& style = ImGui::GetStyle();
-    UI::SetStyle(style, 1.0f);
+    UI::SetStyle(style, scale);
     style.FontSizeBase = static_cast<float>(std::clamp(Config::Get(OSD_FONT_SIZE), 6, 64));
     ImGui::PushFont(s_fonts.osd, style.FontSizeBase);
 
     // The runtime's FPS box is in the top-right corner: the top-left one is free.
     ChatUI::SetTopLeftBoxRight(0.0f);
-    UI::InputDisplay::Display(1.0f);  // under the windows (the background draw list)
-    ChatUI::Display(1.0f);
-    VideoCommon::ReplayOverlayUI::Display(1.0f);  // while a replay or a spectated game plays
+    UI::InputDisplay::Display(scale);  // under the windows (the background draw list)
+    ChatUI::Display(scale);
+    VideoCommon::ReplayOverlayUI::Display(scale);  // while a replay or a spectated game plays
     // A graphics device the driver took away and aurora made again (aurora_get_device_recoveries): the pause, and the
     // models missing for a moment while their pipelines come back, have a reason on the screen.
     static uint32_t s_recoveriesShown = 0;

@@ -35,6 +35,9 @@ final class LauncherBridge {
     private final LauncherActivity activity;
     private final WebView webView;
     private final ExecutorService pool = Executors.newCachedThreadPool();
+    // The page's asynchronous file calls (android:fsAsync: fs.promises' reads and large writes), one at a time and in
+    // the order the page made them, as a file's writes must be.
+    private final ExecutorService fsPool = Executors.newSingleThreadExecutor(r -> new Thread(r, "launcher-fs"));
     private final Map<String, Handler> handlers = new HashMap<>();
     final LauncherSettings settings;
 
@@ -43,7 +46,12 @@ final class LauncherBridge {
         this.webView = webView;
         this.settings = new LauncherSettings(activity);
         LauncherEndpoints.register(this);
+        // fs.promises (launcher/src/android/modules/fs.ts): the file is read or written here, off the page's thread,
+        // which android:fs (sendSync) holds up for the whole read or write and its base64.
+        handle(FS_ASYNC, p -> LauncherFiles.handle(activity, p));
     }
+
+    private static final String FS_ASYNC = "android:fsAsync";
 
     Context context() { return activity; }
 
@@ -60,7 +68,7 @@ final class LauncherBridge {
 
     @JavascriptInterface
     public void invoke(final int callId, final String name, final String payloadJson) {
-        pool.execute(() -> {
+        (FS_ASYNC.equals(name) ? fsPool : pool).execute(() -> {
             final Handler handler = handlers.get(name);
             if (handler == null) {
                 unhandled(name, payloadJson);
@@ -171,6 +179,46 @@ final class LauncherBridge {
                 + JSONObject.quote(String.valueOf(payload)) + ")");
     }
 
+    // --- HTTP bodies (LauncherHttp) ---------------------------------------------------------------------------------
+    // The body's pieces go to the page as window.__androidBridge.streams([[id, "base64"], [id, null, 1], ...]): base64
+    // is safe in a JavaScript string as it is, so a piece is not put in JSON and quoted again (each crossing was a
+    // JSON encode in Java and a parse in the page), and every piece waiting is sent in one script, so a fast download
+    // is a few calls per frame on the UI thread, not one per 64 KB.
+    private final java.util.concurrent.ConcurrentLinkedQueue<String> streamQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.atomic.AtomicBoolean streamFlushPosted = new java.util.concurrent.atomic.AtomicBoolean();
+    private static final int STREAM_SCRIPT_MAX = 1 << 20;
+
+    void streamChunk(int id, byte[] buf, int length) {
+        queueStream("[" + id + ",\"" + android.util.Base64.encodeToString(buf, 0, length, android.util.Base64.NO_WRAP) + "\"]");
+    }
+
+    void streamEnd(int id) {
+        queueStream("[" + id + ",null,1]");
+    }
+
+    void streamError(int id, String message) {
+        queueStream("[" + id + ",null,0," + JSONObject.quote(String.valueOf(message)) + "]");
+    }
+
+    private void queueStream(String item) {
+        streamQueue.add(item);
+        if (streamFlushPosted.compareAndSet(false, true)) activity.runOnUiThread(this::flushStreams);
+    }
+
+    private void flushStreams() {
+        streamFlushPosted.set(false);
+        final StringBuilder script = new StringBuilder("window.__androidBridge&&window.__androidBridge.streams([");
+        boolean any = false;
+        for (String item; script.length() < STREAM_SCRIPT_MAX && (item = streamQueue.poll()) != null; any = true) {
+            if (any) script.append(',');
+            script.append(item);
+        }
+        if (!any) return;
+        webView.evaluateJavascript(script.append("])").toString(), null);
+        // More than one script's worth waiting: the rest in the next.
+        if (!streamQueue.isEmpty() && streamFlushPosted.compareAndSet(false, true)) activity.runOnUiThread(this::flushStreams);
+    }
+
     private void js(String script) {
         activity.runOnUiThread(() -> webView.evaluateJavascript(script, null));
     }
@@ -187,11 +235,17 @@ final class LauncherBridge {
     private void unhandled(String name, String payloadJson) {
         final String payload = payloadJson == null ? "" : payloadJson.length() > 300 ? payloadJson.substring(0, 300) + "..." : payloadJson;
         Log.w(LauncherActivity.TAG, "UNHANDLED " + name + " " + payload);
-        try (FileOutputStream out = new FileOutputStream(new File(activity.getFilesDir(), "launcher-unhandled.txt"), true)) {
+        // One line per endpoint and run (the page asks for some every few seconds), and the file starts over past
+        // 64 KB: Download logs and bug reports carry it as launcher-unhandled.txt (LauncherGame.logsZip).
+        if (!unhandledThisRun.add(name)) return;
+        final File file = new File(activity.getFilesDir(), "launcher-unhandled.txt");
+        try (FileOutputStream out = new FileOutputStream(file, file.length() < 64 * 1024)) {
             out.write((name + "\n").getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
         }
     }
+
+    private final java.util.Set<String> unhandledThisRun = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
 
     /** launcher/src/main/bootstrap.ts AppBootstrap. */
     private JSONObject bootstrap() throws JSONException {

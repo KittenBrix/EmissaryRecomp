@@ -1,7 +1,6 @@
 package net.brawlonline.emissary;
 
 import android.app.Activity;
-import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.Context;
@@ -18,6 +17,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -39,6 +41,8 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -70,12 +74,23 @@ final class AppUpdate {
     private static final long CHECK_EVERY_MS = 15 * 60 * 1000;
     /** While the desktop is ahead of this app: its Android build is on its way. */
     private static final long CHECK_SOON_MS = 2 * 60 * 1000;
+    /**
+     * Back in the launcher after at least this long away (a game, most often): matchmaking may just have turned the
+     * phone away for its version, so the releases are read again now (at most every BACK_RECHECK_MS).
+     */
+    private static final long BACK_AFTER_MS = 30 * 1000;
+    private static final long BACK_RECHECK_MS = 60 * 1000;
+    /** How long the update button waits for its check before the launcher hears "nothing found". */
+    private static final long BUTTON_WAIT_MS = 20 * 1000;
     private static final String DESKTOP_FEED = "https://brawlonline.net/updates/launcher/latest.yml";
     private static final Pattern FEED_VERSION = Pattern.compile("(?m)^version:\\s*[\"']?(\\d+\\.\\d+\\.\\d+)");
     private static final Pattern VERSION = Pattern.compile("^(\\d+)\\.(\\d+)\\.(\\d+)");
     private static final String APK_SUFFIX = "-Android-arm64.apk";
     private static final Pattern RELEASE_TAG = Pattern.compile("^android-v(\\d{1,3})\\.(\\d{1,2})\\.(\\d{1,2})(?:-(\\d{1,2}))?$");
     private static final String PREFS = "app_update";
+    /** A test build's release notes: "versionCode: N" and "brawlOnline: X.Y.Z" (the fork's android-test-build.yml). */
+    private static final Pattern TEST_CODE = Pattern.compile("(?m)^versionCode:\\s*(\\d+)");
+    private static final Pattern TEST_VERSION = Pattern.compile("(?m)^\\s*brawlOnline:\\s*(\\d+\\.\\d+\\.\\d+)");
 
     /** A published release this app could update to. */
     static final class Release {
@@ -86,9 +101,18 @@ final class AppUpdate {
         long apkSize;
         String sumsUrl;
         String page;
+        /** A test build's version to show (its tag is the same for every build), else null. */
+        String label;
+        /** The release's changelog as plain text (its notes before the first "---" line), or "". */
+        String notes = "";
 
         String version() {
-            return tag.substring("android-v".length());
+            return label != null ? label : tag.substring("android-v".length());
+        }
+
+        /** The download's file here: a test build's carries its versionCode, its asset's name being the same each time. */
+        String file() {
+            return label != null ? versionCode + "-" + apkName : apkName;
         }
     }
 
@@ -108,6 +132,9 @@ final class AppUpdate {
     private String desktopAhead; // the desktop's version while it is newer than this app and no release matches it
     private boolean askedPermission;
     private AlertDialog dialog;
+    private long pausedAt;           // when the launcher went away (onPause), 0 while it shows
+    private CountDownLatch buttonDone; // the update button's check under way: counted down with its answer
+    private boolean[] buttonFound;
 
     AppUpdate(Activity activity) {
         this.activity = activity;
@@ -119,6 +146,8 @@ final class AppUpdate {
 
     void onResume() {
         resumed = true;
+        final long away = pausedAt == 0 ? 0 : android.os.SystemClock.elapsedRealtime() - pausedAt;
+        pausedAt = 0;
         if (state == State.READY) {
             offerInstall();
             return;
@@ -126,13 +155,15 @@ final class AppUpdate {
         if (state != State.IDLE) return;
         final long now = android.os.SystemClock.elapsedRealtime();
         final long every = desktopAhead != null ? CHECK_SOON_MS : CHECK_EVERY_MS;
-        if (lastCheck != 0 && now - lastCheck < every) return;
+        final boolean back = away >= BACK_AFTER_MS && now - lastCheck >= BACK_RECHECK_MS;
+        if (lastCheck != 0 && now - lastCheck < every && !back) return;
         lastCheck = now;
         check();
     }
 
     void onPause() {
         resumed = false;
+        pausedAt = android.os.SystemClock.elapsedRealtime();
         main.removeCallbacks(checkSoon);
     }
 
@@ -150,6 +181,81 @@ final class AppUpdate {
         dialog = null;
     }
 
+    // --- the update button -----------------------------------------------------------------------------------------
+
+    /**
+     * The launcher's update button (the logo at the top left: checkForUpdate, on a bridge thread). Reads the releases
+     * and the desktop's version now, whatever the time since the last check. A newer Brawl Online for Android
+     * downloads (on mobile data it asks first) and then asks to install over this one, keeping its settings and
+     * files; one already downloaded asks at once. While the desktop is ahead and its Android build isn't out yet,
+     * the player is told so again. True when the player was told something here (the launcher then doesn't say
+     * "up to date").
+     */
+    static boolean checkFromButton() {
+        final AppUpdate u = current.get();
+        if (u == null) return false;
+        final CountDownLatch done = new CountDownLatch(1);
+        final boolean[] found = {false};
+        u.main.post(() -> u.buttonCheck(found, done));
+        boolean answered = false;
+        try {
+            answered = done.await(BUTTON_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (!answered) {  // a slow connection: the check goes on and says what it finds; not "No update available"
+            u.main.post(() -> u.toast("Still checking for updates..."));
+            return true;
+        }
+        return found[0];
+    }
+
+    private void buttonCheck(boolean[] found, CountDownLatch done) {
+        declined = null;
+        if (state == State.READY) {
+            offerInstall();
+            found[0] = true;
+            done.countDown();
+            return;
+        }
+        if (state == State.DOWNLOADING || state == State.INSTALLING) {
+            if (state == State.DOWNLOADING && progressText != null) {
+                showProgress();
+            } else if (release != null) {
+                toast("Brawl Online " + release.version() + " is downloading. It asks to install when it's done.");
+            }
+            found[0] = true;
+            done.countDown();
+            return;
+        }
+        if (buttonDone != null) buttonDone.countDown();  // an earlier press still waiting: this one answers
+        buttonFound = found;
+        buttonDone = done;
+        if (state == State.IDLE) {
+            lastCheck = android.os.SystemClock.elapsedRealtime();
+            check();
+        }  // CHECKING: the check under way answers the button
+    }
+
+    /** The button's check is done: tell the player what it found, and the launcher whether anything was. */
+    private void answerButton(Release r, String ahead, boolean read) {
+        if (buttonDone == null) return;
+        boolean told = true;
+        if (!read) {
+            toast("Couldn't check for updates. Check the connection and try again.");
+        } else if (r != null) {
+            if (state == State.DOWNLOADING) showProgress();
+        } else if (ahead != null) {
+            tellDesktopAhead(ahead);
+        } else {
+            told = false;
+        }
+        buttonFound[0] = told;
+        buttonDone.countDown();
+        buttonDone = null;
+        buttonFound = null;
+    }
+
     // --- checking -------------------------------------------------------------------------------------------------
 
     private void check() {
@@ -158,17 +264,30 @@ final class AppUpdate {
             Release found = null;
             boolean read = false;
             try {
-                found = newest(BuildConfig.UPDATE_FEED);
+                found = BuildConfig.UPDATE_TEST_RELEASE.isEmpty() ? newest(BuildConfig.UPDATE_FEED)
+                        : testBuild(BuildConfig.UPDATE_TEST_RELEASE);
                 read = true;
             } catch (Exception e) {
                 Log.w(TAG, "releases unread (" + BuildConfig.UPDATE_FEED + "): " + e);
+                // GitHub's API answers 60 reads an hour to an address, and a phone on mobile data often shares its
+                // address with many: then the release page's own "latest" link, which has no such limit.
+                if (BuildConfig.UPDATE_TEST_RELEASE.isEmpty()) {
+                    try {
+                        found = latestFromPage(BuildConfig.UPDATE_FEED);
+                        read = true;
+                    } catch (Exception e2) {
+                        Log.w(TAG, "release page unread too: " + e2);
+                    }
+                }
             }
             final String ahead = found == null && read ? desktopAhead() : null;
             final Release r = found;
+            final boolean wasRead = read;
             main.post(() -> {
                 desktopAhead = ahead;
                 onChecked(r);
                 if (ahead != null) desktopAhead(ahead);
+                answerButton(r, ahead, wasRead);
             });
         }, "app-update-check").start();
     }
@@ -187,6 +306,7 @@ final class AppUpdate {
             release.tag = tag;
             release.versionCode = code;
             release.page = r.optString("html_url");
+            release.notes = changelog(r.optString("body"));
             final JSONArray assets = r.optJSONArray("assets");
             for (int j = 0; assets != null && j < assets.length(); j++) {
                 final JSONObject a = assets.getJSONObject(j);
@@ -207,6 +327,99 @@ final class AppUpdate {
         Log.i(TAG, "newest release: " + (best == null ? "none" : best.tag + " (" + best.versionCode + ")")
                 + ", this app " + installed);
         return best != null && best.versionCode > installed ? best : null;
+    }
+
+    /**
+     * The newest release without GitHub's API (check()'s fallback): github.com/<repo>/releases/latest redirects to the
+     * newest release's tag that is neither a draft nor a prerelease, and android.yml names its files after the tag.
+     * No size and no changelog (the API's); the download is checked as any (SHA256SUMS, the signing key).
+     */
+    private Release latestFromPage(String feed) throws Exception {
+        final Matcher repo = Pattern.compile("^https://api\\.github\\.com/repos/([^/]+/[^/]+)/releases").matcher(feed);
+        if (!repo.find()) throw new Exception("not a GitHub releases feed: " + feed);
+        final String base = "https://github.com/" + repo.group(1) + "/releases";
+        final HttpURLConnection conn = open(base + "/latest");
+        conn.setInstanceFollowRedirects(false);
+        final String location;
+        try {
+            final int status = conn.getResponseCode();
+            location = conn.getHeaderField("Location");
+            if (status / 100 != 3 || location == null) throw new Exception("HTTP " + status + " from " + base + "/latest");
+        } finally {
+            conn.disconnect();
+        }
+        final Matcher tag = Pattern.compile("/releases/tag/(android-v[0-9][0-9A-Za-z.\\-]*)$").matcher(location);
+        if (!tag.find()) throw new Exception("the latest release isn't an Android one: " + location);
+        final Release release = new Release();
+        release.tag = tag.group(1);
+        release.versionCode = versionCode(release.tag);
+        if (release.versionCode <= 0) throw new Exception("no version in " + release.tag);
+        release.page = base + "/tag/" + release.tag;
+        release.apkName = "BrawlOnline-" + release.tag + APK_SUFFIX;
+        release.apkUrl = base + "/download/" + release.tag + "/" + release.apkName;
+        release.sumsUrl = base + "/download/" + release.tag + "/SHA256SUMS";
+        final long installed = installedVersionCode();
+        Log.i(TAG, "newest release (release page): " + release.tag + " (" + release.versionCode + "), this app " + installed);
+        return release.versionCode > installed ? release : null;
+    }
+
+    /**
+     * The changelog in a release's notes, as plain text for the install popup: what comes before the first "---" line
+     * (android.yml writes the robot's changelog there, then the install notes), when it starts with a "#" heading.
+     * "## Heading" lines become "Heading:", "- item" lines "\u2022 item", the "# Title" line is left out (the popup
+     * names the version), and it is cut at about 1500 characters.
+     */
+    static String changelog(String body) {
+        if (body == null || !body.startsWith("# ")) return "";
+        final StringBuilder out = new StringBuilder();
+        for (String line : body.replace("\r", "").split("\n")) {
+            if (line.trim().equals("---")) break;
+            String t = line.trim();
+            if (t.startsWith("# ")) continue;
+            if (t.startsWith("## ")) t = t.substring(3).trim() + ":";
+            else if (t.startsWith("- ") || t.startsWith("* ")) t = "\u2022 " + t.substring(2).trim();
+            if (t.isEmpty() && (out.length() == 0 || out.toString().endsWith("\n\n"))) continue;
+            if (out.length() + t.length() > 1500) {
+                out.append("\u2026");
+                break;
+            }
+            out.append(t).append('\n');
+        }
+        return out.toString().trim();
+    }
+
+    /**
+     * A test build (EMISSARY_UPDATE_TEST_TAG): the one prerelease its workflow replaces with each build, with the
+     * build's versionCode in its notes; the APK is checked as a release's is (SHA256SUMS, the same signing key).
+     */
+    private Release testBuild(String url) throws Exception {
+        final JSONObject r = new JSONObject(new String(get(url, 1 << 20), StandardCharsets.UTF_8));
+        final String notes = r.optString("body");
+        final Matcher code = TEST_CODE.matcher(notes);
+        if (r.optBoolean("draft") || !code.find()) return null;
+        final Matcher version = TEST_VERSION.matcher(notes);
+        final Release release = new Release();
+        release.tag = r.optString("tag_name");
+        release.versionCode = Long.parseLong(code.group(1));
+        release.label = (version.find() ? version.group(1) : "") + " test (" + release.versionCode + ")";
+        release.page = r.optString("html_url");
+        final JSONArray assets = r.optJSONArray("assets");
+        for (int j = 0; assets != null && j < assets.length(); j++) {
+            final JSONObject a = assets.getJSONObject(j);
+            final String name = a.optString("name");
+            final String url2 = a.optString("browser_download_url");
+            if (!url2.startsWith("https://")) continue;
+            if (name.endsWith("-arm64.apk")) {
+                release.apkName = name;
+                release.apkUrl = url2;
+                release.apkSize = a.optLong("size");
+            } else if (name.equals("SHA256SUMS")) {
+                release.sumsUrl = url2;
+            }
+        }
+        final long installed = installedVersionCode();
+        Log.i(TAG, "test build: " + release.versionCode + ", this app " + installed);
+        return release.apkUrl != null && release.sumsUrl != null && release.versionCode > installed ? release : null;
     }
 
     /** The desktop's version when it is newer than this app's Brawl Online version (its versionName), else null. */
@@ -238,10 +451,14 @@ final class AppUpdate {
         main.removeCallbacks(checkSoon);
         if (resumed) main.postDelayed(checkSoon, CHECK_SOON_MS);
         if (desktop.equals(prefs.getString("told_desktop", null))) return;
+        tellDesktopAhead(desktop);
+    }
+
+    private void tellDesktopAhead(String desktop) {
         prefs.edit().putString("told_desktop", desktop).apply();
         show(new AlertDialog.Builder(activity)
                 .setTitle("Brawl Online " + desktop + " is out")
-                .setMessage("Matchmaking takes this phone again once BrawlOnline " + desktop + " for Android is out. "
+                .setMessage("Matchmaking takes this phone again once Brawl Online " + desktop + " for Android is out. "
                         + "It's on its way: the app gets it as soon as it's published (by itself on Wi-Fi) and then "
                         + "asks to install it.")
                 .setPositiveButton("OK", null));
@@ -272,7 +489,7 @@ final class AppUpdate {
             if (!r.tag.equals(prefs.getString("told", null))) {
                 prefs.edit().putString("told", r.tag).apply();
                 show(new AlertDialog.Builder(activity)
-                        .setTitle("BrawlOnline " + r.version() + " is out")
+                        .setTitle("Brawl Online " + r.version() + " is out")
                         .setMessage("This copy is a local build, signed with a debug key, so it can't update itself. "
                                 + "To get releases from now on, uninstall it and install the release's APK.")
                         .setPositiveButton("Open the release", (d, w) -> openPage(r))
@@ -288,7 +505,7 @@ final class AppUpdate {
         } else if (!r.tag.equals(declined)) {
             show(new AlertDialog.Builder(activity)
                     .setTitle("Update available")
-                    .setMessage("BrawlOnline " + r.version() + " is out (" + megabytes(r.apkSize)
+                    .setMessage("Brawl Online " + r.version() + " is out (" + megabytes(r.apkSize)
                             + "). You're on mobile data: download it now?")
                     .setPositiveButton("Download", (d, w) -> download(r))
                     .setNegativeButton("On Wi-Fi", (d, w) -> declined = r.tag));
@@ -304,7 +521,7 @@ final class AppUpdate {
     }
 
     private File downloaded(Release r) {
-        return new File(updateDir(), r.apkName);
+        return new File(updateDir(), r.file());
     }
 
     /** Deletes every download but `keep`'s (an older release's, a newer one's left half done). */
@@ -312,7 +529,7 @@ final class AppUpdate {
         final File[] files = updateDir().listFiles();
         if (files == null) return;
         for (File f : files) {
-            if (keep != null && (f.getName().equals(keep.apkName) || f.getName().equals(keep.apkName + ".part"))) continue;
+            if (keep != null && (f.getName().equals(keep.file()) || f.getName().equals(keep.file() + ".part"))) continue;
             if (f.delete()) Log.i(TAG, "deleted " + f.getName());
         }
     }
@@ -320,12 +537,15 @@ final class AppUpdate {
     private void download(Release r) {
         state = State.DOWNLOADING;
         deleteDownloads(r);
-        toast("Downloading BrawlOnline " + r.version() + " (" + megabytes(r.apkSize) + ")");
+        progressTitle = "Downloading Brawl Online " + r.version();
+        progressText = "Starting (" + megabytes(r.apkSize) + ")";
+        progressPercent = 0;
+        showProgress();
         new Thread(() -> {
             String error = null;
-            final File part = new File(updateDir(), r.apkName + ".part");
+            final File part = new File(updateDir(), r.file() + ".part");
             try {
-                fetchTo(r.apkUrl, part);
+                fetchTo(r.apkUrl, part, r.apkSize, (have, total) -> main.post(() -> progress(have, total)));
                 final File done = downloaded(r);
                 if (!part.renameTo(done)) throw new Exception("could not rename " + part);
             } catch (Exception e) {
@@ -335,6 +555,7 @@ final class AppUpdate {
             final String failed = error;
             main.post(() -> {
                 state = State.IDLE;
+                hideProgress();
                 if (failed != null) {
                     lastCheck = 0;  // the next time the launcher shows, it goes on from where it stopped
                     toast("The update's download stopped (" + failed + "); it goes on next time.");
@@ -345,8 +566,12 @@ final class AppUpdate {
         }, "app-update-download").start();
     }
 
-    /** Downloads `url` into `part`, going on from its end when it is there (a Range request). */
-    private static void fetchTo(String url, File part) throws Exception {
+    interface Bytes {
+        void at(long have, long total);
+    }
+
+    /** Downloads `url` into `part`, going on from its end when it is there (a Range request); `bytes` every ~1%. */
+    private static void fetchTo(String url, File part, long size, Bytes bytes) throws Exception {
         final long have = part.isFile() ? part.length() : 0;
         final HttpURLConnection conn = open(url);
         if (have > 0) conn.setRequestProperty("Range", "bytes=" + have + "-");
@@ -356,9 +581,20 @@ final class AppUpdate {
             if (status == 416 && have > 0) return;  // already whole
             if (status != HttpURLConnection.HTTP_OK && !append) throw new Exception("HTTP " + status);
             Log.i(TAG, (append ? "resuming at " + have + " bytes: " : "downloading: ") + url);
+            long have2 = append ? have : 0;
+            final long total = size > 0 ? size : (append ? have : 0) + Math.max(0, conn.getContentLengthLong());
+            long told = -1;
             try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(part, append)) {
                 final byte[] buf = new byte[1 << 16];
-                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    out.write(buf, 0, n);
+                    have2 += n;
+                    final long step = total > 0 ? have2 * 100 / total : have2 >> 20;
+                    if (step != told) {
+                        told = step;
+                        bytes.at(have2, total);
+                    }
+                }
             }
         } finally {
             conn.disconnect();
@@ -400,7 +636,7 @@ final class AppUpdate {
                 file.delete();
                 if (signedOtherwise) {
                     show(new AlertDialog.Builder(activity)
-                            .setTitle("BrawlOnline " + r.version() + " can't update this copy")
+                            .setTitle("Brawl Online " + r.version() + " can't update this copy")
                             .setMessage("The release is signed with another key than this copy of the app, so Android "
                                     + "won't install it over it. Uninstall this one, then install the release's APK.")
                             .setPositiveButton("Open the release", (d, w) -> openPage(r))
@@ -449,8 +685,9 @@ final class AppUpdate {
         if (release.tag.equals(declined)) return;
         show(new AlertDialog.Builder(activity)
                 .setTitle("Update ready")
-                .setMessage("BrawlOnline " + release.version() + " is downloaded. Installing closes the app for a "
-                        + "moment; open it again when it's done.")
+                .setMessage("Brawl Online " + release.version() + " is downloaded. Installing closes the app for a "
+                        + "moment; open it again when it's done."
+                        + (release.notes.isEmpty() ? "" : "\n\nWhat's new:\n" + release.notes))
                 .setPositiveButton("Install", (d, w) -> install())
                 .setNegativeButton("Later", (d, w) -> declined = release.tag));
     }
@@ -568,6 +805,58 @@ final class AppUpdate {
         dialog = builder.setCancelable(true).show();
     }
 
+    // --- download progress: a dialog with a bar; Hide keeps the download going (the button shows it again) -------------
+
+    private String progressTitle;
+    private String progressText;
+    private int progressPercent;
+    private AlertDialog progressDialog;
+    private ProgressBar progressBar;
+    private TextView progressLabel;
+
+    private void progress(long have, long total) {
+        if (state != State.DOWNLOADING) return;
+        progressPercent = total > 0 ? (int) Math.min(100, have * 100 / total) : 0;
+        progressText = total > 0 ? megabytes(have) + " of " + megabytes(total) + " (" + progressPercent + "%)"
+                : megabytes(have);
+        if (progressDialog != null && progressDialog.isShowing()) {
+            progressBar.setIndeterminate(total <= 0);
+            progressBar.setProgress(progressPercent);
+            progressLabel.setText(progressText);
+        }
+    }
+
+    private void showProgress() {
+        if (activity.isFinishing() || activity.isDestroyed() || progressTitle == null) return;
+        if (progressDialog != null && progressDialog.isShowing()) return;
+        final float dp = activity.getResources().getDisplayMetrics().density;
+        final LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final int pad = (int) (24 * dp);
+        box.setPadding(pad, (int) (12 * dp), pad, 0);
+        progressBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        progressBar.setProgress(progressPercent);
+        progressLabel = new TextView(activity);
+        progressLabel.setText(progressText);
+        progressLabel.setPadding(0, (int) (8 * dp), 0, 0);
+        box.addView(progressBar);
+        box.addView(progressLabel);
+        progressDialog = new AlertDialog.Builder(activity)
+                .setTitle(progressTitle)
+                .setView(box)
+                .setPositiveButton("Hide", null)
+                .setCancelable(true)
+                .show();
+    }
+
+    private void hideProgress() {
+        if (progressDialog != null && progressDialog.isShowing()) progressDialog.dismiss();
+        progressDialog = null;
+        progressTitle = null;
+        progressText = null;
+    }
+
     private void toast(String text) {
         if (!activity.isFinishing()) Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
     }
@@ -581,13 +870,7 @@ final class AppUpdate {
     }
 
     private boolean gameRunning() {
-        final ActivityManager am = activity.getSystemService(ActivityManager.class);
-        final String game = activity.getPackageName() + ":game";
-        if (am == null || am.getRunningAppProcesses() == null) return false;
-        for (ActivityManager.RunningAppProcessInfo p : am.getRunningAppProcesses()) {
-            if (game.equals(p.processName)) return true;
-        }
-        return false;
+        return LauncherGame.processUp(activity, ":game");
     }
 
     private boolean isMetered() {

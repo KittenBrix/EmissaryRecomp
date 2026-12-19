@@ -10,7 +10,10 @@ import android.os.Bundle;
 import android.os.Process;
 import android.system.Os;
 import android.util.Log;
+import android.os.PowerManager;
+import android.view.Display;
 import android.view.KeyEvent;
+import android.view.Surface;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -54,7 +57,7 @@ public final class GameActivity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         if (!EmissaryPack.available(this)) {
             // The add-on isn't downloaded (the launcher checks before it starts this; a shortcut may not).
-            Toast.makeText(this, "EmissaryRecomp isn't downloaded: get it in BrawlOnline's Settings > Add-ons.",
+            Toast.makeText(this, "EmissaryRecomp isn't downloaded: get it in Brawl Online's Settings > Add-ons.",
                     Toast.LENGTH_LONG).show();
             super.onCreate(savedInstanceState);
             finish();
@@ -82,11 +85,15 @@ public final class GameActivity extends SDLActivity {
                 return;
             }
         }
+        // Before the game's first socket: it stays on the network it starts on, and changes are logged.
+        NetworkWatch.start(this);
+        if (savedInstanceState == null) GamePerformance.warnIfHot(this);
         if (!new File(gameDir(this), "sys/main.dol").isFile()) {
             Toast.makeText(this, "No extracted Brawl disc in " + gameDir(this), Toast.LENGTH_LONG).show();
         }
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        requestFastDisplay();
         // The on-screen GameCube controller (TouchControls: shown while the settings' control device is Touch; its
         // own setting): over the game in landscape, under it in portrait, where the game takes the top third. Never in a
         // playback (a replay, a spectated game): nothing plays, so the game has the whole screen.
@@ -109,6 +116,60 @@ public final class GameActivity extends SDLActivity {
                 SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_ESCAPE);
             });
         }
+    }
+
+    /**
+     * The display at its fastest refresh, and the CPU and GPU clocks kept steady (bug reports #640, #655: choppy at a
+     * steady 60/120 on the FPS counter). Nothing asked for a refresh rate, so One UI's adaptive refresh ran the game at
+     * 60 Hz: with frame interpolation at 120 every other inserted frame was dropped, unevenly, and motion juddered.
+     */
+    private void requestFastDisplay() {
+        try {
+            final Display display = getWindowManager().getDefaultDisplay();
+            final Display.Mode current = display.getMode();
+            final Display.Mode best = fastestEvenMode(display.getSupportedModes(), current);
+            final WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.preferredDisplayModeId = best.getModeId();
+            lp.preferredRefreshRate = best.getRefreshRate();
+            getWindow().setAttributes(lp);
+            if (mSurface != null && mSurface.getHolder().getSurface() != null
+                    && mSurface.getHolder().getSurface().isValid()) {
+                mSurface.getHolder().getSurface().setFrameRate(best.getRefreshRate(),
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            }
+            final PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && pm.isSustainedPerformanceModeSupported()) {
+                getWindow().setSustainedPerformanceMode(true);
+            }
+            Log.i(TAG, "display: asked for " + best.getRefreshRate() + " Hz (was " + current.getRefreshRate() + " Hz)");
+        } catch (RuntimeException e) {
+            Log.w(TAG, "could not set the display's refresh rate", e);
+        }
+    }
+
+    /**
+     * The fastest mode at the screen's resolution whose refresh is a multiple of 60 Hz: the game's frames are 60 a
+     * second (or 120, 180, 240 with frame interpolation), so each shows for the same number of refreshes. A 90, 144
+     * or 165 Hz mode shows some frames longer than others (judder); 120 Hz is taken over 144 Hz, and 60 Hz over 90 Hz.
+     * None at a multiple of 60: the fastest, as before.
+     */
+    static Display.Mode fastestEvenMode(Display.Mode[] modes, Display.Mode current) {
+        Display.Mode even = null;
+        Display.Mode fastest = current;
+        for (Display.Mode m : modes) {
+            if (m.getPhysicalWidth() != current.getPhysicalWidth() || m.getPhysicalHeight() != current.getPhysicalHeight()) {
+                continue;
+            }
+            if (m.getRefreshRate() > fastest.getRefreshRate()) fastest = m;
+            if (evenFor60(m.getRefreshRate()) && (even == null || m.getRefreshRate() > even.getRefreshRate())) even = m;
+        }
+        return even != null ? even : fastest;
+    }
+
+    /** A refresh rate that is a whole multiple of 60 Hz (59.94 and 119.88 count: a panel's rate is rarely exact). */
+    static boolean evenFor60(float hz) {
+        final float times = hz / 60f;
+        return Math.round(times) >= 1 && Math.abs(times - Math.round(times)) < 0.02f;
     }
 
     /** SDL is linked into libmain.so, so that one library is all there is to load. */
@@ -181,10 +242,13 @@ public final class GameActivity extends SDLActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
+        // The surface exists by now (in onCreate it may not yet): its frame rate is set again.
+        if (hasFocus && !mBrokenLibraries) requestFastDisplay();
     }
 
     @Override
     protected void onDestroy() {
+        NetworkWatch.stop();
         super.onDestroy();
         if (isFinishing()) {
             // The runtime starts once per process; the next start must get a fresh one.
@@ -236,7 +300,38 @@ public final class GameActivity extends SDLActivity {
         } else {
             text = text + "\n[paths]\n" + setting + "\n";
         }
+        text = lowTierResolution(context, text);
         writeText(config, text);
+    }
+
+    /**
+     * A phone that is new to the app and, by Android's own measure, low-end starts at 720p instead of the runtime's
+     * 1080p (resolution_multiplier 1.5; its 2.25 is main.cpp's default), so its first match plays smoothly. Low-end:
+     * no media performance class (Android declares one on phones that pass its performance tests: 31 and up) and under
+     * 6 GB of memory, or Android's low-RAM flag. Only on the app's first install, only while the player has never set
+     * the resolution (the Graphics settings keep every choice), so no phone that updates changes.
+     */
+    static String lowTierResolution(Context context, String text) {
+        if (text.matches("(?s).*(^|\\n)\\s*resolution_multiplier\\s*=.*")) return text;
+        try {
+            final PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            if (info.firstInstallTime != info.lastUpdateTime) return text;  // an update: as it was
+        } catch (PackageManager.NameNotFoundException e) {
+            return text;
+        }
+        if (!lowTier(context)) return text;
+        Log.i(TAG, "a low-end phone's first start: 720p (resolution_multiplier 1.5); Graphics settings change it");
+        return Online.setTomlValue(text, "video", "resolution_multiplier", "1.5");
+    }
+
+    static boolean lowTier(Context context) {
+        final android.app.ActivityManager am =
+                (android.app.ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return false;
+        if (am.isLowRamDevice()) return true;
+        final android.app.ActivityManager.MemoryInfo mem = new android.app.ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mem);
+        return Build.VERSION.MEDIA_PERFORMANCE_CLASS < Build.VERSION_CODES.S && mem.totalMem < 6L * 1000 * 1000 * 1000;
     }
 
     /** Unpacks assets/runtime when this APK has not done it yet. */

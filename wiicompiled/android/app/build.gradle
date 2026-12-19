@@ -5,6 +5,9 @@ plugins {
 android {
     namespace 'net.brawlonline.emissary'
     // 37: Dolphin's Android code (-Dolphin) is built against it.
+    // The NDK Gradle strips the native libraries with: without it they were packed whole (libdolphin.so's debug
+    // symbols made the APK 363 MB instead of about 85 MB).
+    ndkVersion '30.0.15729638'
     compileSdk 37
 
     defaultConfig {
@@ -24,10 +27,21 @@ android {
         buildConfigField 'String', 'UPDATE_FEED',
                 '"' + (updateFeed ?: "https://api.github.com/repos/${updateRepo}/releases?per_page=30") + '"'
         buildConfigField 'boolean', 'UPDATE_FEED_OVERRIDDEN', updateFeed ? 'true' : 'false'
+        // EMISSARY_UPDATE_TEST_TAG (a test build only): AppUpdate reads that one release of EMISSARY_UPDATE_REPO, which
+        // the test workflow replaces with each build (a prerelease, its versionCode in its notes), instead of releases.
+        def updateTestTag = System.getenv('EMISSARY_UPDATE_TEST_TAG') ?: ''
+        buildConfigField 'String', 'UPDATE_TEST_RELEASE',
+                '"' + (updateTestTag ? "https://api.github.com/repos/${updateRepo}/releases/tags/${updateTestTag}" : '') + '"'
         // EmissaryPack's releases (EmissaryRecomp's, where its Android pack is): EMISSARY_PACK_FEED, a feed URL to test
         // with (a debug build may read one over http from 127.0.0.1).
         def packFeed = System.getenv('EMISSARY_PACK_FEED') ?: 'https://api.github.com/repos/kalomaze/EmissaryRecomp/releases?per_page=20'
         buildConfigField 'String', 'EMISSARY_PACK_FEED', '"' + packFeed + '"'
+        // EMISSARY_PACK_PRERELEASES=true (a test build only): a prerelease with a pack counts too, so a test app can read
+        // its own pack from its own test release (the fork's android-test-build.yml). A release never sets it.
+        buildConfigField 'boolean', 'EMISSARY_PACK_PRERELEASES',
+                System.getenv('EMISSARY_PACK_PRERELEASES') == 'true' ? 'true' : 'false'
+        // EMISSARY_PERF_LOG=true (a test build only): PerfMonitor's User/Logs/perf.txt and the runtime's fps log.
+        buildConfigField 'boolean', 'PERF_LOG', System.getenv('EMISSARY_PERF_LOG') == 'true' ? 'true' : 'false'
         ndk {
             // -Pabis=arm64-v8a (tools/android/build.ps1 -ApkAbis) packs one ABI: a phone-only APK is
             // about half the size. Default: both (phones and the x86_64 emulator).

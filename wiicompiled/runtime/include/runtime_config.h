@@ -42,6 +42,8 @@ struct RuntimeUserConfig {
     std::optional<bool> metalFxSpatialUpscaling;
     std::optional<bool> skipUnreadyPipelines;
     std::optional<bool> disableCopyFilter;
+    std::optional<int32_t> outline3dsProfile;
+    std::optional<int32_t> outlines; // [video] outlines: 0 off, 1 thin, 2 thick, 3 thickest
     std::optional<bool> textureReplacements;
     std::optional<bool> textureDumps;
     std::optional<bool> showFps;
@@ -57,13 +59,16 @@ struct RuntimeUserConfig {
     std::optional<int32_t> brightness;    // [video] brightness, contrast, vibrance: -50..50, 0 = as the game draws it
     std::optional<int32_t> contrast;
     std::optional<int32_t> vibrance;
+    std::optional<uint32_t> crt;          // [video] crt = "off", "tv", "pvm" or "locals": the CRT filter, display only
     std::optional<uint32_t> disabledPostProcessingPaths;
     std::optional<float> audioVolume;
+    std::optional<float> audioCrowdVolume;  // [audio] crowd_volume: Locals Mode's crowd, 0..1
     std::optional<float> audioMusicVolume;
     std::optional<float> audioSoundEffectsVolume;
     std::optional<float> audioUiVolume;
     std::optional<float> audioVoicesVolume;
     std::optional<bool> audioMuted;
+    std::optional<bool> backgroundAudio;
     std::optional<bool> audioMixWorker;
     std::optional<bool> attenuateMusicWhenMediaPlays;
     // Real Wii Remotes (with or without Nunchuk / Classic Controller) and Wii U Pro
@@ -293,6 +298,8 @@ inline void EnsureConfigFile() {
               "ui_volume = 1.0\n"
               "voices_volume = 1.0\n"
               "muted = false\n"
+              "# Heard while the window is not in focus (false: silent then).\n"
+              "background_audio = false\n"
               "attenuate_music_when_media_plays = false\n"
               "# Runs the AX/DSP voice mix on its own thread, joined before the\n"
               "# guest can observe it. Set to false to mix inline on the guest\n"
@@ -489,6 +496,8 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         FindConfigValue<bool>(document, "video", "metalfx_spatial_upscaling");
     config.skipUnreadyPipelines = FindConfigValue<bool>(document, "video", "skip_unready_pipelines");
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
+    config.outline3dsProfile = FindConfigInt(document, "video", "outline_3ds_profile");
+    config.outlines = FindConfigInt(document, "video", "outlines");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
     config.firstTimeSettingsShown = FindConfigValue<bool>(document, "video", "first_time_settings_shown");
     config.spinningCoins = FindConfigValue<bool>(document, "video", "spinning_coins");
@@ -513,6 +522,12 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.brightness = readAdjust("brightness");
     config.contrast = readAdjust("contrast");
     config.vibrance = readAdjust("vibrance");
+    if (auto value = FindConfigValue<std::string>(document, "video", "crt")) {
+        if (*value == "off") config.crt = 0u;
+        else if (*value == "tv") config.crt = 1u;
+        else if (*value == "pvm") config.crt = 2u;
+        else if (*value == "locals") config.crt = 3u;
+    }
     config.textureReplacements = FindConfigValue<bool>(document, "video", "texture_replacements");
     config.textureDumps = FindConfigValue<bool>(document, "video", "texture_dumps");
     if (auto value = FindConfigUint(document, "video", "disabled_post_processing_paths");
@@ -529,7 +544,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.audioSoundEffectsVolume = readVolume("sound_effects_volume");
     config.audioUiVolume = readVolume("ui_volume");
     config.audioVoicesVolume = readVolume("voices_volume");
+    config.audioCrowdVolume = readVolume("crowd_volume");
     config.audioMuted = FindConfigValue<bool>(document, "audio", "muted");
+    config.backgroundAudio = FindConfigValue<bool>(document, "audio", "background_audio");
     config.audioMixWorker = FindConfigValue<bool>(document, "audio", "mix_worker");
     config.attenuateMusicWhenMediaPlays =
         FindConfigValue<bool>(document, "audio", "attenuate_music_when_media_plays");
@@ -799,6 +816,17 @@ inline bool SetSkipUnreadyPipelines(bool value) {
     return WriteSetting("video", "skip_unready_pipelines", value ? "true" : "false");
 }
 
+inline bool SetOutline3dsProfile(int32_t value) {
+    value = std::clamp<int32_t>(value, 0, 16);
+    Mutable().outline3dsProfile = value;
+    return WriteSetting("video", "outline_3ds_profile", std::to_string(value));
+}
+inline bool SetOutlines(int32_t value) {
+    value = std::clamp<int32_t>(value, 0, 3);
+    Mutable().outlines = value;
+    return WriteSetting("video", "outlines", std::to_string(value));
+}
+
 inline bool SetDisableCopyFilter(bool value) {
     Mutable().disableCopyFilter = value;
     return WriteSetting("video", "disable_copy_filter", value ? "true" : "false");
@@ -885,6 +913,15 @@ inline bool SetContrast(int32_t value) {
 inline bool SetVibrance(int32_t value) {
     Mutable().vibrance = value;
     return WriteSetting("video", "vibrance", std::to_string(value));
+}
+
+// The CRT filter (display only): 0 off, 1 a consumer TV, 2 a studio monitor (PVM), 3 Locals Mode (the TV in a room).
+inline uint32_t Crt(uint32_t fallback = 0) { return Get().crt.value_or(fallback); }
+inline bool SetCrt(uint32_t value) {
+    static constexpr const char* kNames[] = {"off", "tv", "pvm", "locals"};
+    value = value <= 3 ? value : 0;
+    Mutable().crt = value;
+    return WriteSetting("video", "crt", FormatString(kNames[value]));
 }
 
 // Whether the player (or an earlier start) has chosen how the game looks: no resolution, anti-aliasing or
@@ -984,6 +1021,14 @@ inline bool SetAudioVolume(float value) {
     return WriteSetting("audio", "volume", formatted.str());
 }
 
+inline bool SetCrowdVolume(float value) {
+    value = std::clamp(value, 0.0f, 1.0f);
+    Mutable().audioCrowdVolume = value;
+    std::ostringstream formatted;
+    formatted << value;
+    return WriteSetting("audio", "crowd_volume", formatted.str());
+}
+
 inline bool SetMusicVolume(float value) {
     value = std::clamp(value, 0.0f, 1.0f);
     Mutable().audioMusicVolume = value;
@@ -1019,6 +1064,11 @@ inline bool SetVoicesVolume(float value) {
 inline bool SetAudioMuted(bool value) {
     Mutable().audioMuted = value;
     return WriteSetting("audio", "muted", value ? "true" : "false");
+}
+
+inline bool SetBackgroundAudio(bool value) {
+    Mutable().backgroundAudio = value;
+    return WriteSetting("audio", "background_audio", value ? "true" : "false");
 }
 
 inline bool SetAudioMixWorker(bool value) {
@@ -1119,6 +1169,11 @@ inline float AudioVolume(float fallback = 1.0f) {
     return std::clamp(Get().audioVolume.value_or(fallback), 0.0f, 1.0f);
 }
 
+// Locals Mode's crowd track, 0..1 (the master volume and Mute over it).
+inline float CrowdVolume(float fallback = 1.0f) {
+    return std::clamp(Get().audioCrowdVolume.value_or(fallback), 0.0f, 1.0f);
+}
+
 inline float MusicVolume(float fallback = 1.0f) {
     return std::clamp(Get().audioMusicVolume.value_or(fallback), 0.0f, 1.0f);
 }
@@ -1137,6 +1192,11 @@ inline float VoicesVolume(float fallback = 1.0f) {
 
 inline bool AudioMuted(bool fallback = false) {
     return Get().audioMuted.value_or(fallback);
+}
+
+// Heard while the window is not in focus. Default off: silent then (Brawl Online's launcher writes it too).
+inline bool BackgroundAudio(bool fallback = false) {
+    return Get().backgroundAudio.value_or(fallback);
 }
 
 // Off-thread AX/DSP mix. Default on; false restores the fully synchronous mix.
@@ -1222,6 +1282,11 @@ inline uint32_t FrameInterpolationFps(uint32_t fallback = 0) {
 inline bool SkipUnreadyPipelines(bool fallback = true) {
     return Get().skipUnreadyPipelines.value_or(fallback);
 }
+
+inline int32_t Outline3dsProfile() { return std::clamp<int32_t>(Get().outline3dsProfile.value_or(0), 0, 16); }
+
+// Experimental Smash-for-3DS outlines. Off by default; changing the choice takes effect immediately.
+inline int32_t Outlines(int32_t fallback = 0) { return std::clamp<int32_t>(Get().outlines.value_or(fallback), 0, 3); }
 
 inline bool DisableCopyFilter(bool fallback = true) {
     return Get().disableCopyFilter.value_or(fallback);
@@ -1373,6 +1438,9 @@ inline void LogLoadedConfig() {
             }
             if (config.skipUnreadyPipelines) {
                 std::cout << " skip_unready_pipelines=" << (*config.skipUnreadyPipelines ? "true" : "false");
+            }
+            if (config.outlines) {
+                std::cout << " outlines=" << *config.outlines;
             }
             if (config.disableCopyFilter) {
                 std::cout << " disable_copy_filter=" << (*config.disableCopyFilter ? "true" : "false");

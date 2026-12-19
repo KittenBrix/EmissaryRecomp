@@ -11,6 +11,7 @@
 #include "brawl_snapshot_store.h"
 #include "brawl_write_watch.h"
 #include "det_clock.h"
+#include "env_utf8.h"
 #include "display_settings.h"
 #include "frame_input.h"
 #include "g3d_native.h"
@@ -560,8 +561,8 @@ void Start() {
     // The sound hooks act at pcs inside these two (SoundHook): they run in the interpreter, as a mod's patched code does.
     GuestCodePatch::InterpretForHooks(0x801C9950u, "Brawl Online's sound hooks: SoundArchivePlayer::detail_SetupSound");
     GuestCodePatch::InterpretForHooks(0x801BC684u, "Brawl Online's sound hooks: BasicSound::Stop");
-    const char* comm = std::getenv("BRAWL_ONLINE_REPLAY_COMM");
-    B::CoreStart(std::getenv("BRAWL_ONLINE_CORE"), comm ? comm : "");
+    // In UTF-8, as the core takes every path (env_utf8.h; bug report #641).
+    B::CoreStart(EnvUtf8::Get("BRAWL_ONLINE_CORE").c_str(), EnvUtf8::Get("BRAWL_ONLINE_REPLAY_COMM").c_str());
     StartInputSampler();
 }
 
@@ -967,7 +968,7 @@ bool DolphinControlsLoaded() {
 #endif
             SDL_free(windows);
         }
-        B::DolphinControlsLoad(std::getenv("BRAWL_ONLINE_CORE"), window);
+        B::DolphinControlsLoad(EnvUtf8::Get("BRAWL_ONLINE_CORE").c_str(), window);
         loaded = true;
     });
     return loaded;
@@ -1012,6 +1013,7 @@ bool DolphinControlsRumble(int32_t chan, bool on) {
 }
 
 bool Playback() { return Enabled() && B::CorePlayback(); }
+bool InSession() { return Enabled() && B::CoreInSession(); }
 int32_t MotorPad(int32_t chan, uint32_t* generation) {
     *generation = 0;
     return Enabled() ? B::CoreMotorPad(chan, generation) : chan;

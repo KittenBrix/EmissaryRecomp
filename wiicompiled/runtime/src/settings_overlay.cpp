@@ -26,6 +26,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "keybinds.h"
 #include "game_graphics_options.h"
 #include "runtime_config.h"
+#include "locals_mode.h"
 #include "display_settings.h"
 #include "display_refresh.h"
 #include <dolphin/gx/GXAurora.h>
@@ -114,7 +115,17 @@ int g_controllerPort = 0;
 float g_resolutionScale = RuntimeConfigFile::ResolutionMultiplier(2.25f);  // main.cpp's default too
 int g_audioVolumePercent = static_cast<int>(std::lround(RuntimeConfigFile::AudioVolume(1.0f) * 100.0f));
 bool g_audioMuted = RuntimeConfigFile::AudioMuted(false);
+bool g_backgroundAudio = RuntimeConfigFile::BackgroundAudio(false);
 int32_t g_muteHotkey = RuntimeConfigFile::MuteHotkey(SDL_SCANCODE_BACKSLASH);
+
+// Mute on or off, kept in Config.toml, and the log says what changed it: the menu's row or the shortcut key (Brawl
+// Online's board, 2026-12-12: players found Mute on without having set it; it is kept, so it stays on at every start).
+void SetAudioMutedBy(bool muted, const char* by) {
+    g_audioMuted = muted;
+    AudioBackend::Instance().SetMuted(muted);
+    RuntimeConfigFile::SetAudioMuted(muted);
+    RT_LOGF(RT_TAG_AUDIO, "Mute %s (%s)\n", muted ? "on" : "off", by);
+}
 bool g_audioMixWorker = RuntimeConfigFile::AudioMixWorkerEnabled(true);
 int g_frameInterpolationMode = [] {
     switch (RuntimeConfigFile::FrameInterpolationFps(0)) {
@@ -269,21 +280,6 @@ void LimitResolutionForFrameRate() {
 std::string g_notice;
 int g_noticeFrames = 0;
 
-// An integrated GPU (a mini PC's Radeon 780M in a player's video) drops well below 60 fps above 1080p: start at
-// 1080p for this session and say so. The saved choice stays, and F10 can raise it again.
-void LimitResolutionForIntegratedGpu() {
-    if (!GraphicsInfo::Integrated() || DisplaySettings::LinesForScale(g_resolutionScale) <= 1080.5f) {
-        return;
-    }
-    g_resolutionScale = 2.25f;
-    DisplaySettings::Settings settings = DisplaySettings::Latest();
-    settings.renderScale = g_resolutionScale;
-    DisplaySettings::Request(settings);
-    g_notice = "Integrated graphics: rendering at 1080p to keep the game at full speed. Options (F10) > Graphics > Resolution raises it.";
-    g_noticeFrames = 60 * 8;
-    RT_LOGF(RT_TAG_CONFIG, "integrated GPU: rendering at 1080p this session (the saved resolution is kept)\n");
-}
-
 // The overlay's small boxes (notices, shaders compiling, FPS) in Noto Sans at `px` pixels, when Brawl Online's build has
 // the menus' fonts: ImGui's own font is a 13-pixel bitmap, blurred when scaled up. False: no font pushed.
 bool PushOverlayFont(float px) {
@@ -366,6 +362,34 @@ void SetTopBarVisible(bool visible) {
     g_topBarVisible = visible;
 }
 
+// A GameCube controller (a Wii U adapter's port, or another pad SDL types as GameCube). aurora maps it by its own
+// button names (pad.cpp g_defaultButtonsGamecube), not by position: SDL reports its B as west and its X as east, Z as
+// the right shoulder and the triggers' clicks as misc3 / misc4, and it has no left shoulder, Back or Guide.
+bool IsGameCubePad(SDL_Gamepad* pad) {
+    return pad != nullptr && (SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_GAMECUBE ||
+                              (SDL_GetGamepadVendor(pad) == 0x057E && SDL_GetGamepadProduct(pad) == 0x0337));
+}
+
+bool PortIsGameCubePad(uint32_t port) {
+    const int index = PADGetIndexForPort(port);
+    return index >= 0 && IsGameCubePad(PADGetSDLGamepadForIndex(static_cast<uint32_t>(index)));
+}
+
+// The GameCube button names for a GameCube controller's own buttons (IsGameCubePad), as its default mapping has them.
+const char* GameCubePadButtonLabel(uint32_t nativeButton) {
+    static constexpr std::array<std::pair<const char*, const char*>, 12> kNames = {{
+        {"south", "a"}, {"west", "b"}, {"east", "x"}, {"north", "y"}, {"start", "start"}, {"right_shoulder", "z"},
+        {"misc3", "l"}, {"misc4", "r"}, {"dpad_up", "up"}, {"dpad_down", "down"}, {"dpad_left", "left"},
+        {"dpad_right", "right"},
+    }};
+    for (const auto& [native, gameCube] : kNames) {
+        const NativeButtonItem* item = ControllerNames::FindNativeButton(native);
+        if (item != nullptr && PADAxisButtonIdentity(item->nativeButton) == PADAxisButtonIdentity(nativeButton))
+            return ControllerNames::FindGameCubeButton(gameCube)->label;
+    }
+    return nullptr;
+}
+
 void ApplyConfiguredMappings() {
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         const int32_t controllerIndex = PADGetIndexForPort(port);
@@ -383,6 +407,12 @@ void ApplyConfiguredMappings() {
         // the shared bindings on top swaps A/B and X/Y. (Wii Remotes with any
         // extension never reach the PAD layer: the game reads them through KPAD.)
         if (WiiRemoteInput::KindForPort(port) == WiiRemoteInput::Kind::WiiUPro) {
+            continue;
+        }
+        // A GameCube controller likewise (IsGameCubePad): an Xbox or Switch layout's positions on it put B and X on
+        // each other and L, R and Z on buttons it doesn't have (bug report #635). Its own changes are kept in its
+        // .controller file (PADSerializeMappings), which aurora loads when it connects.
+        if (PortIsGameCubePad(port)) {
             continue;
         }
 
@@ -598,6 +628,9 @@ struct RebindState {
     uint32_t mouse = 0;
     std::array<bool, SDL_GAMEPAD_BUTTON_COUNT> buttons{};
     std::array<bool, SDL_GAMEPAD_AXIS_COUNT> axesReady{};
+    // A GameCube controller's trigger pulled past half (PollRebind): its click is the binding when it comes, the
+    // analog trigger only if it is let go without one (a plugged trigger has no click).
+    uint32_t pendingTrigger = PAD_NATIVE_BUTTON_INVALID;
 } g_rebind;
 
 void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secondary = false) {
@@ -647,8 +680,12 @@ void CompleteRebind(uint32_t value) {
             if (alternate[i].padButton == capture.target) alternateValue = alternate[i].nativeButton;
         std::string config = NativeBindingConfig(primaryValue);
         if (alternateValue != PAD_NATIVE_BUTTON_INVALID) config += ',' + NativeBindingConfig(alternateValue);
-        for (size_t i = 0; i < kControllerButtons.size(); ++i)
-            if (kControllerButtons[i].padButton == capture.target) RuntimeConfigFile::SetControllerButton(i, config);
+        // Not a GameCube controller's: the shared [controller] lines don't play on it (ApplyConfiguredMappings), and
+        // its own buttons' names would move other pads' buttons. Its .controller file keeps it (PADSerializeMappings).
+        if (!IsGameCubePad(pad)) {
+            for (size_t i = 0; i < kControllerButtons.size(); ++i)
+                if (kControllerButtons[i].padButton == capture.target) RuntimeConfigFile::SetControllerButton(i, config);
+        }
     } else if (capture.kind == RebindKind::MuteHotkey) {
         g_muteHotkey = static_cast<int32_t>(value);
         RuntimeConfigFile::SetMuteHotkey(g_muteHotkey);
@@ -698,11 +735,23 @@ void PollRebind(bool overControl, bool clear = false) {
                 if (pressed && !g_rebind.buttons[i]) CompleteRebind(i);
                 g_rebind.buttons[i] = pressed;
             }
+            // A GameCube controller's trigger passes half long before it clicks (bug report #635: L and R went on the
+            // analog trigger at half, "LEFT TRIGGER (LT / L2)", unless pulled all the way in one frame), so there the
+            // click (misc3 / misc4, a button above) is the binding; the analog trigger only once let go without one.
+            const bool gameCube = IsGameCubePad(pad);
             for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT && g_rebind.active; ++i) {
                 const int value = SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(i));
+                const bool trigger = i == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || i == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+                const uint32_t binding = PADEncodeAxisButton(i, value < 0);
+                if (gameCube && trigger && std::abs(value) < 8000 && g_rebind.pendingTrigger == PADEncodeAxisButton(i, false)) {
+                    CompleteRebind(g_rebind.pendingTrigger);
+                    break;
+                }
                 if (std::abs(value) < 8000) g_rebind.axesReady[i] = true;
-                if (g_rebind.axesReady[i] && std::abs(value) >= 16384)
-                    CompleteRebind(PADEncodeAxisButton(i, value < 0));
+                if (g_rebind.axesReady[i] && std::abs(value) >= 16384) {
+                    if (!gameCube || !trigger) CompleteRebind(binding);
+                    else if (g_rebind.pendingTrigger == PAD_NATIVE_BUTTON_INVALID && value > 0) g_rebind.pendingTrigger = binding;
+                }
             }
         }
     }
@@ -1157,12 +1206,15 @@ void DrawAudioSettings() {
     // Brawl (Mario Kart Wii's), so they did nothing (settings_menu.inc AudioRows).
     const float labelColumn = ImGui::GetCursorPosX() + ImGui::CalcItemWidth();
     if (ImGui::Checkbox("Mute", &g_audioMuted)) {
-        AudioBackend::Instance().SetMuted(g_audioMuted);
-        RuntimeConfigFile::SetAudioMuted(g_audioMuted);
+        SetAudioMutedBy(g_audioMuted, "the options menu");
     }
     ImGui::SameLine();
     DrawKeyBinding("Mute shortcut", g_muteHotkey, RebindKind::MuteHotkey, 0,
                    std::max(60.0f, labelColumn - ImGui::GetCursorPosX()));
+    if (ImGui::Checkbox("Background Audio", &g_backgroundAudio)) {
+        AudioBackend::Instance().SetBackgroundAudio(g_backgroundAudio);
+        RuntimeConfigFile::SetBackgroundAudio(g_backgroundAudio);
+    }
     ImGui::Separator();
     if (ImGui::Checkbox("Mix audio on a worker thread", &g_audioMixWorker)) {
         // Applies immediately: SetMixWorkerEnabled joins any in-flight mix
@@ -2125,7 +2177,10 @@ void DrawExitPrompt() {
     if (g_exitPromptOpen && !ImGui::IsPopupOpen(kTitle)) ImGui::OpenPopup(kTitle);
     if (!ImGui::BeginPopupModal(kTitle, &g_exitPromptOpen, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::TextUnformatted("Quit the game?");
-    if (ImGui::Button("Exit", ImVec2(120.0f, 0.0f))) ExitForAuroraWindowClose();
+    if (ImGui::Button("Exit", ImVec2(120.0f, 0.0f))) {
+        g_exitPromptOpen = false;
+        RequestWindowClose();
+    }
     ImGui::SameLine();
     if (ImGui::Button("Cancel", ImVec2(120.0f, 0.0f))) g_exitPromptOpen = false;
     if (!g_exitPromptOpen) ImGui::CloseCurrentPopup();
@@ -2267,23 +2322,56 @@ bool IsToggleKey(const SDL_Event& event, SDL_Scancode code) {
     return event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.scancode == code;
 }
 
-// Escape plays a button: a port's keyboard bindings use it, or (Brawl Online) Dolphin's controls do.
-bool EscapeIsAGameKey() {
+#if MKW_BRAWL_ONLINE_CORE
+// The word Dolphin's Controllers settings name `code` by in GCPadNew.ini (DirectInput's key names, InputCommon
+// DInput/NamedKeys.h: `BACKSLASH`, `RETURN`, `F5`), or "" when it isn't one of the keys known here.
+std::string DolphinKeyName(SDL_Scancode code) {
+    switch (code) {
+    case SDL_SCANCODE_BACKSLASH: return "BACKSLASH";
+    case SDL_SCANCODE_NONUSBACKSLASH: return "OEM_102";
+    case SDL_SCANCODE_LEFTBRACKET: return "LBRACKET";
+    case SDL_SCANCODE_RIGHTBRACKET: return "RBRACKET";
+    case SDL_SCANCODE_APOSTROPHE: return "APOSTROPHE";
+    case SDL_SCANCODE_GRAVE: return "GRAVE";
+    case SDL_SCANCODE_COMMA: return "COMMA";
+    case SDL_SCANCODE_PERIOD: return "PERIOD";
+    case SDL_SCANCODE_SLASH: return "SLASH";
+    case SDL_SCANCODE_MINUS: return "MINUS";
+    case SDL_SCANCODE_EQUALS: return "EQUALS";
+    case SDL_SCANCODE_SEMICOLON: return "SEMICOLON";
+    default: break;
+    }
+    // Letters, digits, F1-F12, Escape, Return, Space, Tab, Backspace: SDL's name in capitals ("Return" = RETURN).
+    std::string name;
+    const char* sdl = SDL_GetScancodeName(code);
+    for (const char* c = sdl; c != nullptr && *c != '\0'; ++c) {
+        if (!std::isalnum(static_cast<unsigned char>(*c))) return "";
+        name += static_cast<char>(std::toupper(static_cast<unsigned char>(*c)));
+    }
+    return name;
+}
+#endif
+
+// `code` plays a button: a port's keyboard bindings use it, or (Brawl Online) Dolphin's controls do.
+bool KeyIsAGameKey(SDL_Scancode code) {
     for (u32 port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
         u32 count = 0;
         const PADKeyButtonBinding* keys = PADGetKeyButtonBindings(port, &count);
         if (keys == nullptr) continue;  // the keyboard doesn't play this port
         for (u32 i = 0; i < count; ++i)
-            if (keys[i].scancode == SDL_SCANCODE_ESCAPE) return true;
+            if (keys[i].scancode == code) return true;
         const PADKeyAxisBinding* axes = PADGetKeyAxisBindings(port, &count);
         for (u32 i = 0; axes != nullptr && i < count; ++i)
-            if (axes[i].scancode == SDL_SCANCODE_ESCAPE) return true;
+            if (axes[i].scancode == code) return true;
     }
 #if MKW_BRAWL_ONLINE_CORE
-    if (BrawlOnlineCore::DolphinControlsUseKey("ESCAPE")) return true;
+    const std::string name = DolphinKeyName(code);
+    if (!name.empty() && BrawlOnlineCore::DolphinControlsUseKey(name.c_str())) return true;
 #endif
     return false;
 }
+
+bool EscapeIsAGameKey() { return KeyIsAGameKey(SDL_SCANCODE_ESCAPE); }
 
 bool IsMouseActivity(const SDL_Event& event) {
     switch (event.type) {
@@ -2348,6 +2436,7 @@ void InitializeRuntimeSettings() noexcept {
     ApplyConfiguredMappings();
     AudioBackend::Instance().SetMasterVolume(static_cast<float>(g_audioVolumePercent) / 100.0f);
     AudioBackend::Instance().SetMuted(g_audioMuted);
+    AudioBackend::Instance().SetBackgroundAudio(g_backgroundAudio);
     // MusicAttenuation's category volumes and media watcher stay at their defaults (full, off): the menu no longer
     // offers them and they find no sound buses in Brawl. A saved [audio] attenuate setting would only start its
     // media-session polling thread for nothing.
@@ -2358,7 +2447,6 @@ void InitializeRuntimeSettings() noexcept {
     InitializeVideoSettings();
     const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
     LimitResolutionForFrameRate();
-    LimitResolutionForIntegratedGpu();
     aurora_set_frame_interpolation_mode(g_framePredict ? AURORA_FRAME_INTERPOLATION_PREDICT
                                                        : AURORA_FRAME_INTERPOLATION_INTERPOLATE);
     aurora_set_frame_interpolation_fps(targetFps);
@@ -2431,11 +2519,16 @@ void HandleEvents(const AuroraEvent* events) noexcept {
         // Keys typed into Brawl Online's chat box are not hotkeys.
         if (BrawlOnlineCore::UiBlocksInput() && ev->sdl.type == SDL_EVENT_KEY_DOWN) continue;
 #endif
+        // The Mute shortcut (the backslash key by default, right above Enter, a keyboard's START) is no shortcut while
+        // the same key plays a button, as Escape below; and it says what it did on screen, in the words of the menu's
+        // Audio label: Mute is kept, so pressed by mistake it left the game silent at every start after, with nothing
+        // to say why (Brawl Online's board, 2026-12-12).
         if (!g_rebind.active && g_muteHotkey != PAD_KEY_INVALID &&
-            IsToggleKey(ev->sdl, static_cast<SDL_Scancode>(g_muteHotkey))) {
-            g_audioMuted = !g_audioMuted;
-            AudioBackend::Instance().SetMuted(g_audioMuted);
-            RuntimeConfigFile::SetAudioMuted(g_audioMuted);
+            IsToggleKey(ev->sdl, static_cast<SDL_Scancode>(g_muteHotkey)) &&
+            !KeyIsAGameKey(static_cast<SDL_Scancode>(g_muteHotkey))) {
+            SetAudioMutedBy(!g_audioMuted, (std::string(KeyBindingName(g_muteHotkey)) + " key").c_str());
+            g_notice = g_audioMuted ? "Audio: Muted" : "Audio: " + std::to_string(g_audioVolumePercent) + "%";
+            g_noticeFrames = 60 * 3;
         }
         // Escape opens the options menu, as a PC game's Escape does (Sarah's board, card 797); open, it is the menu's
         // Back (MK::ReadNav), which closes it from the tabs. It closes the quit prompt and a controller's mapping wizard
@@ -2554,6 +2647,8 @@ void Draw() noexcept {
     // thread as PADRead, so no concurrent access to the scanner's state.
     WiiRemoteInput::Poll();
     ApplyConfiguredMappings();
+    // Background Audio off: silent while the window is not in focus.
+    AudioBackend::Instance().SetWindowFocus(aurora_window_focused());
     PersistDisplayModeIfChanged();
     UpdateAutoVSync();
     UpdateCursorAutoHide();
