@@ -220,7 +220,7 @@ void FunRows(std::vector<MenuRow>& rows) {
          }});
     if (outlines != 0) {
         const int profile = RuntimeConfigFile::Outline3dsProfile();
-        rows.push_back({"3DS outline profile", aurora_get_outline_3ds_profile_name(profile),
+        rows.push_back({"3DS Outline Profile", aurora_get_outline_3ds_profile_name(profile),
                         "Color, blending and distance response from the selected 3DS stage profile.",
                         [profile](int step) {
                             const int next = Cycle(profile, step, aurora_get_outline_3ds_profile_count());
