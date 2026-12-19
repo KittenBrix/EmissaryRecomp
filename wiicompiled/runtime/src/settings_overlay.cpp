@@ -275,21 +275,6 @@ void LimitResolutionForFrameRate() {
 std::string g_notice;
 int g_noticeFrames = 0;
 
-// An integrated GPU (a mini PC's Radeon 780M in a player's video) drops well below 60 fps above 1080p: start at
-// 1080p for this session and say so. The saved choice stays, and F10 can raise it again.
-void LimitResolutionForIntegratedGpu() {
-    if (!GraphicsInfo::Integrated() || DisplaySettings::LinesForScale(g_resolutionScale) <= 1080.5f) {
-        return;
-    }
-    g_resolutionScale = 2.25f;
-    DisplaySettings::Settings settings = DisplaySettings::Latest();
-    settings.renderScale = g_resolutionScale;
-    DisplaySettings::Request(settings);
-    g_notice = "Integrated graphics: rendering at 1080p to keep the game at full speed. Options (F10) > Graphics > Resolution raises it.";
-    g_noticeFrames = 60 * 8;
-    RT_LOGF(RT_TAG_CONFIG, "integrated GPU: rendering at 1080p this session (the saved resolution is kept)\n");
-}
-
 // The overlay's small boxes (notices, shaders compiling, FPS) in Noto Sans at `px` pixels, when Brawl Online's build has
 // the menus' fonts: ImGui's own font is a 13-pixel bitmap, blurred when scaled up. False: no font pushed.
 bool PushOverlayFont(float px) {
@@ -2417,7 +2402,6 @@ void InitializeRuntimeSettings() noexcept {
     InitializeVideoSettings();
     const uint32_t targetFps = kFrameInterpolationTargetFps[static_cast<size_t>(g_frameInterpolationMode)];
     LimitResolutionForFrameRate();
-    LimitResolutionForIntegratedGpu();
     aurora_set_frame_interpolation_mode(g_framePredict ? AURORA_FRAME_INTERPOLATION_PREDICT
                                                        : AURORA_FRAME_INTERPOLATION_INTERPOLATE);
     aurora_set_frame_interpolation_fps(targetFps);
