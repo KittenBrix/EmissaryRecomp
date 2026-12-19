@@ -87,6 +87,7 @@ public final class GameActivity extends SDLActivity {
         }
         // Before the game's first socket: it stays on the network it starts on, and changes are logged.
         NetworkWatch.start(this);
+        if (savedInstanceState == null) GamePerformance.warnIfHot(this);
         if (!new File(gameDir(this), "sys/main.dol").isFile()) {
             Toast.makeText(this, "No extracted Brawl disc in " + gameDir(this), Toast.LENGTH_LONG).show();
         }
