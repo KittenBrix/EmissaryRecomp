@@ -715,7 +715,7 @@ static void copy_tex_decoded(void* dest, GXBool clear) {
     // Clear alpha with a pipeline that matches the pass sample count.
     aurora::gfx::push_draw_command(aurora::gfx::clear::DrawData{
         .pipeline = aurora::gfx::pipeline_ref(aurora::gfx::clear::PipelineConfig{
-            .msaaSamples = aurora::gfx::get_sample_count(),
+            .msaaSamples = static_cast<uint16_t>(aurora::gfx::get_sample_count()),
             .clearColor = false,
             .clearAlpha = true,
             .clearDepth = false,

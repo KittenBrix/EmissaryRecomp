@@ -1747,6 +1747,7 @@ bool begin_frame_impl(bool pumpEvents, ImGuiFramePolicy imguiPolicy, bool* imgui
       g_surfaceReconfigurePending.load(std::memory_order_acquire);
   const bool surfaceMutationRequired =
       surfaceReconfigurePending || gpu::vsync_change_pending() || gpu::msaa_change_pending() ||
+      gfx::outline::style_change_pending() ||
       !window::is_presentable() || !gpu::has_surface() ||
       window::native_resize_pending() ||
       !window::native_window_size_matches(
@@ -1792,8 +1793,8 @@ bool begin_frame_impl(bool pumpEvents, ImGuiFramePolicy imguiPolicy, bool* imgui
       const auto size = window::get_window_size();
       gpu::resize_swapchain(size.fb_width, size.fb_height, size.native_fb_width, size.native_fb_height, true);
     }
-    // So does an anti-aliasing change: new render targets, and the cached pipelines at the new sample count.
-    if (gpu::take_msaa_change()) {
+    // Change the outline mode, depth target and compatible pipelines at the same idle boundary.
+    if (gpu::take_target_change()) {
       gfx::prewarm_for_sample_count(gpu::g_graphicsConfig.msaaSamples);
     }
   } else if (window::is_paused()) {

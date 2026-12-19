@@ -6,6 +6,7 @@
 #include "gfx/common.hpp"
 #include "gfx/efb_ram_copy.hpp"
 #include "gfx/outline_state.hpp"
+#include "gfx/pipeline_cache.hpp"
 #include "gx/fifo.hpp"
 #include "gx/gx.hpp"
 #include "gx/pipeline.hpp"
@@ -190,8 +191,10 @@ void quad(float z, bool red, float shift = 0.f, unsigned listMode = 0, float war
 Pixels render(unsigned splits, bool laterForeground = false, unsigned listMode = 0, float warp = 0.f,
               bool flash = false, MaterialFixture material = MaterialFixture::Flat, bool metal = false,
               DepthFixture depth = {}, bool bodyDepthWrite = true, bool bodyDepthTest = true,
-              int interpolatedFrame = -1, ModelFixture model = {}) {
+              int interpolatedFrame = -1, ModelFixture model = {}, bool disableAfterSeal = false) {
     gx::g_gxState.clearColor = {.5f, .7f, .5f, 1.f};
+    if (gpu::take_target_change())
+        gfx::prewarm_for_sample_count(gpu::g_graphicsConfig.msaaSamples);
     require(gfx::begin_frame(), "frame begin failed");
     GXSetViewport(0, 0, 64, 64, 0, 1);
     GXSetScissor(0, 0, 64, 64);
@@ -443,7 +446,15 @@ Pixels render(unsigned splits, bool laterForeground = false, unsigned listMode =
     gfx::end_frame(encoder);
     if (interpolatedFrame >= 0)
         require(gx::has_interpolated_frame(), "source-normal fixture did not produce an inserted frame");
-    gfx::render(encoder, interpolatedFrame);
+    if (disableAfterSeal) {
+        gfx::SealedFrame sealed;
+        gfx::seal_frame(sealed);
+        aurora_set_outline_style(0.f, 0.f);
+        require(gpu::take_target_change(), "switching off did not replace the depth target");
+        gfx::render(sealed, encoder, interpolatedFrame);
+    } else {
+        gfx::render(encoder, interpolatedFrame);
+    }
     gfx::efb_ram::encode_downloads(encoder);
     encoder.submit();
     require(gfx::efb_ram::complete_downloads(), "readback failed");
@@ -473,12 +484,24 @@ int main(int argc, char** argv) {
         GXInit(fifo.data(), fifo.size());
         gx::g_gxState.viewportPolicy = AURORA_VIEWPORT_NATIVE;
         aurora_set_skip_unready_pipelines(false);
-        gfx::outline::set_3ds_style(1.f);
+        require(gpu::g_depthBuffer.texture->format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                "startup with outlines off allocated stencil");
+        aurora_set_outline_3ds_style(1.f);
         const auto control = render(false);
+        require(gpu::g_depthBuffer.texture->format != SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                "3DS outlines did not acquire stencil");
+        require(render(0, false, 0, 0.f, false, MaterialFixture::Flat, false, {}, true, true, -1, {}, true) == control,
+                "disabling outlines changed a previously sealed frame");
+        require(gpu::g_depthBuffer.texture->format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                "off did not restore depth-only rendering");
         const auto tile = ((32 / 4) * 16 + 32 / 4) * 64;
         require(control[tile + 1] == 255, "control lost the foreground body");
+        aurora_set_outline_3ds_style(1.f);
+        require(render(0) == control, "re-enabling outlines changed the frame");
+        const auto depth = gpu::g_depthBuffer.texture;
         gfx::outline::set_3ds_style(1.34f);
         const auto thickest = render(0);
+        require(gpu::g_depthBuffer.texture == depth, "width-only change recreated the depth buffer");
         require(thickest != control, "Thickest did not widen the normal outline");
         require(thickest[tile + 1] == control[tile + 1], "Thickest changed the foreground body");
         require(thickest == render(4), "staging continuation changed Thickest pixels");
@@ -522,6 +545,8 @@ int main(int argc, char** argv) {
         }
         gfx::outline::set_3ds_style(0.f);
         color_near(renderModel(team), {128, 179, 128}, "team battle re-enabled disabled outlines");
+        require(gpu::g_depthBuffer.texture->format == SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+                "disabling outlines retained stencil");
         gfx::outline::set_style(.0035f, .3f);
         require(renderModel(team) == renderModel({}), "team battle changed classic outline width");
         gfx::outline::set_3ds_style(1.f);
