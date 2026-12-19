@@ -1,3 +1,4 @@
+#include <aurora/outline.h>
 // settings_video.inc - how the game looks: quality presets, anti-aliasing (MSAA), anisotropic filtering, V-Sync's
 // automatic setting (off, unless a G-Sync / FreeSync screen would tear; display_refresh.h) and the picture adjustments drawn in the
 // present pass (the CRT filter, sharpening, brightness, contrast, vibrance). All of it is display only: nothing here reaches the
@@ -106,14 +107,17 @@ void ApplyPictureAdjustments() {
     LocalsMode::SetEnabled(g_crt == 3);
 }
 
-// About one 240-line pixel Thin, two Thick at normal zoom.
 void ApplyOutlineStyle(int32_t outlines) {
-    if (outlines >= 2) {
-        aurora_set_outline_style(0.007f, 0.6f);
-    } else if (outlines == 1) {
-        aurora_set_outline_style(0.0035f, 0.3f);
-    } else {
+    if (outlines == 0) {
         aurora_set_outline_style(0.0f, 0.0f);
+    } else {
+        aurora_set_outline_3ds_profile(RuntimeConfigFile::Outline3dsProfile());
+        float width = 1.0f;
+        if (outlines == 1)
+            width = 0.66f;
+        else if (outlines == 3)
+            width = 1.34f;
+        aurora_set_outline_3ds_style(width);
     }
 }
 

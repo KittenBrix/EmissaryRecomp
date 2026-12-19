@@ -5,6 +5,7 @@
 #include "../../gx/fifo.hpp"
 #include "../../gx/gx_worker.hpp"
 #include "../../gfx/common.hpp"
+#include "../../gfx/outline_state.hpp"
 
 #include <cstring>
 
@@ -19,6 +20,7 @@ static void process_display_list(const u8* data, u32 nbytes, bool bigEndian) {
     ReplayScope() { aurora::gx::fifo::g_replayingDisplayList = true; }
     ~ReplayScope() { aurora::gx::fifo::g_replayingDisplayList = prev; }
   } replayScope;
+  aurora::gx::fifo::OutlineShapeScope outlineShape(data, nbytes, bigEndian);
   u32 consumed = 0;
   bool retried = false;
   while (consumed < nbytes) {
