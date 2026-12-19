@@ -694,6 +694,20 @@ const void* s_outlinePositionArray = nullptr;
 std::vector<std::shared_ptr<const gfx::outline::EdgeMesh>> s_outlineShapes;
 absl::flat_hash_map<u64, std::shared_ptr<const gfx::outline::EdgeMesh>> s_outlineMeshes;
 size_t s_outlineMeshBytes = 0;
+// Beside each of s_outlineShapes: its key in s_outlineMeshes (0 for none) and the position and normal arrays that key
+// digested.
+struct OutlineShapeSource {
+  u64 key = 0;
+  AttrArray position{};
+  AttrArray normal{};
+};
+std::vector<OutlineShapeSource> s_outlineShapeSources;
+// A draw's rebuilt normals (append_outline_normals), by its shape's key and everything else they are read from: the
+// vertex bytes, the vertex format and descriptor, the palette and the current matrix. Looking each vertex up in its
+// shape every frame was two thirds of the GX thread's work with outlines on (a fighter's lists come back unchanged).
+// Emptied with s_outlineMeshes.
+absl::flat_hash_map<u64, std::vector<std::array<float, 3>>> s_outlineNormalCache;
+size_t s_outlineNormalBytes = 0;
 
 bool outline_geometry_active() {
   return gfx::outline::three_ds_on() && g_gxState.outline.character && !s_outlineShapes.empty() &&
@@ -4065,9 +4079,28 @@ bool outline_vertex(GXVtxFmt fmt, const u8* v, const OutlinePalette& palette, gf
 // Appends one draw's normals to `normals`; false (and `normals` as it was) when a vertex can't be read.
 bool append_outline_normals(std::vector<std::array<float, 3>>& normals, GXVtxFmt fmt, const u8* vertices, u32 count) {
   const size_t start = normals.size();
-  normals.reserve(start + count);
   const auto& mesh = *s_outlineShapes.back();
   const u32 stride = vtx_size_pure(fmt);
+  // Cached only while the arrays are those the shape's key digested (a list that moves them reads other memory).
+  const auto& source = s_outlineShapeSources.back();
+  u64 cacheKey = 0;
+  if (source.key != 0 && g_gxState.arrays[GX_VA_POS] == source.position &&
+      g_gxState.arrays[GX_VA_NRM] == source.normal) {
+    Hasher hash(source.key);
+    hash.update(fmt);
+    hash.update(count);
+    hash.update(s_outlinePalette);
+    hash.update(g_gxState.currentPnMtx);
+    hash.update(g_gxState.vtxFmts[fmt]);
+    hash.update(g_gxState.vtxDesc.data(), sizeof(g_gxState.vtxDesc));
+    hash.update(vertices, size_t(count) * stride);
+    cacheKey = hash.digest();
+    if (const auto it = s_outlineNormalCache.find(cacheKey); it != s_outlineNormalCache.end()) {
+      normals.insert(normals.end(), it->second.begin(), it->second.end());
+      return true;
+    }
+  }
+  normals.reserve(start + count);
   for (u32 i = 0; i < count; ++i) {
     gfx::outline::EdgeVertex v;
     if (!outline_vertex(fmt, vertices + size_t(i) * stride, s_outlinePalette, v)) {
@@ -4075,6 +4108,14 @@ bool append_outline_normals(std::vector<std::array<float, 3>>& normals, GXVtxFmt
       return false;
     }
     normals.push_back(mesh.normal(v));
+  }
+  if (cacheKey != 0) {
+    if (s_outlineNormalBytes >= 16 * 1024 * 1024) {
+      s_outlineNormalCache.clear();
+      s_outlineNormalBytes = 0;
+    }
+    s_outlineNormalCache.emplace(cacheKey, std::vector<std::array<float, 3>>(normals.begin() + start, normals.end()));
+    s_outlineNormalBytes += size_t(count) * sizeof(normals[0]);
   }
   return true;
 }
@@ -4122,6 +4163,7 @@ OutlineShapeScope::OutlineShapeScope(const uint8_t* data, uint32_t size, bool bi
     return;
   active_ = true;
   s_outlineShapes.push_back(nullptr);
+  s_outlineShapeSources.emplace_back();
   if (!bigEndian)
     return;
   static u32 clearsSeen = 0;
@@ -4129,6 +4171,8 @@ OutlineShapeScope::OutlineShapeScope(const uint8_t* data, uint32_t size, bool bi
   if (clears != clearsSeen || s_outlineMeshes.size() >= 2048 || s_outlineMeshBytes >= 32 * 1024 * 1024) {
     s_outlineMeshes.clear();
     s_outlineMeshBytes = 0;
+    s_outlineNormalCache.clear();
+    s_outlineNormalBytes = 0;
     clearsSeen = clears;
   }
   Hasher hash;
@@ -4146,6 +4190,7 @@ OutlineShapeScope::OutlineShapeScope(const uint8_t* data, uint32_t size, bool bi
       hash.update(array.data, array.size);
   }
   const u64 key = hash.digest();
+  s_outlineShapeSources.back() = {key, g_gxState.arrays[GX_VA_POS], g_gxState.arrays[GX_VA_NRM]};
   if (const auto it = s_outlineMeshes.find(key); it != s_outlineMeshes.end()) {
     s_outlineShapes.back() = it->second;
     return;
@@ -4189,8 +4234,10 @@ OutlineShapeScope::OutlineShapeScope(const uint8_t* data, uint32_t size, bool bi
 }
 
 OutlineShapeScope::~OutlineShapeScope() {
-  if (active_)
+  if (active_) {
     s_outlineShapes.pop_back();
+    s_outlineShapeSources.pop_back();
+  }
 }
 
 // One complete strip, as handle_draw submits it after its zfreeze capture (the compiled path's rare case: a run that
