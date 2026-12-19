@@ -56,6 +56,7 @@ public class DolphinPlayActivity extends FragmentActivity {
                 Os.unsetenv("BRAWL_ONLINE_REPLAY_COMM");
                 Os.unsetenv("BRAWL_ONLINE_MOBILE_DATA");
                 Os.unsetenv("BRAWL_ONLINE_SWING_DELAY");
+                Os.unsetenv("BRAWL_ONLINE_STEADY_PATH");
             } catch (ErrnoException e) {
                 Log.w(TAG, "unsetenv", e);
             }
@@ -106,6 +107,8 @@ public class DolphinPlayActivity extends FragmentActivity {
             // The profile's delay follows how much the round trip swings before each game (core
             // GameplaySession.cpp SwingDelay): a phone's link, Wi-Fi or mobile data, swings more than a desktop's.
             Os.setenv("BRAWL_ONLINE_SWING_DELAY", "1", true);
+            // A player with IPv4 and IPv6 is sent to over the steadier of the two (core SteadyPath).
+            Os.setenv("BRAWL_ONLINE_STEADY_PATH", "1", true);
         } catch (ErrnoException e) {
             Log.w(TAG, "BRAWL_ONLINE_MOBILE_DATA", e);
         }
