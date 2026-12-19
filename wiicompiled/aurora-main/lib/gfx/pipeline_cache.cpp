@@ -682,7 +682,13 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
       }
     }
 
-    config.msaaSamples = samples;
+    // A worker can finish after a settings change. Capture the attachment in the key and callback.
+    config.msaaSamples = static_cast<uint16_t>(samples);
+    config.depthFormat = gpu::g_graphicsConfig.depthFormat;
+    if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+      if (config.depthFormat == SDL_GPU_TEXTUREFORMAT_D32_FLOAT && config.shaderConfig.outlineHull >= 2)
+        continue;
+    }
     find_pipeline_impl(type, config, [=] { return create(config); }, false, record.firstFrameUsed);
   }
 }

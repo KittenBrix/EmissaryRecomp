@@ -38,6 +38,7 @@
 
 #include "../fs_helper.hpp"
 #include "../gfx/common.hpp"
+#include "../gfx/outline_state.hpp"
 #include "../internal.hpp"
 #include "../system_info.hpp"
 #include "../window.hpp"
@@ -1718,6 +1719,15 @@ uint32_t normalized_msaa(uint32_t samples) noexcept {
   return samples >= 8 ? 8 : samples >= 4 ? 4 : samples >= 2 ? 2 : 1;
 }
 
+SDL_GPUTextureFormat depth_format(bool stencil) {
+  if (!stencil)
+    return SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+  return SDL_GPUTextureSupportsFormat(g_device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTURETYPE_2D,
+                                      SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)
+             ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT
+             : SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
+}
+
 // The largest count up to `samples` that both the color and the depth target take.
 uint32_t supported_msaa(uint32_t samples) noexcept {
   samples = normalized_msaa(samples);
@@ -1743,16 +1753,21 @@ bool msaa_change_pending() noexcept { return g_msaaRequest.load(std::memory_orde
 
 uint32_t requested_msaa() noexcept { return normalized_msaa(g_config.msaa); }
 
-bool take_msaa_change() noexcept {
+bool take_target_change() noexcept {
+  gfx::outline::apply_pending_style();
+  const bool stencil = gfx::outline::three_ds_on();
+  const bool depthChanged = stencil != (g_graphicsConfig.depthFormat != SDL_GPU_TEXTUREFORMAT_D32_FLOAT);
   const uint32_t request = g_msaaRequest.exchange(0, std::memory_order_acq_rel);
-  if (request == 0) {
+  if (!depthChanged && request == 0)
+    return false;
+  if (depthChanged)
+    g_graphicsConfig.depthFormat = depth_format(stencil);
+  const uint32_t requested = request ? request : requested_msaa();
+  const uint32_t samples = supported_msaa(requested);
+  if (!depthChanged && samples == g_graphicsConfig.msaaSamples) {
     return false;
   }
-  const uint32_t samples = supported_msaa(request);
-  if (samples == g_graphicsConfig.msaaSamples) {
-    return false;
-  }
-  Log.info("MSAA {}x (asked for {}x)", samples, request);
+  Log.info("MSAA {}x (asked for {}x), stencil {}", samples, requested, stencil);
   g_graphicsConfig.msaaSamples = samples;
   // New targets at the new count, at today's sizes; recorded passes keep the old ones alive until they are done.
   gx::clear_display_copy_cache();
@@ -2176,11 +2191,7 @@ bool initialize(AuroraBackend auroraBackend) {
       .surfaceFormat = SDL_GetGPUSwapchainTextureFormat(g_device, g_window),
       .surfaceWidth = size.native_fb_width,
       .surfaceHeight = size.native_fb_height,
-      .depthFormat =
-          SDL_GPUTextureSupportsFormat(g_device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT, SDL_GPU_TEXTURETYPE_2D,
-                                       SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER)
-              ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT
-              : SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,
+      .depthFormat = depth_format(gfx::outline::three_ds_on()),
       .msaaSamples = g_config.msaa,
       .textureAnisotropy = g_config.maxTextureAnisotropy,
       .maxTextureDimension2D = 16384,
