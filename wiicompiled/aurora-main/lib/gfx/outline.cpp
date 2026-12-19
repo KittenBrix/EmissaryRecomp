@@ -10,9 +10,21 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <mutex>
 
 namespace aurora::gfx::outline {
 namespace {
+// A draw must never see a stencil outline style before its depth attachment is ready.
+std::mutex g_styleMutex;
+std::atomic<bool> g_stylePending{false};
+OutlineStyle g_requestedStyle{};
+
+void request_style(OutlineStyle style) noexcept {
+  std::lock_guard lock(g_styleMutex);
+  g_requestedStyle = style;
+  g_stylePending.store(true, std::memory_order_release);
+}
+
 // Zero width disables either style.
 std::atomic<float> g_width{0.0f}; // 0: off
 std::atomic<uint32_t> g_hullEpoch{1};
@@ -29,20 +41,30 @@ bool three_ds_on() noexcept { return hulls_on() && g_threeDS.load(std::memory_or
 uint32_t hull_epoch() noexcept { return g_hullEpoch.load(std::memory_order_acquire); }
 
 void set_style(float widthFraction, float painterly) noexcept {
-  const bool wasOn = hulls_on();
-  const bool wasThreeDS = g_threeDS.exchange(false, std::memory_order_relaxed);
-  g_width.store(widthFraction > 0.0f ? std::clamp(widthFraction, 0.0005f, 0.05f) : 0.0f, std::memory_order_relaxed);
-  if (hulls_on() != wasOn || wasThreeDS) {
-    g_hullEpoch.fetch_add(1, std::memory_order_acq_rel); // the draws pick their shells up, or drop them, at once
-  }
-  g_painterly.store(std::clamp(painterly, 0.0f, 1.0f), std::memory_order_relaxed);
+  request_style({widthFraction > 0.0f ? std::clamp(widthFraction, 0.0005f, 0.05f) : 0.0f,
+                 std::clamp(painterly, 0.0f, 1.0f), false});
 }
 
 void set_3ds_style(float width) noexcept {
+  request_style({std::clamp(width, 0.0f, 2.0f), 0.f, true});
+}
+
+OutlineStyle current_style() noexcept {
+  return {g_width.load(std::memory_order_relaxed), g_painterly.load(std::memory_order_relaxed), three_ds_on()};
+}
+
+bool style_change_pending() noexcept { return g_stylePending.load(std::memory_order_acquire); }
+
+void apply_pending_style() noexcept {
+  std::lock_guard lock(g_styleMutex);
+  if (!g_stylePending.exchange(false, std::memory_order_acq_rel))
+    return;
   const bool wasOn = hulls_on();
-  const bool wasThreeDS = g_threeDS.exchange(true, std::memory_order_relaxed);
-  g_width.store(std::clamp(width, 0.0f, 2.0f), std::memory_order_relaxed);
-  if (hulls_on() != wasOn || !wasThreeDS)
+  const bool wasThreeDS = three_ds_on();
+  g_threeDS.store(g_requestedStyle.threeDS, std::memory_order_relaxed);
+  g_width.store(g_requestedStyle.width, std::memory_order_relaxed);
+  g_painterly.store(g_requestedStyle.painterly, std::memory_order_relaxed);
+  if (hulls_on() != wasOn || three_ds_on() != wasThreeDS)
     g_hullEpoch.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -60,14 +82,14 @@ void render_hull(const gx::DrawData& data, const PassContext& ctx, gx::DrawEncod
   // later (an interpolated frame several times). The options menu can change the outlines in between: from THICKEST
   // its right arrow turns them OFF. Draw the shell by the kind it was recorded as: a 3DS shell drawn without its vertex
   // textures bound sends null descriptors, which NVIDIA's Vulkan driver crashes on (nvoglv64 read at 0xF0). And skip
-  // a shell recorded for the other setting: it is one frame out of date and the uniforms below follow the new one.
+  // a shell recorded for the other setting than the frame is encoded with (ctx.outlineStyle, sealed with the frame).
   const bool threeDS = data.outline.threeDS;
-  if (threeDS != three_ds_on())
+  if (threeDS != ctx.outlineStyle.threeDS)
     return;
   // Slot 1 in both shader stages: width/swell/depth/brightness, tint, shape, then zoom response.
   const float uniforms[16]{
-      g_width.load(std::memory_order_relaxed),
-      g_painterly.load(std::memory_order_relaxed),
+      ctx.outlineStyle.width,
+      ctx.outlineStyle.painterly,
       5.0f,
       0.3f,
       0.62f,
@@ -85,7 +107,7 @@ void render_hull(const gx::DrawData& data, const PassContext& ctx, gx::DrawEncod
   };
   if (threeDS) {
     const auto& profile = EdgeProfiles[data.outline.profile];
-    std::array<float, 20> edgeUniforms{g_width.load(std::memory_order_relaxed),
+    std::array<float, 20> edgeUniforms{ctx.outlineStyle.width,
                                        data.outline.distance,
                                        float(data.outline.normals.offset),
                                        float(data.outline.normals.size),
@@ -539,7 +561,7 @@ PassEncoder::PassEncoder(const PassContext& context, gx::DrawEncodeState& state,
 void PassEncoder::BeforeDraw(const gx::DrawData* draw, const Range* uniforms) {
   if (!draw || !draw->outline.opaque)
     Flush();
-  if (draw && three_ds_on() && draw->hullPipeline != 0 && pipeline_would_bind(draw->pipeline, requireReady))
+  if (draw && draw->hullPipeline != 0 && pipeline_would_bind(draw->pipeline, requireReady))
     hulls.push_back({draw, uniforms, viewport, scissor});
 }
 

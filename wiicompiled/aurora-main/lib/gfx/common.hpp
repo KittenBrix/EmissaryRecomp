@@ -265,6 +265,13 @@ struct ClipRect {
 
 using gpu::Viewport;
 
+// The worker can prepare the next frame before encoding this one.
+struct OutlineStyle {
+  float width = 0.f;
+  float painterly = 0.f;
+  bool threeDS = false;
+};
+
 // What a draw needs to encode itself into a render pass.
 struct PassContext {
   SDL_GPUCommandBuffer* cmd = nullptr;
@@ -273,6 +280,7 @@ struct PassContext {
   const uint8_t* uniforms = nullptr;
   uint32_t targetWidth = 0;
   uint32_t targetHeight = 0;
+  OutlineStyle outlineStyle{};
 
   [[nodiscard]] const void* uniform(const Range& range) const noexcept { return uniforms + range.offset; }
   // Pushes `range` of the uniform arena to uniform slot `slot` of both graphics stages.

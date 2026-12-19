@@ -266,6 +266,7 @@ static void recycle_render_passes(std::vector<RenderPass>& passes) noexcept {
 }
 
 struct SealedFrameData {
+  OutlineStyle outlineStyle;
   depth_peek::FrameMapping depthMapping;
   const uint8_t* uniforms = nullptr;
   DebugFrameData debug;
@@ -565,7 +566,9 @@ void push_draw_command(clear::DrawData data) {
 
 template <>
 PipelineRef pipeline_ref(const clear::PipelineConfig& config) {
-  return find_pipeline(ShaderType::Clear, config, [=] { return create_pipeline(config); });
+  auto target = config;
+  target.depthFormat = gpu::g_graphicsConfig.depthFormat;
+  return find_pipeline(ShaderType::Clear, target, [=] { return create_pipeline(target); });
 }
 
 bool add_resolve_patch(const TextureHandle& source, TextureHandle dst, uint32_t x, uint32_t y, uint32_t width,
@@ -726,7 +729,7 @@ void resolve_pass(TextureHandle texture, ClipRect rect, bool clearColor, bool cl
     // clear draw unless the load op can clear all of it.
     push_draw_command(clear::DrawData{
         .pipeline = pipeline_ref(clear::PipelineConfig{
-            .msaaSamples = msaaSamples,
+            .msaaSamples = static_cast<uint16_t>(msaaSamples),
             .clearColor = clearColor,
             .clearAlpha = clearAlpha,
             .clearDepth = clearDepth,
@@ -761,7 +764,7 @@ void clear_rect(ClipRect rect, bool clearColor, bool clearAlpha, bool clearDepth
                           rect.height >= static_cast<int32_t>(pass.targetSize.height);
   push_draw_command(clear::DrawData{
       .pipeline = pipeline_ref(clear::PipelineConfig{
-          .msaaSamples = pass.msaaSamples,
+          .msaaSamples = static_cast<uint16_t>(pass.msaaSamples),
           .clearColor = clearColor,
           .clearAlpha = clearAlpha,
           .clearDepth = clearDepth,
@@ -1285,7 +1288,7 @@ static void render_pass_impl(const PassContext& ctx, const std::vector<RenderPas
 
 static void render_impl(std::vector<RenderPass>& renderPasses, gpu::Encoder& cmd, const uint8_t* uniforms,
                         int32_t interpolatedFrame, bool finalize, DebugFrameData& debugFrame,
-                        const depth_peek::FrameMapping& depthMapping, bool recycle = true) {
+                        const depth_peek::FrameMapping& depthMapping, OutlineStyle style, bool recycle = true) {
   ZoneScoped;
   // Palette conversions and EFB copies run in every slot, in pass order: replay slots are encoded
   // before the native render, so skipping them made a slot sample copies this frame had not made yet
@@ -1334,13 +1337,16 @@ static void render_impl(std::vector<RenderPass>& renderPasses, gpu::Encoder& cmd
         .store_op = passInfo.resolveView ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_STORE,
         .resolve_texture = passInfo.resolveView ? passInfo.resolveView->handle : nullptr,
     };
+    const bool stencil = passInfo.depthView->format != SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
     const SDL_GPUDepthStencilTargetInfo depthTarget{
         .texture = passInfo.depthView->handle,
         .clear_depth = passInfo.clearDepthValue,
         .load_op = passInfo.clearDepth ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
         .store_op = SDL_GPU_STOREOP_STORE,
-        .stencil_load_op = passInfo.clearStencil || passInfo.clearDepth ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD,
-        .stencil_store_op = SDL_GPU_STOREOP_STORE,
+        .stencil_load_op = !stencil                                     ? SDL_GPU_LOADOP_DONT_CARE
+                           : passInfo.clearStencil || passInfo.clearDepth ? SDL_GPU_LOADOP_CLEAR
+                                                                          : SDL_GPU_LOADOP_LOAD,
+        .stencil_store_op = stencil ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE,
         .clear_stencil = 200,
     };
 
@@ -1352,6 +1358,7 @@ static void render_impl(std::vector<RenderPass>& renderPasses, gpu::Encoder& cmd
         .uniforms = uniforms,
         .targetWidth = passInfo.targetSize.width,
         .targetHeight = passInfo.targetSize.height,
+        .outlineStyle = style,
     };
     render_pass_impl(ctx, renderPasses, i, interpolatedFrame, debugFrame);
     SDL_EndGPURenderPass(pass);
@@ -1443,6 +1450,7 @@ static void render_impl(std::vector<RenderPass>& renderPasses, gpu::Encoder& cmd
 }
 
 void seal_frame(SealedFrame& out) noexcept {
+  out.data().outlineStyle = outline::current_style();
   out.data().depthMapping = depth_peek::capture_frame_mapping();
   out.data().uniforms = g_batchUniforms;
   ZoneScoped;
@@ -1468,14 +1476,14 @@ void seal_frame(SealedFrame& out) noexcept {
 
 void render(SealedFrame& frame, gpu::Encoder& cmd, int32_t interpolatedFrame, bool finalize, bool recycle) {
   render_impl(frame.data().passes, cmd, frame.data().uniforms, interpolatedFrame, finalize, frame.data().debug,
-              frame.data().depthMapping, recycle);
+              frame.data().depthMapping, frame.data().outlineStyle, recycle);
 }
 
 void recycle_sealed_passes(SealedFrame& frame) noexcept { recycle_render_passes(frame.data().passes); }
 
 void render(gpu::Encoder& cmd, int32_t interpolatedFrame, bool finalize) {
   render_impl(g_renderPasses, cmd, g_batchUniforms, interpolatedFrame, finalize, g_debugFrame,
-              depth_peek::capture_frame_mapping());
+              depth_peek::capture_frame_mapping(), outline::current_style());
   if (finalize) {
     g_currentRenderPass = UINT32_MAX;
     expire_bind_group_cache();
@@ -1530,9 +1538,11 @@ static void render_pass_impl(const PassContext& ctx, const std::vector<RenderPas
   SDL_BindGPUVertexStorageBuffers(ctx.pass, 0, storageBuffers.data(), storageBuffers.size());
   SDL_BindGPUFragmentSamplers(ctx.pass, 0, emptyTextures.raw.data(), emptyTextures.count);
 
-  outline::PassEncoder outlines(ctx, encodeState, renderPasses[idx].outlines,
-                                renderPasses[idx].requireReadyPipelines, renderPasses[idx].retainOutlines,
-                                renderPasses[idx].outlineStagingSizes);
+  std::optional<outline::PassEncoder> outlines;
+  const auto& pass = renderPasses[idx];
+  if (ctx.outlineStyle.threeDS)
+    outlines.emplace(ctx, encodeState, pass.outlines, pass.requireReadyPipelines, pass.retainOutlines,
+                     pass.outlineStagingSizes);
 
   const auto& commands = renderPasses[idx].commands;
   size_t hullRunEnd = 0;
@@ -1574,7 +1584,8 @@ static void render_pass_impl(const PassContext& ctx, const std::vector<RenderPas
       const SDL_GPUViewport viewport{
           .x = vp.left, .y = vp.top, .w = vp.width, .h = vp.height, .min_depth = minDepth, .max_depth = maxDepth};
       SDL_SetGPUViewport(ctx.pass, &viewport);
-      outlines.viewport = viewport;
+      if (outlines)
+        outlines->viewport = viewport;
     } break;
     case CommandType::SetScissor: {
       const auto& sc = cmd.data.setScissor;
@@ -1587,24 +1598,25 @@ static void render_pass_impl(const PassContext& ctx, const std::vector<RenderPas
           std::clamp(sc.y + sc.height, top, static_cast<int32_t>(size.height));
       const SDL_Rect rect{left, top, right - left, bottom - top};
       SDL_SetGPUScissor(ctx.pass, &rect);
-      outlines.scissor = rect;
+      if (outlines)
+        outlines->scissor = rect;
     } break;
     case CommandType::Draw: {
       const auto& draw = cmd.data.draw;
-      if (draw.type != ShaderType::GX)
-        outlines.BeforeDraw(nullptr, nullptr);
+      if (outlines && draw.type != ShaderType::GX)
+        outlines->BeforeDraw(nullptr, nullptr);
       switch (draw.type) {
       case ShaderType::GX: {
         const auto* uniformOverride = interpolated_uniforms(draw.gx, interpolatedFrame);
-        outlines.BeforeDraw(&draw.gx, uniformOverride);
-        if (!outline::three_ds_on() && draw.gx.hullGroup != 0) {
+        if (outlines)
+          outlines->BeforeDraw(&draw.gx, uniformOverride);
+        else if (draw.gx.hullGroup != 0) {
           const size_t at = static_cast<size_t>(&cmd - commands.data());
           if (at >= hullRunEnd)
             hullRunEnd = render_hull_run(commands, at, ctx, encodeState, renderPasses[idx].requireReadyPipelines,
                                          interpolatedFrame);
         }
-        gx::render(draw.gx, ctx, encodeState, renderPasses[idx].requireReadyPipelines,
-                   interpolated_uniforms(draw.gx, interpolatedFrame));
+        gx::render(draw.gx, ctx, encodeState, pass.requireReadyPipelines, uniformOverride);
       } break;
       case ShaderType::Clear:
         clear::render(draw.clear, ctx, encodeState.currentPipeline);
@@ -1619,7 +1631,8 @@ static void render_pass_impl(const PassContext& ctx, const std::vector<RenderPas
     }
   }
 
-  outlines.Finish();
+  if (outlines)
+    outlines->Finish();
 
 #ifdef AURORA_GFX_DEBUG_GROUPS
   for (size_t i = 0; i < lastDebugGroupStack.size(); ++i) {

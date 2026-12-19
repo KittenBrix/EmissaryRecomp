@@ -73,18 +73,23 @@ int main() {
     if (!check(!aurora::gfx::outline::opaque_draw(rigid), "translucent draw entered the opaque batch"))
         return 1;
     aurora::gfx::outline::set_style(0.0035f, 0.3f);
+    aurora::gfx::outline::apply_pending_style();
     const auto classicEpoch = aurora::gfx::outline::hull_epoch();
     aurora::gfx::outline::set_3ds_style(0.66f);
+    aurora::gfx::outline::apply_pending_style();
     const auto edgeEpoch = aurora::gfx::outline::hull_epoch();
     if (!check(edgeEpoch != classicEpoch, "changing outline style did not refresh cached pipelines"))
         return 1;
     aurora::gfx::outline::set_3ds_style(1.0f);
+    aurora::gfx::outline::apply_pending_style();
     if (!check(aurora::gfx::outline::hull_epoch() == edgeEpoch, "changing width rebuilt outline pipelines"))
         return 1;
     aurora::gfx::outline::set_style(0.007f, 0.6f);
+    aurora::gfx::outline::apply_pending_style();
     if (!check(aurora::gfx::outline::hull_epoch() != edgeEpoch, "classic style retained the stencil pipelines"))
         return 1;
     aurora::gfx::outline::set_style(0.0f, 0.0f);
+    aurora::gfx::outline::apply_pending_style();
     const auto tag = [](bool fighter, uint8_t pass = 0, bool metal = false, bool flat = false, bool team = false) {
         const uint8_t bytes[]{GX_LOAD_AURORA,
                               0,

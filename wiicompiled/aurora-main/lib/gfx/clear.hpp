@@ -15,7 +15,9 @@ struct DrawData {
 constexpr uint32_t ClearPipelineConfigVersion = 3;
 struct PipelineConfig {
   uint32_t version = ClearPipelineConfigVersion;
-  uint32_t msaaSamples = 1;
+  // Share the old sample-count word so existing disk records can still be prewarmed.
+  uint16_t msaaSamples = 1;
+  uint16_t depthFormat = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
   bool clearColor = true;
   bool clearAlpha = true;
   bool clearDepth = true;
