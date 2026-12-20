@@ -37,6 +37,7 @@ EmissaryBridge_ExitCallback g_onExit = nullptr;
 }  // namespace
 
 extern "C" void EmissaryBridge_PrepareSession();  // main.cpp
+extern "C" void EmissaryBridge_FinishRun();  // main.cpp: a window close's teardown (FinishRunForClose)
 static void ResetEngineForNewSession();  // below
 
 bool EmissaryBridge_Start(void* window_scene, EmissaryBridge_ExitCallback on_exit) {
@@ -57,6 +58,7 @@ bool EmissaryBridge_Start(void* window_scene, EmissaryBridge_ExitCallback on_exi
         const int exit_code = EmissaryBridge_Run(1, argv);
         // Returned by itself (the game's main returned, or a fatal error ended it): its window is shut already
         // (RuntimeMain, on the main thread); what the next session needs reset is reset here.
+        EmissaryBridge_FinishRun();
         ResetEngineForNewSession();
         g_running.store(false);
         if (on_exit != nullptr) on_exit(exit_code);

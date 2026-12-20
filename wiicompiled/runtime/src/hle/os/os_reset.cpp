@@ -239,6 +239,14 @@ bool GameShutdown::Begin() noexcept {
         // (EmissaryBridge_EndSession resets what the game uses): this thread asks it again, which the
         // game's thread takes as "closing now" (GameShutdown::Begin, asked twice).
         EmissaryBridge_Stop();
+        // A game thread that takes no event any more (stuck) can't end its session, and nothing else may end it
+        // under that thread: the app ends, as a desktop game's process does at this limit.
+        std::this_thread::sleep_for(kShutdownLimit);
+        if (g_session.load() == session && g_shutdownAsked.load() && EmissaryBridge_IsRunning()) {
+            RT_LOGF(RT_TAG_OS, "close: the game is stuck and took no close: ending the app\n");
+            std::fflush(nullptr);
+            std::_Exit(EXIT_FAILURE);
+        }
 #else
         ExitForAuroraWindowClose();
 #endif

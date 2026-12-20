@@ -2103,6 +2103,10 @@ void ApplyIOSEmbeddedLaunchEnvironment() {
 // engine's runs then): this start's variables (launch.env) and settings (Config.toml: the disc, the video
 // settings, the control device), which the launcher wrote for it. What RuntimeConfigFile::Get() read
 // before is an earlier session's, or from before the launcher wrote the file.
+extern "C" void EmissaryBridge_FinishRun() {
+    FinishRunForClose();
+}
+
 extern "C" void EmissaryBridge_PrepareSession() {
     ApplyIOSEmbeddedLaunchEnvironment();
     RuntimeConfigFile::Mutable() = RuntimeConfigFile::LoadConfigFile();

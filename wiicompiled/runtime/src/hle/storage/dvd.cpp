@@ -222,6 +222,7 @@ uint64_t g_wholeFileSession = 0;
 void ReadWholeFiles() {
     std::unique_ptr<DiscImage::FileSystem> reader;  // readers are per thread
     fs::path readerImage;
+    uint64_t readerSession = 0;  // a new session's disc is opened anew, even at the same path
     uint32_t logged = 0;
     for (;;) {
         WholeFileJob job;
@@ -237,9 +238,10 @@ void ReadWholeFiles() {
             bytes = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(job.size));
             bool ok = false;
             if (!job.image.empty()) {
-                if (!reader || readerImage != job.image) {
+                if (!reader || readerImage != job.image || readerSession != job.session) {
                     reader = DvdRoot::OpenImage(job.image);
                     readerImage = job.image;
+                    readerSession = job.session;
                     if (reader) {
                         reader->AllowWorkers(false);
                     }
