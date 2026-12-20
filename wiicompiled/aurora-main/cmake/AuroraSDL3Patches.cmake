@@ -616,6 +616,14 @@ char *SDL_SYS_GetCurrentDirectory(void)
     commandBuffer->gpuDescriptorHeaps[1] = samplerHeap;
 
     heaps[0] = viewHeap->handle;]==])
+  # Its first test also takes new heaps when the whole table does not fit (index + count > max), the descriptor heap
+  # fix further down. That used to be a patch of its own that rewrote this one's text, so a tree patched once no longer
+  # held this patch's text and the next configure stopped; build folders patched that way are moved to the text here.
+  _aurora_sdl3_update("${_d3d12}" "D3D12 descriptor heap: a table never runs past its end"
+[==[    if (commandBuffer->gpuDescriptorHeaps[heapType] == NULL || /* WiiCompiled */
+        commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex >= commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {]==]
+[==[    if (commandBuffer->gpuDescriptorHeaps[heapType] == NULL || /* WiiCompiled: the whole table fits, AuroraSDL3Patches.cmake */
+        commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex + resourceHandleCount > commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {]==])
   _aurora_sdl3_replace("${_d3d12}" "D3D12 removed device (descriptor write without a heap)"
 [==[    if (commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex >= commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {
         D3D12_INTERNAL_SetGPUDescriptorHeaps(commandBuffer);
@@ -623,8 +631,8 @@ char *SDL_SYS_GetCurrentDirectory(void)
 
     heap = commandBuffer->gpuDescriptorHeaps[heapType];
 ]==]
-[==[    if (commandBuffer->gpuDescriptorHeaps[heapType] == NULL || /* WiiCompiled */
-        commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex >= commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {
+[==[    if (commandBuffer->gpuDescriptorHeaps[heapType] == NULL || /* WiiCompiled: the whole table fits, AuroraSDL3Patches.cmake */
+        commandBuffer->gpuDescriptorHeaps[heapType]->currentDescriptorIndex + resourceHandleCount > commandBuffer->gpuDescriptorHeaps[heapType]->maxDescriptors) {
         D3D12_INTERNAL_SetGPUDescriptorHeaps(commandBuffer);
     }
 
@@ -662,6 +670,72 @@ char *SDL_SYS_GetCurrentDirectory(void)
 [==[    D3D12_INTERNAL_BindComputeResources(d3d12CommandBuffer);
     if (d3d12CommandBuffer->gpuDescriptorHeaps[0] == NULL) { /* WiiCompiled: a removed device */
         return;
+    }
+]==])
+  # Direct3D 12, a full shader-visible descriptor heap (Brawl Online bug report #883, SMOL#641, and #750, BURN#595:
+  # both an RX 9070 XT on Direct3D 12, every crash exit code 1 with c0000005 WRITING 16 bytes at a page start in
+  # amdxc64.dll, from ID3D12Device::CopyDescriptorsSimple in D3D12_INTERNAL_WriteGPUDescriptors, on the frame worker
+  # recording a draw). A command buffer writes each draw's descriptor tables one after the other into its two heaps
+  # (65536 views, 2048 samplers) and takes new heaps once one is full. SDL checked only that the heap's next index was
+  # not past its end, not that the whole table fits, so a table started near the end ran past it: the sampler heap is
+  # 2048 x 16 bytes = 32 KiB on AMD, ending on a page boundary, and the descriptor that should have gone at index 2048
+  # was copied into the next page (unmapped: the crash; mapped: another heap's descriptors overwritten, and the draw's
+  # table read past its heap on the GPU). GX draws bind 0 to 8 samplers each, so a busy frame fills the sampler heap and
+  # ends it at any index. Upstream SDL (main, 2026-12) has the same check.
+  #
+  # Now a draw first checks that all the tables it is about to write fit in both heaps. If one does not, it takes new
+  # heaps before writing any, and writes every table again (a table set before the switch points into the old heaps,
+  # which the command list no longer reads from). WriteGPUDescriptors itself also takes new heaps when the table does
+  # not fit (in the "descriptor write without a heap" patch above), so no write can go past a heap's end (compute:
+  # depth_peek's dispatches rely on that alone).
+  _aurora_sdl3_replace("${_d3d12}" "D3D12 descriptor heap: a draw's tables all fit, or all go to new heaps"
+[==[    D3D12_CPU_DESCRIPTOR_HANDLE cpuHandles[MAX_TEXTURE_SAMPLERS_PER_STAGE];
+    D3D12_GPU_DESCRIPTOR_HANDLE gpuDescriptorHandle;
+    D3D12_VERTEX_BUFFER_VIEW vertexBufferViews[MAX_VERTEX_BUFFERS];
+]==]
+[==[    D3D12_CPU_DESCRIPTOR_HANDLE cpuHandles[MAX_TEXTURE_SAMPLERS_PER_STAGE];
+    D3D12_GPU_DESCRIPTOR_HANDLE gpuDescriptorHandle;
+    D3D12_VERTEX_BUFFER_VIEW vertexBufferViews[MAX_VERTEX_BUFFERS];
+
+    { /* WiiCompiled: room in both heaps for every table this draw writes, AuroraSDL3Patches.cmake */
+        Uint32 views = 0;
+        Uint32 samplers = 0;
+        D3D12DescriptorHeap *viewHeap = commandBuffer->gpuDescriptorHeaps[D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV];
+        D3D12DescriptorHeap *samplerHeap = commandBuffer->gpuDescriptorHeaps[D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER];
+        if (commandBuffer->needVertexSamplerBind) {
+            views += graphicsPipeline->header.num_vertex_samplers;
+            samplers += graphicsPipeline->header.num_vertex_samplers;
+        }
+        if (commandBuffer->needVertexStorageTextureBind) {
+            views += graphicsPipeline->header.num_vertex_storage_textures;
+        }
+        if (commandBuffer->needVertexStorageBufferBind) {
+            views += graphicsPipeline->header.num_vertex_storage_buffers;
+        }
+        if (commandBuffer->needFragmentSamplerBind) {
+            views += graphicsPipeline->header.num_fragment_samplers;
+            samplers += graphicsPipeline->header.num_fragment_samplers;
+        }
+        if (commandBuffer->needFragmentStorageTextureBind) {
+            views += graphicsPipeline->header.num_fragment_storage_textures;
+        }
+        if (commandBuffer->needFragmentStorageBufferBind) {
+            views += graphicsPipeline->header.num_fragment_storage_buffers;
+        }
+        if (viewHeap == NULL || samplerHeap == NULL ||
+            viewHeap->currentDescriptorIndex + views > viewHeap->maxDescriptors ||
+            samplerHeap->currentDescriptorIndex + samplers > samplerHeap->maxDescriptors) {
+            D3D12_INTERNAL_SetGPUDescriptorHeaps(commandBuffer);
+            if (commandBuffer->gpuDescriptorHeaps[0] == NULL) { /* a removed device: keeps the bind flags */
+                return;
+            }
+            commandBuffer->needVertexSamplerBind = true;
+            commandBuffer->needVertexStorageTextureBind = true;
+            commandBuffer->needVertexStorageBufferBind = true;
+            commandBuffer->needFragmentSamplerBind = true;
+            commandBuffer->needFragmentStorageTextureBind = true;
+            commandBuffer->needFragmentStorageBufferBind = true;
+        }
     }
 ]==])
   _aurora_sdl3_replace("${_d3d12}" "D3D12 removed device (test hook)"
