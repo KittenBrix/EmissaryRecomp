@@ -425,13 +425,19 @@ static std::string edge_diffuse_bake(const ShaderConfig& config, const ShaderInf
 std::string build_geometry() {
   std::string code;
 
-    // Recovered distance profile, normalized to the 3DS's 240-line viewport.
+    // Recovered distance profile, normalized to the 3DS's 240-line viewport. The push is in view units, sized so
+    // that the perspective divide by the model's distance leaves a share of the picture's height. An orthographic
+    // projection (GX's w row 0 0 0 1) divides by nothing: Brawl draws an off-screen fighter's bubble that way, from 50
+    // units, and the distance in the push made the shell over half the bubble's height (bug report #924). There the
+    // push leaves the distance out, for the same share of the picture.
     code +=
+        "\n    bool edge_ortho = abs(ubuf.proj[3].z) < 1e-6;"
         "\n    float edge_dist = max(hull.params.y, 0.0);"
         "\n    float edge_t = clamp((edge_dist - hull.edge_range.x) / max(hull.edge_range.z - hull.edge_range.x, "
         "1e-6), 0.0, 1.0);"
         "\n    float edge_size = mix(hull.edge_range.y, hull.edge_range.w, edge_t);"
-        "\n    float edge_push = hull.params.x * edge_size * edge_dist / (120.0 * max(abs(ubuf.proj[1].y), 1e-6));"
+        "\n    float edge_push = hull.params.x * edge_size * (edge_ortho ? 1.0 : edge_dist) / "
+        "(120.0 * max(abs(ubuf.proj[1].y), 1e-6));"
         "\n    vec3 edge_source = trunc(clamp(in_nrm, vec3(-1.0), vec3(1.0)) * 127.0) / 127.0;"
         "\n    if (hull.params.w > 0.0) edge_source = raw_fetch_f32_3(BUFSEL(abuf), uint(hull.params.z) + vidx * 12u, "
         "true);"
@@ -454,6 +460,9 @@ std::string build_geometry() {
         "\n    float edge_bias = edge_dist <= 1.0 ? 0.125 : (edge_dist <= 70.0 ? 0.11 : (edge_dist <= 200.0 ? 0.05 : "
         "0.03));"
         "\n    float edge_near = abs(ubuf.proj[2].w) / max(abs(ubuf.proj[2].z + {}), 1e-6);"
+        // Perspective: the shell's depth goes back by edge_bias / 12 of its distance once divided by w. Orthographic
+        // has no divide: the same view-space distance through the projection's depth scale.
+        "\n    if (edge_ortho) edge_near = edge_dist * abs(ubuf.proj[2].z);"
         "\n    out_pos.z += {} * edge_bias * edge_near / 12.0 * hull.control.w;",
         UseReversedZ ? "1.0" : "0.0", depthSign);
   return code;
