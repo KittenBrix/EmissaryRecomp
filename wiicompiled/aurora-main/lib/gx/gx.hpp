@@ -485,6 +485,17 @@ struct GXState {
   void clearVtxSizeCache() { lastVtxFmt = GX_MAX_VTXFMT; }
 };
 extern GXState g_gxState;
+
+// Options > FUN > Shading. Normal draws as the game does; Wireframe draws the models' triangles (characters, stages)
+// as their edges, while the HUD, menus and backdrop stay solid; Anime is cel shading: simplified textures (flat areas
+// of colour without painted lines, gfx/minimal_texture) with the models' own shading textures, and their light banded
+// into a lit and a shadowed tone; Minimal is flat vector art: the simplified textures unlit, without any shading;
+// Polygonal leaves lit draws unlit, one texture colour per triangle; Invisible hides the characters, all but their 3DS
+// outline when that is on.
+enum class ShadingMode : u8 { Normal = 0, Wireframe = 1, Anime = 2, Polygonal = 3, Invisible = 4, Minimal = 5 };
+constexpr u8 ShadingModeCount = 6;
+void set_shading_mode(ShadingMode mode) noexcept;
+ShadingMode shading_mode() noexcept;
 // Brings g_gxState.zFreezePlane up to date with the draws captured since the last call (command_processor.cpp).
 void resolve_zfreeze_plane() noexcept;
 struct ShaderInfo;
@@ -600,7 +611,13 @@ struct ShaderConfig {
   // then cover all twenty slots instead of the ten position slots.
   u8 pnMtxTexRows : 1 = 0;
   u8 outlineHull : 2 = 0; // 0 body, 1 colour-tinted shell, 2 stencil-masked 3DS shell, 3 body writing the stencil for it
-  u8 numTexGens = 0;
+  u8 numTexGens : 4 = 0;  // at most GX_MAX_TEXCOORD (8)
+  // A ShadingMode, set only on the draws it changes (shading_for_draw): Wireframe on a 3D draw's triangles, Anime,
+  // Polygonal and Minimal on a draw lit by a light. Shares numTexGens's byte, so a pipeline cache record from before it reads as Normal.
+  u8 shading : 3 = 0;
+  // A 3DS shell of a double-sided body (a cape): drawn unculled, each vertex pushed out on the side away from the
+  // camera, so the sheet is outlined from either side (outline::build_geometry).
+  u8 doubleSidedHull : 1 = 0;
   u32 zTexture = 0; // bias[0:23], format[24:25], op[26:27]; 0 disables shader depth output.
   std::array<AttrConfig, MaxVtxAttr> attrs;
   std::array<TevSwap, MaxTevSwap> tevSwapTable;
@@ -819,7 +836,9 @@ struct GXShaders {
 };
 gpu::GraphicsPipeline build_pipeline(const PipelineConfig& config, const GXShaders& shaders, const char* label) noexcept;
 GXShaders build_shader(const ShaderConfig& config) noexcept;
-GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept;
+// simplify: a Shading > Anime (1) or Minimal (2) draw, which samples its textures' simplified copies
+// (gfx/minimal_texture).
+GXBindGroups build_bind_groups(const ShaderInfo& info, u8 simplify = 0) noexcept;
 void notify_copy_texture_created() noexcept;
 
 u8 comp_type_size(GXAttr attr, GXCompType type) noexcept;

@@ -10,8 +10,8 @@ struct EdgeProfile {
   float minClamp;
   std::array<float, 4> color;
 };
-// Stored float values from the 3DS stage profiles; independent of Brawl's stage slots.
-inline constexpr std::array<EdgeProfile, 17> EdgeProfiles{{
+// Stored float values from the 3DS stage profiles (all but the last, Minimal); independent of Brawl's stage slots.
+inline constexpr std::array<EdgeProfile, 18> EdgeProfiles{{
     {"Standard", 0, {0.5f, 2.0f, 200.0f, 0.5f}, 0.4f, {1.0f, 1.0f, 1.0f, 1.0f}},
     {"Balloon Fight", 3, {350.0f, 2.0f, 750.0f, 0.5f}, 0.4f, {0.17f, 0.17f, 0.17f, 1.0f}},
     {"Battlefield", 0, {0.5f, 2.0f, 200.0f, 0.5f}, 0.4f, {0.4f, 0.4f, 0.4f, 1.0f}},
@@ -29,5 +29,8 @@ inline constexpr std::array<EdgeProfile, 17> EdgeProfiles{{
     {"Dream Land", 3, {0.5f, 2.0f, 200.0f, 1.0f}, 0.4f, {0.3f, 0.35f, 0.2f, 1.0f}},
     {"Online Training", 0, {50.0f, 2.0f, 400.0f, 0.5f}, 0.4f, {0.5f, 0.5f, 0.5f, 1.0f}},
     {"Credits", 0, {100.0f, 1.0f, 520.0f, 0.8f}, 1.0f, {0.4f, 0.4f, 0.4f, 1.0f}},
+    // Not a 3DS profile: for Shading > Minimal (or any), an opaque edge in a darker shade of the colour under it
+    // (mode 2 draws the vertex's texture colour times this grey), with Battlefield's distance response.
+    {"Minimal", 2, {0.5f, 2.0f, 200.0f, 0.5f}, 0.4f, {0.5f, 0.5f, 0.5f, 1.0f}},
 }};
 } // namespace aurora::gfx::outline

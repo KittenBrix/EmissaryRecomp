@@ -231,7 +231,8 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                     [](int step) { if (step == 0) OpenFolder(RuntimeConfigFile::ApplicationDataDirectory() / "texture_replacements"); }});
 }
 
-// Looks that change the game's own: the CRT filter (with Locals Mode's crowd) and the outlines around the characters.
+// Looks that change the game's own: the CRT filter (with Locals Mode's crowd), the outlines around the characters and
+// the shading of the scene.
 void FunRows(std::vector<MenuRow>& rows) {
     CrtRows(rows);
     static constexpr const char* kOutlines[] = {"OFF", "THIN", "THICK", "THICKEST"};
@@ -245,13 +246,25 @@ void FunRows(std::vector<MenuRow>& rows) {
     if (outlines != 0) {
         const int profile = RuntimeConfigFile::Outline3dsProfile();
         rows.push_back({"3DS Outline Profile", aurora_get_outline_3ds_profile_name(profile),
-                        "Color, blending and distance response from the selected 3DS stage profile.",
+                        "Color, blending and distance response from the selected 3DS stage profile. Minimal draws each edge in a "
+                        "darker shade of the color under it.",
                         [profile](int step) {
                             const int next = Cycle(profile, step, aurora_get_outline_3ds_profile_count());
                             RuntimeConfigFile::SetOutline3dsProfile(next);
                             aurora_set_outline_3ds_profile(next);
                         }});
     }
+    static constexpr const char* kShading[] = {"Normal", "Wireframe", "Anime", "Polygonal", "Invisible", "Minimal"};
+    const int shading = RuntimeConfigFile::Shading();
+    rows.push_back({"Shading", kShading[shading],
+                    "Normal as the game draws it, Wireframe shows the characters' and stage's triangles as lines, Anime is cel "
+                    "shading (pairs well with 3DS Outlines), Polygonal is faceted flat color, Invisible hides the characters but for "
+                    "their 3DS Outline, Minimal is flat vector art.",
+                    [shading](int step) {
+                        const int next = Cycle(shading, step, 6);
+                        RuntimeConfigFile::SetShading(next);
+                        aurora_set_shading(static_cast<uint32_t>(next));
+                    }});
 }
 
 void VolumeRow(std::vector<MenuRow>& rows, const char* label, int& percent, void (*apply)(float), bool (*save)(float)) {

@@ -13,6 +13,7 @@
 #include "pipeline_cache.hpp"
 #include "tex_copy_conv.hpp"
 #include "tex_palette_conv.hpp"
+#include "minimal_texture.hpp"
 #include "texture_replacement.hpp"
 #include "texture.hpp"
 #include "../window.hpp"
@@ -212,6 +213,7 @@ struct RenderPass {
   bool resolveLinearSampling = false;
   bool snapshotColorResolveSource = false;
   std::vector<tex_palette_conv::ConvRequest> paletteConvs;
+  std::vector<minimal_texture::BakeRequest> minimalBakes; // Shading > Minimal: textures simplified before this pass
   // NSMBW: copies of this pass's resolve target into a region of another texture (add_resolve_patch).
   struct Patch {
     TextureHandle dst;
@@ -788,6 +790,14 @@ void queue_palette_conv(tex_palette_conv::ConvRequest req) {
   g_renderPasses[g_currentRenderPass].paletteConvs.push_back(std::move(req));
 }
 
+void queue_minimal_bake(minimal_texture::BakeRequest req) {
+  if (!has_current_render_pass()) {
+    Log.warn("Dropping a Minimal texture bake without an active render pass");
+    return;
+  }
+  g_renderPasses[g_currentRenderPass].minimalBakes.push_back(std::move(req));
+}
+
 bool is_offscreen() noexcept { return g_inOffscreen; }
 
 uint32_t get_sample_count() noexcept {
@@ -923,6 +933,7 @@ void initialize() {
   depth_peek::initialize();
   tex_copy_conv::initialize();
   tex_palette_conv::initialize();
+  minimal_texture::initialize();
   texture_replacement::initialize();
 
   g_vertexBuffer = gpu::create_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, VertexBufferSize, "Shared Vertex Buffer");
@@ -949,6 +960,7 @@ void shutdown() {
   depth_peek::shutdown();
   tex_copy_conv::shutdown();
   tex_palette_conv::shutdown();
+  minimal_texture::shutdown();
   texture_replacement::shutdown();
   gx::shutdown();
 
@@ -1313,6 +1325,9 @@ static void render_impl(std::vector<RenderPass>& renderPasses, gpu::Encoder& cmd
     if (encodeTextureBakes) {
       for (const auto& conv : passInfo.paletteConvs) {
         tex_palette_conv::run(cmd, conv);
+      }
+      for (const auto& bake : passInfo.minimalBakes) {
+        minimal_texture::run(cmd, bake);
       }
     }
     const bool hasRenderWork = passInfo.clearColor || passInfo.clearDepth || !passInfo.commands.empty();

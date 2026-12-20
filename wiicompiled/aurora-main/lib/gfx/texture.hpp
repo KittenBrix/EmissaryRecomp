@@ -54,6 +54,7 @@ struct TextureRef {
   u32 gxFormat;
   bool hasArbitraryMips = false;
   bool isReplacement = false;
+  bool staticImage = false;  // a game image (new_static_texture_2d, not a TLUT): Shading > Minimal may simplify it
   uint8_t spmMarker = 0;  // New Super Paper Bros.: from button_icons/<style>/marker<N> (where it's drawn is reported)
   uint64_t debugDigest = 0;  // AURORA_DRAW_DUMP: hash of the bytes a static texture was created from (0 otherwise)
 

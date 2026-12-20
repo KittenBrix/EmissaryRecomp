@@ -135,6 +135,7 @@ void InitializeVideoSettings() {
     }
     ApplyPictureAdjustments();
     ApplyOutlineStyle(RuntimeConfigFile::Outlines());
+    aurora_set_shading(static_cast<uint32_t>(RuntimeConfigFile::Shading()));
     const int preset = CurrentQualityPreset();
     static constexpr const char* kCrtLogNames[] = {"off", "TV", "PVM", "Locals Mode"};
     RT_LOGF(RT_TAG_CONFIG, "video: quality %s, %.2fx, MSAA %ux, anisotropy %ux, bloom %s, V-Sync %s, sharpening %d%%, CRT %s\n",

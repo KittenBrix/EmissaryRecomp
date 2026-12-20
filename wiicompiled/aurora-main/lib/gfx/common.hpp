@@ -394,6 +394,10 @@ namespace tex_palette_conv {
 struct ConvRequest;
 } // namespace tex_palette_conv
 void queue_palette_conv(tex_palette_conv::ConvRequest req);
+namespace minimal_texture {
+struct BakeRequest;
+} // namespace minimal_texture
+void queue_minimal_bake(minimal_texture::BakeRequest req);
 
 Range push_verts(const uint8_t* data, size_t length);
 template <typename T>
