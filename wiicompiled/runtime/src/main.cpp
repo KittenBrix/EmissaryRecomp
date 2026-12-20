@@ -2082,6 +2082,10 @@ void ApplyIOSEmbeddedLaunchEnvironment() {
 // its window inside an existing scene instead of making its own UIApplication/UIWindow.
 extern "C" __attribute__((visibility("default"))) int EmissaryBridge_Run(int argc, char** argv) {
     ApplyIOSEmbeddedLaunchEnvironment();
+    // The settings as the launcher wrote them for this session (its Config.toml: the disc, the video
+    // settings): the engine shares the launcher's process, so what RuntimeConfigFile::Get() read once
+    // is from before this start (an earlier session, or a read before the launcher wrote the file).
+    RuntimeConfigFile::Mutable() = RuntimeConfigFile::LoadConfigFile();
     // SDL_main.h's macro chain (main()->UIApplicationMain->SDL_main) is what normally calls this for us - skipped
     // here on purpose (the launcher already owns UIApplicationMain), so SDL_Init refuses otherwise ("did you
     // include SDL_main.h in the file containing your main() function?", seen on device as every Play attempt

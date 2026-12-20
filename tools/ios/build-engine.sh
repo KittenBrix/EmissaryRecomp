@@ -83,4 +83,18 @@ out="$root/wiicompiled/ios/App/EmissaryBridge/libEmissaryRecomp.a"
 release="v$(tr -d '\r\n ' < "$root/VERSION")"
 printf '{\n  "version": "%s",\n  "appVersion": "%s",\n  "commit": "%s"\n}\n' "$release" "$app_version" \
     "$(git -C "$root" rev-parse HEAD)" > "${out%.a}.json"
+# What the engine reads beside its program, as cmake/PublicProducts.cmake puts it beside the desktop
+# one, for the app to ship at its bundle's top (engine-assets/, which the launcher's Xcode build copies):
+# the audio mixer's DSP coefficient ROM (ax_mix.cpp), a new NAND's first-run files (nand_path.h,
+# wii_bootstrap) and the online menus' own fonts and art, added to Dolphin's Sys/Resources.
+assets="$(dirname "$out")/engine-assets"
+rm -rf "$assets" "$(dirname "$out")/dsp_coef.bin"
+mkdir -p "$assets/Sys/Resources"
+cp "$root/wiicompiled/runtime/assets/dsp/dsp_coef.bin" "$assets/"
+cp -R "$root/wiicompiled/runtime/assets/wii" "$assets/wii_bootstrap"
+for f in BarlowCondensed-BlackItalic.ttf BarlowCondensed-SemiBold.ttf BarlowCondensed-OFL.txt emissary_mask.png \
+    emissary_wordmark.png locals_room.jpg locals_cover.png locals_light.jpg locals_glass.png locals_crowd.ogg; do
+    cp "$root/wiicompiled/runtime/assets/brawl_online/$f" "$assets/Sys/Resources/"
+done
+cp "$root/wiicompiled/runtime/assets/icon/emissary.png" "$assets/Sys/Resources/"
 echo "Built: $out ($(wc -l < "$build/native/archives.txt" | tr -d ' ') archives, $(du -h "$out" | cut -f1)), core appVersion $app_version"
