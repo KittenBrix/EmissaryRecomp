@@ -5,7 +5,7 @@
 # project links (-force_load). The iOS twin of the native half of tools/android/build.ps1.
 #
 #   tools/ios/build-engine.sh -Game <extracted disc DATA> [-BuildDir build/ios] [-Jobs N] [-CodeVariants <spec.txt>]
-#                             [-Source <staged wiicompiled/runtime>]
+#                             [-Source <staged wiicompiled/runtime>] [-AppVersion <x.y.z>]
 #
 # 1. tools/build.py --translate-only stages the sources into <BuildDir>/source and translates the game's code there
 #    (only again when the sources or the game change). -Source skips this and builds an already staged runtime
@@ -24,6 +24,9 @@ while [[ $# -gt 0 ]]; do
         -Jobs) jobs=$2; shift 2 ;;
         -CodeVariants) variants=$2; shift 2 ;;
         -Source) source=$2; shift 2 ;;
+        # The Brawl Online release the core reports to matchmaking (Android's build.ps1 -AppVersion: the
+        # app's android.lock / ios appVersion), else brawl_online.lock's.
+        -AppVersion) app_version_arg=$2; shift 2 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -49,6 +52,10 @@ for file in $(grep -oE '^diff --git a/[^ ]+' "$patch" | cut -c14-); do
     echo "core: brawl-online-core-ios.patch applied to $file"
 done
 app_version=$("$python" -c "import json,sys; print(json.load(open(sys.argv[1])).get('appVersion',''))" "$root/brawl_online.lock")
+if [[ -n "${app_version_arg:-}" ]]; then
+    [[ "$app_version_arg" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "-AppVersion must be major.minor.patch, not $app_version_arg" >&2; exit 1; }
+    app_version=$app_version_arg
+fi
 
 cmake -S "$source" -B "$build/native" -G Ninja \
     -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -68,6 +75,12 @@ cmake -DMKW_IOS_EMBEDDED=OFF "$build/native" >/dev/null
     grep '^build WiiCompiled.app/WiiCompiled:' build.ninja | grep -oE '[A-Za-z0-9_./-]*\.a' | sort -u |
         grep -v '^/Applications' | grep -v '^WiiCompiled\.a$'
 } > archives.txt )
+# Every one of them built: some (libpng16.a) are only ever built for that link, not for the WiiCompiled target.
+( cd "$build/native" && grep -v '^libWiiCompiled\.a$' archives.txt | xargs ninja -j "$jobs" >/dev/null )
 out="$root/wiicompiled/ios/App/EmissaryBridge/libEmissaryRecomp.a"
 ( cd "$build/native" && libtool -static -no_warning_for_no_symbols -filelist archives.txt -o "$out" )
+# What the library is, for the app that links it (the launcher's install record of the built-in engine).
+release="v$(tr -d '\r\n ' < "$root/VERSION")"
+printf '{\n  "version": "%s",\n  "appVersion": "%s",\n  "commit": "%s"\n}\n' "$release" "$app_version" \
+    "$(git -C "$root" rev-parse HEAD)" > "${out%.a}.json"
 echo "Built: $out ($(wc -l < "$build/native/archives.txt" | tr -d ' ') archives, $(du -h "$out" | cut -f1)), core appVersion $app_version"
