@@ -186,6 +186,30 @@ void aurora_set_outline_style(float widthFraction, float painterly);
 // Whether outlines are on (any width): the game need not mark its draws otherwise.
 bool aurora_get_outlines_on();
 
+// How the game's draws are shaded: 0 as the game draws them, 1 wireframe (the models' triangles as their edges;
+// the HUD, menus and backdrop stay solid), 2 anime (cel shading: simplified textures, as minimal's, with the models'
+// own shading, and the light banded into a lit and a shadowed tone), 3 polygonal (lit draws unlit, one texture colour per triangle), 4 invisible (the characters are not drawn, but
+// their 3DS outline is when that is on; the game marks a character's draws with GXSetOutlineModel then too), 5 minimal
+// (flat vector art: lit draws unlit and without any shading, with their textures simplified once into flat areas of
+// colour without painted lines or painted shadows).
+// Takes effect at the next draw; only the draws a mode changes get new pipelines.
+void aurora_set_shading(uint32_t mode);
+uint32_t aurora_get_shading();
+// A game image, as in the game's RAM, that a draw may use: its level 0 (and a colour-indexed format's palette).
+typedef struct {
+  const void* data;
+  uint32_t width;
+  uint32_t height;
+  uint32_t format;      // GXTexFmt
+  const void* tlut;     // null unless the format is colour-indexed
+  uint32_t tlutFormat;  // GXTlutFmt
+  uint32_t tlutEntries;
+} AuroraGameImage;
+// Shading > Anime and Minimal, at a loading boundary: simplifies every image given (and every texture drawn without a
+// copy since the last call) now, and returns when the GPU has finished, so no draw has to simplify anything mid-game.
+// Copies of images not given are dropped. Does nothing in the other modes. `reason` is for the log.
+void aurora_preload_simplified_textures(const AuroraGameImage* images, size_t count, const char* reason);
+
 // Guest-RAM write tracking. `generation` changes whenever guest RAM covering a host range was
 // written (or returns AURORA_GUEST_WRITE_UNTRACKED); `notify` reports writes aurora made itself.
 #define AURORA_GUEST_WRITE_UNTRACKED UINT64_MAX

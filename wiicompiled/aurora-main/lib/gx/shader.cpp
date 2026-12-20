@@ -828,6 +828,27 @@ static std::string_view attr_type(GXAttr attr) noexcept {
   return "uint"sv;
 }
 
+// Whether lighting_func and the fragment shader band this colour channel's light (Options > FUN > Shading > Anime).
+static bool anime_channel(const ShaderConfig& config, const ColorChannelConfig& cc, bool alpha) noexcept {
+  return !UsePerPixelLighting && !alpha && config.shading == static_cast<u8>(ShadingMode::Anime) &&
+         cc.lightingEnabled && cc.diffFn != GX_DF_NONE;
+}
+
+// The anime tone of a lit colour channel, two flat tones as in cel shading (Melee's Animelee mod): fully lit where the
+// surface faces its lights by more than the threshold, else a shadow of that same colour at about two thirds. The
+// shadow is a share of the lit tone, not ambient alone, because Brawl lights its characters mostly with ambient: theirs
+// would barely differ. fwidth softens the boundary over a pixel so it does not crawl.
+static std::string anime_rast(u8 i) {
+  return fmt::format(R"""(
+    {{
+      float toon_w = max(fwidth(vin.toon_light{0}.a), 0.0001);
+      float toon_lit = smoothstep(0.4 - toon_w, 0.4 + toon_w, vin.toon_light{0}.a);
+      vec3 toon = clamp(vin.toon_amb{0} + vin.toon_light{0}.rgb, vec3(0.0), vec3(1.0)) * mix(0.68, 1.0, toon_lit);
+      rast{0} = vec4(rast{0}.rgb * toon, rast{0}.a);
+    }})""",
+                     i);
+}
+
 auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 i, bool alpha) -> std::string {
   std::string_view swizzle = alpha ? ".a"sv : ".rgb"sv;
   std::string_view intType = alpha ? "int"sv : "ivec3"sv;
@@ -922,6 +943,30 @@ auto lighting_func(const ShaderConfig& config, const ColorChannelConfig& cc, u8 
     } else {
       lightDiffFn = "max(0.0, dot(ldir, mv_nrm))"sv;
     }
+  }
+  if (anime_channel(config, cc, alpha)) {
+    // Options > FUN > Shading > Anime: the colour leaves here unlit, with what the lights would add at full strength
+    // and how much of that this vertex faces (its diffuse share). The fragment shader bands that share into a lit
+    // and a shadowed tone (anime_rast), so the line between them is sharp across a triangle, not interpolated.
+    return fmt::format(R"""(
+    {{
+      vec3 toon_full = vec3(0.0);
+      vec3 toon_lit = vec3(0.0);
+      for (uint i = 0u; i < {1}u; i++) {{
+          if ((ubuf.lightState{0} & (1u << i)) == 0u) {{ continue; }}
+          Light light = ubuf.lights[i];{5}
+          float attn = 0.0;{2}
+          float diff = {3};
+          toon_full = toon_full + attn * light.color.rgb;
+          toon_lit = toon_lit + attn * diff * light.color.rgb;
+      }}
+      float toon_peak = max(max(toon_full.r, toon_full.g), toon_full.b);
+      float toon_side = max(max(toon_lit.r, toon_lit.g), toon_lit.b);
+      {6} = vec4({4}.rgb, 1.0);
+      vout.toon_amb{0} = {7}.rgb;
+      vout.toon_light{0} = vec4(toon_full, sel(0.0, toon_side / toon_peak, toon_peak > 0.0));
+    }})""",
+                       i, GX::MaxLights, lightAttnFn, lightDiffFn, matSrc, lightDirSetup, outVar, ambSrc);
   }
   const auto outputTarget = alpha ? fmt::format("{}.a", outVar) : outVar;
   const auto outputValue = alpha ? "float((material * (lacc + (lacc >> 7))) >> 8) / 255.0"s
@@ -1547,7 +1592,7 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
         "\n                   hull_far.z / hull_far.w * out_pos.w, out_pos.w);",
         vtx_attr(config, GX_VA_POS), corners);
   } else if (config.outlineHull == 2) {
-    vtxXfrAttrsPre += gfx::outline::build_geometry();
+    vtxXfrAttrsPre += gfx::outline::build_geometry(config.doubleSidedHull != 0);
   }
 
   uniBufAttrs += "\n  mat4 proj;";
@@ -1683,7 +1728,9 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
     }
 
     auto edgeCc = cc;
-    if (config.outlineHull == 2)
+    // Shading > Polygonal and Minimal: the colour without its lights (alpha keeps its lighting).
+    if (config.outlineHull == 2 || config.shading == static_cast<u8>(ShadingMode::Polygonal) ||
+        config.shading == static_cast<u8>(ShadingMode::Minimal))
       edgeCc.lightingEnabled = false;
     if (UsePerPixelLighting) {
       fragmentFnPre += fmt::format("\n    vec4 rast{} = vec4(0.0);", i);
@@ -1694,6 +1741,11 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
       vtxXfrAttrs += lighting_func(config, edgeCc, i, false);
       vtxXfrAttrs += lighting_func(config, cca, i, true);
       fragmentFnPre += fmt::format("\n    vec4 rast{0} = vin.cc{0};", i);
+      if (anime_channel(config, edgeCc, false)) {
+        varyings.push_back({.type = "vec3", .name = fmt::format("toon_amb{}", i)});
+        varyings.push_back({.type = "vec4", .name = fmt::format("toon_light{}", i)});
+        fragmentFnPre += anime_rast(i);
+      }
     }
   }
   for (int i = 0; i < info.sampledKColors.size(); ++i) {
@@ -1706,10 +1758,13 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
       continue;
     }
     const auto& tcg = config.tcgs[i];
+    // Shading > Polygonal: a triangle's texture coordinate is one of its corners' (flat interpolation), so each triangle
+    // takes a single colour from its texture, as flat vector art: no painted gradients or thin lines inside a part.
+    const bool flatTexel = config.shading == static_cast<u8>(ShadingMode::Polygonal);
     if (tcg.type == GX_TG_MTX3x4) {
-      varyings.push_back({.type = "vec3", .name = fmt::format("tex{}_uvw", i)});
+      varyings.push_back({.type = "vec3", .name = fmt::format("tex{}_uvw", i), .flat = flatTexel});
     } else {
-      varyings.push_back({.type = "vec2", .name = fmt::format("tex{}_uv", i)});
+      varyings.push_back({.type = "vec2", .name = fmt::format("tex{}_uv", i), .flat = flatTexel});
     }
     if (tcg.src >= GX_TG_TEX0 && tcg.src <= GX_TG_TEX7) {
       vtxXfrAttrs += fmt::format("\n    vec4 tc{} = vec4({}, 1.0, 1.0);", i,
@@ -1719,6 +1774,17 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
                                  vtx_attr(config, GXAttr(GX_VA_TEX0 + i)));
     } else if (tcg.src == GX_TG_POS) {
       vtxXfrAttrs += fmt::format("\n    vec4 tc{} = vec4({}, 1.0);", i, vtx_attr(config, GX_VA_POS));
+    } else if (config.shading == static_cast<u8>(ShadingMode::Minimal) &&
+               (tcg.src == GX_TG_NRM || tcg.src == GX_TG_BINRM || tcg.src == GX_TG_TANGENT)) {
+      // Shading > Minimal: a texture looked up by the normal (a character's sphere-map shading and rim light) would
+      // shade the model by its shape. A zero normal reads one place of it (an environment matrix's centre) everywhere.
+      vtxXfrAttrs += fmt::format("\n    vec4 tc{} = vec4(0.0, 0.0, 0.0, 1.0);", i);
+    } else if (config.shading == static_cast<u8>(ShadingMode::Minimal) &&
+               (tcg.src == GX_TG_NRM || tcg.src == GX_TG_BINRM || tcg.src == GX_TG_TANGENT)) {
+      // Shading > Minimal: a texture looked up by the normal (a character's sphere-map shading and rim light) would
+      // shade the model by its shape. A zero normal reads one place of it (an environment matrix's centre) everywhere.
+      // Anime keeps that shading.
+      vtxXfrAttrs += fmt::format("\n    vec4 tc{} = vec4(0.0, 0.0, 0.0, 1.0);", i);
     } else if (tcg.src == GX_TG_NRM) {
       vtxXfrAttrs += fmt::format("\n    vec4 tc{} = vec4({}, 1.0);", i, vtx_attr(config, GX_VA_NRM));
     } else if (tcg.src == GX_TG_BINRM) {

@@ -21,6 +21,10 @@ inline std::optional<PipelineConfig> pipeline_config(const PipelineConfig& confi
   }
   PipelineConfig hull = config;
   hull.shaderConfig.outlineHull = threeDS ? 2 : 1;
+  // A shell is unlit, so Anime, Polygonal or Minimal shading would change nothing in it but its pipeline key, and an Invisible
+  // character keeps its outline. Wireframe stays: its shell is drawn as lines like its body.
+  if (hull.shaderConfig.shading != static_cast<uint8_t>(gx::ShadingMode::Wireframe))
+    hull.shaderConfig.shading = static_cast<uint8_t>(gx::ShadingMode::Normal);
   if (threeDS) {
     // The original edge descriptor owns both depth testing and writes, independently of the body material.
     hull.depthCompare = true;
@@ -42,6 +46,10 @@ inline std::optional<PipelineConfig> pipeline_config(const PipelineConfig& confi
     hull.dstAlpha = UINT32_MAX;
   }
   hull.cullMode = config.cullMode == GX_CULL_FRONT ? GX_CULL_BACK : GX_CULL_FRONT;
+  if (threeDS && config.cullMode == GX_CULL_NONE) {
+    hull.cullMode = GX_CULL_NONE;
+    hull.shaderConfig.doubleSidedHull = 1;
+  }
   return hull;
 }
 

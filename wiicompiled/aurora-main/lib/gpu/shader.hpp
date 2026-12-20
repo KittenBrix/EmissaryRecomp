@@ -8,7 +8,8 @@
 //  - Types: float int uint bool, vec2-4 ivec2-4 uvec2-4 bvec2-4, mat4 mat3x4. Constructors and
 //    swizzles as in GLSL. Every variable is declared with its type and initialized (nothing is
 //    zero-initialized implicitly).
-//  - Functions available on both: abs min max clamp mix floor fract sqrt exp2 dot normalize length.
+//  - Functions available on both: abs min max clamp mix smoothstep floor fract sqrt exp2 dot normalize length;
+//    in a fragment body, fwidth.
 //    Prelude helpers: sel(f, t, cond) (cond a scalar bool), round_even(x), extract_bits(v, off, n) (uint),
 //    as_float(uint), as_int(uint), as_ivec2/3/4(uvec), as_uint(float).
 //  - Shift a vector by a scalar or by a vector of the same signedness.
