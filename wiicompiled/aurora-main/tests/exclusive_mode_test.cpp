@@ -63,3 +63,22 @@ TEST(ExclusiveMode, DesktopWhenNothingElse) {
   const SDL_DisplayMode desktop = Mode(1920, 1080, 59.94f);
   EXPECT_FLOAT_EQ(aurora::window::pick_exclusive_mode(nullptr, 0, desktop, 60.0f).refresh_rate, 59.94f);
 }
+
+// Bug report #885: on Linux an Exclusive that picks the desktop's own mode skips SDL's mode switch. The reporter's
+// 120 Hz desktop for 60 frames (and 120) picks the desktop's mode; a slower multiple on a faster screen does not.
+TEST(ExclusiveMode, DesktopModeIsKnown) {
+  const SDL_DisplayMode desktop = Mode(2560, 1440, 120.0f);
+  std::vector<SDL_DisplayMode> list = {Mode(2560, 1440, 120.0f), Mode(2560, 1440, 60.0f)};
+  std::vector<const SDL_DisplayMode*> modes;
+  for (const SDL_DisplayMode& mode : list) {
+    modes.push_back(&mode);
+  }
+  using aurora::window::is_desktop_mode;
+  using aurora::window::pick_exclusive_mode;
+  EXPECT_TRUE(is_desktop_mode(pick_exclusive_mode(modes.data(), 2, desktop, 60.0f), desktop));
+  EXPECT_TRUE(is_desktop_mode(pick_exclusive_mode(modes.data(), 2, desktop, 120.0f), desktop));
+  EXPECT_TRUE(is_desktop_mode(pick_exclusive_mode(nullptr, 0, desktop, 60.0f), desktop));
+  const SDL_DisplayMode fast = Mode(1920, 1080, 239.76f);
+  EXPECT_FALSE(is_desktop_mode(Mode(1920, 1080, 120.0f), fast));
+  EXPECT_FALSE(is_desktop_mode(Mode(1280, 720, 239.76f), fast));
+}

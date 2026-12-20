@@ -43,4 +43,12 @@ inline SDL_DisplayMode pick_exclusive_mode(const SDL_DisplayMode* const* modes, 
   return multiple != nullptr ? *multiple : *closest;
 }
 
+// Whether `mode` (pick_exclusive_mode's pick) is the desktop's own mode: same size, density and refresh. On Linux such
+// an Exclusive goes fullscreen at the desktop's mode without SDL's mode switch, which changes nothing on screen but
+// stalls the X server (see set_display_mode).
+inline bool is_desktop_mode(const SDL_DisplayMode& mode, const SDL_DisplayMode& desktop) {
+  return mode.w == desktop.w && mode.h == desktop.h && mode.pixel_density == desktop.pixel_density &&
+         mode.refresh_rate == desktop.refresh_rate;
+}
+
 } // namespace aurora::window

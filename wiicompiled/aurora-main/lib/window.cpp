@@ -559,15 +559,21 @@ void show_window() {
 
 bool initialize() {
   /* We don't want to initialize anything input related here, otherwise the add events will get lost to the void */
-  TRY(SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight"), "Error setting {}: {}", SDL_HINT_ORIENTATIONS,
-      SDL_GetError());
+  // A hint SDL refuses is only logged: SDL_SetHint fails when an environment variable of the same name is set ("An
+  // environment variable is taking priority"), and the player's variable then wins, as SDL means it to. These were
+  // fatal ("Error initializing window", exit 1 at every start): the reporter's session sets
+  // SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS (as gaming distributions and launchers do), so v0.7.32's new Linux hint below
+  // stopped the game at every start (Brawl Online bug report #907, launcher 0.2.64, v0.7.32, Nobara 44 on KDE Wayland,
+  // RTX 2060).
+  TRY_WARN(SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight"), "Error setting {}: {}",
+           SDL_HINT_ORIENTATIONS, SDL_GetError());
 #ifdef __APPLE__
   // Unseen (hidden_mode, Brawl Online's snapshot maker), Emissary.app is no app the player sees: no Dock icon, menu bar
   // or Cmd-Tab entry, and it never takes the focus. SDL leaves the activation policy alone with this hint; the app's
   // bundle still makes it a regular one, so it is made an accessory as soon as SDL has made NSApp (it was a regular
   // one for ~60 ms: Brawl Online's launcher gives its maker's copy of the app an Info.plist with LSUIElement).
   if (hidden_mode()) {
-    TRY(SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1"), "Error setting {}: {}", SDL_HINT_MAC_BACKGROUND_APP,
+    TRY_WARN(SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1"), "Error setting {}: {}", SDL_HINT_MAC_BACKGROUND_APP,
         SDL_GetError());
   }
 #endif
@@ -579,17 +585,27 @@ bool initialize() {
 #endif
 
 #if !defined(_WIN32) && !defined(__APPLE__)
-  TRY(SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0"), "Error setting {}: {}",
+  TRY_WARN(SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0"), "Error setting {}: {}",
       SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, SDL_GetError());
 #endif
-  TRY(SDL_SetHint(SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, g_config.appName), "Error setting {}: {}",
+#if defined(__linux__) && !defined(__ANDROID__)
+  // Display EXCLUSIVE stays up when another window takes the focus. SDL's "auto" minimizes an exclusive window on
+  // focus loss, and minimizing puts the desktop's mode back: on X11 that is an XRandR mode switch at every focus
+  // change (click on the launcher on the other screen, and again back on the game), and on NVIDIA each one stalled
+  // the whole X server for about 2 s: mouse frozen, the launcher stuttering, the game's presents blocked 2 s (Brawl
+  // Online bug report #885, Ubuntu 24.04 with i3 on X11, RTX A5000 Laptop on driver 580, two screens, Exclusive at
+  // the desktop's 2560x1440 120 Hz). Wayland only emulates mode switches, where this was already off.
+  TRY_WARN(SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0"), "Error setting {}: {}",
+      SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, SDL_GetError());
+#endif
+  TRY_WARN(SDL_SetHint(SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, g_config.appName), "Error setting {}: {}",
       SDL_HINT_SCREENSAVER_INHIBIT_ACTIVITY_NAME, SDL_GetError());
-  TRY(SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE_RUMBLE_BRAKE, "1"), "Error setting {}: {}",
+  TRY_WARN(SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE_RUMBLE_BRAKE, "1"), "Error setting {}: {}",
       SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE_RUMBLE_BRAKE, SDL_GetError());
 
   TRY(SDL_DisableScreenSaver(), "Error disabling screensaver: {}", SDL_GetError());
   if (g_config.allowJoystickBackgroundEvents) {
-    TRY(SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"), "Error setting {}: {}",
+    TRY_WARN(SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"), "Error setting {}: {}",
         SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, SDL_GetError());
   }
 
@@ -866,25 +882,37 @@ void set_display_mode(AuroraDisplayMode mode) {
     SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(display, &modeCount);
     const SDL_DisplayMode closest = pick_exclusive_mode(modes, modeCount, *desktop, targetHz);
     SDL_free(modes);
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Linux: the desktop's own mode is taken as the desktop's fullscreen (no mode of the window's own), so SDL makes
+    // no mode switch for it. The picture is the same; the switch is not free on X11: an XRandR mode set that stalls
+    // the whole X server on NVIDIA (bug report #885), and with i3 SDL's switch timed out ("no window becoming
+    // fullscreen; reverting"). X11 has no exclusive scanout to win from it either.
+    const bool desktopMode = is_desktop_mode(closest, *desktop);
+#else
+    constexpr bool desktopMode = false;
+#endif
     // Unchanged only while it is fullscreen on that same screen: move_to_display leaves fullscreen and asks for
     // Exclusive again on the other screen, whose mode can be the same size and refresh.
     const SDL_DisplayMode* active = SDL_GetWindowFullscreenMode(g_window);
-    if (mode == currentMode && get_fullscreen() && active != nullptr && active->displayID == closest.displayID &&
-        active->w == closest.w && active->h == closest.h && active->refresh_rate == closest.refresh_rate) {
+    if (mode == currentMode && get_fullscreen() &&
+        (desktopMode ? active == nullptr
+                     : active != nullptr && active->displayID == closest.displayID && active->w == closest.w &&
+                           active->h == closest.h && active->refresh_rate == closest.refresh_rate)) {
       return;
     }
-    if (get_fullscreen() && mode != currentMode) {
+    if (get_fullscreen() && mode != currentMode && !desktopMode) {
       success = SDL_SetWindowFullscreen(g_window, false);
     }
     if (success) {
-      success = SDL_SetWindowFullscreenMode(g_window, &closest);
+      success = SDL_SetWindowFullscreenMode(g_window, desktopMode ? nullptr : &closest);
     }
     if (success) {
       success = SDL_SetWindowFullscreen(g_window, true);
     }
     if (success) {
-      Log.info("Exclusive fullscreen requested at {}x{} {:.3f} Hz (desktop {:.3f} Hz)", closest.w, closest.h,
-               closest.refresh_rate, desktop->refresh_rate);
+      Log.info("Exclusive fullscreen requested at {}x{} {:.3f} Hz (desktop {:.3f} Hz){}", closest.w, closest.h,
+               closest.refresh_rate, desktop->refresh_rate,
+               desktopMode ? ": the desktop's mode, kept without a mode switch" : "");
     }
   }
 
