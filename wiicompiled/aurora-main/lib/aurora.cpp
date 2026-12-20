@@ -11,6 +11,7 @@
 
 #ifdef AURORA_ENABLE_GX
 #include "gfx/common.hpp"
+#include "gfx/minimal_texture.hpp"
 #include "gfx/outline.hpp"
 #include "gfx/efb_ram_copy.hpp"
 #include "gfx/pipeline_cache.hpp"
@@ -3093,7 +3094,10 @@ void aurora_set_outline_style(float widthFraction, float painterly) {
 bool aurora_get_disable_copy_filter() { return aurora::g_config.disableCopyFilter; }
 void aurora_set_shading(uint32_t mode) {
 #ifdef AURORA_ENABLE_GX
-  aurora::gx::set_shading_mode(static_cast<aurora::gx::ShadingMode>(mode < aurora::gx::ShadingModeCount ? mode : 0));
+  const auto shading = static_cast<aurora::gx::ShadingMode>(mode < aurora::gx::ShadingModeCount ? mode : 0);
+  aurora::gx::set_shading_mode(shading);
+  if (shading == aurora::gx::ShadingMode::Anime || shading == aurora::gx::ShadingMode::Minimal)
+    aurora::gfx::minimal_texture::prewarm(shading == aurora::gx::ShadingMode::Minimal);
 #endif
 }
 uint32_t aurora_get_shading() {

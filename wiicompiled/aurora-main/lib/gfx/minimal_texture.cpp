@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <mutex>
+#include <thread>
 
 namespace aurora::gfx::minimal_texture {
 static Module Log("aurora::gfx::minimal_texture");
@@ -229,8 +231,25 @@ float colour_distance(vec3 a, vec3 b) {
 
 enum class Pass : uint8_t { LineFill, Merge, PaletteSeed, PaletteStep, PaletteMap };
 
+// A texture's radii follow its size (texture_for), within these.
+constexpr uint8_t MinRadius = 2;
+constexpr uint8_t MaxLineRadius = 6;
+constexpr uint8_t MaxFlatRadius = 5;
+// At most this many textures are simplified in one frame; the rest keep their own texture until a later frame, so a
+// burst of new textures (a stage, an item, a fighter's effects) costs a few frames a little each, not one a lot.
+constexpr uint32_t BakesPerFrame = 4;
+
 std::mutex g_mutex;
-absl::flat_hash_map<uint32_t, gpu::GraphicsPipeline> g_pipelines; // (byHue << 16) | (pass << 8) | radius
+// Each palette's pipelines, every pass at every radius, by (pass << 8) | radius. A worker builds them all
+// (start_pipelines) and only then marks them ready, so the render thread reads a map nothing writes any more and never
+// waits for a compile: one took up to 0.9 s on an iPad, which as a draw's first use froze a match.
+std::array<absl::flat_hash_map<uint32_t, gpu::GraphicsPipeline>, 2> g_pipelines; // [byHue]
+enum : uint8_t { PipelinesNone, PipelinesBuilding, PipelinesReady };
+std::array<std::atomic<uint8_t>, 2> g_pipelineState{};
+std::array<std::thread, 2> g_builders;
+std::atomic<bool> g_stopping = false;
+uint32_t g_budgetFrame = UINT32_MAX;
+uint32_t g_budgetUsed = 0;
 gpu::Sampler g_sampler;
 
 struct Entry {
@@ -239,10 +258,7 @@ struct Entry {
 };
 absl::flat_hash_map<std::pair<const TextureRef*, bool>, Entry> g_copies; // (source, byHue)
 
-const gpu::GraphicsPipeline& pipeline(Pass pass, uint8_t radius, bool byHue) {
-  auto& slot = g_pipelines[(byHue ? 1u << 16 : 0u) | (static_cast<uint32_t>(pass) << 8) | radius];
-  if (slot)
-    return slot;
+gpu::GraphicsPipeline build_pipeline(Pass pass, uint8_t radius, bool byHue) {
   const gpu::shader::Interface vs{
       .stage = SDL_GPU_SHADERSTAGE_VERTEX,
       .varyings = {{"vec2", "uv"}},
@@ -267,7 +283,7 @@ const gpu::GraphicsPipeline& pipeline(Pass pass, uint8_t radius, bool byHue) {
   const auto vertex = gpu::shader::create(vs, {}, VertexBody, label.c_str());
   const auto fragment = gpu::shader::create(fsWithTextures, byHue ? HueDistance : RgbDistance, body, label.c_str());
   if (!vertex || !fragment)
-    return slot;
+    return {};
   const SDL_GPUColorTargetDescription colorTarget{.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM};
   const SDL_GPUGraphicsPipelineCreateInfo info{
       .vertex_shader = vertex->handle,
@@ -276,8 +292,42 @@ const gpu::GraphicsPipeline& pipeline(Pass pass, uint8_t radius, bool byHue) {
       .rasterizer_state = {.fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE, .enable_depth_clip = true},
       .target_info = {.color_target_descriptions = &colorTarget, .num_color_targets = 1},
   };
-  slot = gpu::create_graphics_pipeline(info, label.c_str());
-  return slot;
+  return gpu::create_graphics_pipeline(info, label.c_str());
+}
+
+constexpr uint32_t pipeline_key(Pass pass, uint8_t radius) { return (static_cast<uint32_t>(pass) << 8) | radius; }
+
+void build_pipelines(bool byHue) {
+  absl::flat_hash_map<uint32_t, gpu::GraphicsPipeline> built;
+  const auto add = [&](Pass pass, uint8_t radius) {
+    if (!g_stopping.load(std::memory_order_relaxed))
+      built[pipeline_key(pass, radius)] = build_pipeline(pass, radius, byHue);
+  };
+  for (uint8_t r = MinRadius; r <= MaxLineRadius; ++r)
+    add(Pass::LineFill, r);
+  for (uint8_t r = MinRadius; r <= MaxFlatRadius; ++r)
+    add(Pass::Merge, r);
+  add(Pass::PaletteSeed, 0);
+  add(Pass::PaletteStep, 0);
+  add(Pass::PaletteMap, 0);
+  g_pipelines[byHue] = std::move(built);
+  g_pipelineState[byHue].store(PipelinesReady, std::memory_order_release);
+}
+
+// Called with g_mutex held, after initialize.
+void start_pipelines(bool byHue) {
+  uint8_t none = PipelinesNone;
+  if (!g_pipelineState[byHue].compare_exchange_strong(none, PipelinesBuilding))
+    return;
+  g_builders[byHue] = std::thread([byHue] { build_pipelines(byHue); });
+}
+
+const gpu::GraphicsPipeline& pipeline(Pass pass, uint8_t radius, bool byHue) {
+  static const gpu::GraphicsPipeline none{};
+  if (g_pipelineState[byHue].load(std::memory_order_acquire) != PipelinesReady)
+    return none;
+  const auto it = g_pipelines[byHue].find(pipeline_key(pass, radius));
+  return it != g_pipelines[byHue].end() ? it->second : none;
 }
 
 void draw_pass(gpu::Encoder& enc, Pass pass, uint8_t radius, bool byHue, const TextureHandle& from,
@@ -320,10 +370,25 @@ void initialize() {
   g_sampler = gpu::create_sampler(samplerInfo);
 }
 
+void prewarm(bool byHue) {
+  std::lock_guard lock{g_mutex};
+  if (g_sampler)
+    start_pipelines(byHue);
+}
+
 void shutdown() {
+  g_stopping = true;
+  for (auto& builder : g_builders) {
+    if (builder.joinable())
+      builder.join();
+  }
   std::lock_guard lock{g_mutex};
   g_copies.clear();
-  g_pipelines.clear();
+  for (bool byHue : {false, true}) {
+    g_pipelines[byHue].clear();
+    g_pipelineState[byHue] = PipelinesNone;
+  }
+  g_stopping = false;
   g_sampler = {};
 }
 
@@ -333,17 +398,32 @@ gpu::Texture texture_for(const TextureHandle& src, bool byHue) {
   if (!src->staticImage || w < 16 || h < 16)
     return src->texture;
   std::lock_guard lock{g_mutex};
+  if (!g_sampler)
+    return src->texture;
   if (const auto it = g_copies.find(std::pair{src.get(), byHue}); it != g_copies.end()) {
     if (it->second.src.lock() == src)
       return it->second.dst->texture;
     g_copies.erase(it); // another texture now lives at a freed one's address
   }
+  // Until the passes' pipelines are built, and past this frame's share of bakes, the draw keeps its own texture and
+  // asks again in a later frame (the bind groups are rebuilt each frame).
+  if (g_pipelineState[byHue].load(std::memory_order_acquire) != PipelinesReady) {
+    start_pipelines(byHue);
+    return src->texture;
+  }
+  if (const uint32_t frame = current_frame(); frame != g_budgetFrame) {
+    g_budgetFrame = frame;
+    g_budgetUsed = 0;
+  }
+  if (g_budgetUsed >= BakesPerFrame)
+    return src->texture;
+  ++g_budgetUsed;
   if (g_copies.size() >= 1024)
     absl::erase_if(g_copies, [](const auto& item) { return item.second.src.expired(); });
   // Radii follow the texture's size, so a 512 texture loses the same share of detail as a 128 one.
   const uint32_t side = std::min(w, h);
-  const auto lineRadius = static_cast<uint8_t>(std::clamp<uint32_t>(side / 64, 2, 6));
-  const auto flatRadius = static_cast<uint8_t>(std::clamp<uint32_t>(side / 64, 2, 5));
+  const auto lineRadius = static_cast<uint8_t>(std::clamp<uint32_t>(side / 64, MinRadius, MaxLineRadius));
+  const auto flatRadius = static_cast<uint8_t>(std::clamp<uint32_t>(side / 64, MinRadius, MaxFlatRadius));
   BakeRequest req{
       .src = src,
       .scratchA = new_conv_texture(w, h, GX_TF_RGBA8, "Minimal texture scratch"),

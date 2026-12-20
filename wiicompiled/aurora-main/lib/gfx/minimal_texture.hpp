@@ -23,6 +23,9 @@ struct BakeRequest {
 
 void initialize();
 void shutdown();
+// Starts building a palette's pass pipelines on a worker (byHue: Minimal's, else Anime's), so the first texture drawn
+// in that mode need not wait. texture_for starts it too; until it is done, draws keep their own textures.
+void prewarm(bool byHue);
 // The texture an Anime or Minimal draw binds in place of `src`: its simplified copy (baked before this frame's next
 // render pass if it is new), or src's own texture when it is not a game image (a TLUT, an EFB copy) or too small to
 // simplify. byHue: Minimal's copy, whose painted shadows merge into the colour they darken.

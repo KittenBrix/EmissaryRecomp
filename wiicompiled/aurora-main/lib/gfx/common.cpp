@@ -934,6 +934,9 @@ void initialize() {
   tex_copy_conv::initialize();
   tex_palette_conv::initialize();
   minimal_texture::initialize();
+  // A saved Anime or Minimal was set before the device existed (aurora_set_shading), when nothing could be built.
+  if (const auto shading = gx::shading_mode(); shading == gx::ShadingMode::Anime || shading == gx::ShadingMode::Minimal)
+    minimal_texture::prewarm(shading == gx::ShadingMode::Minimal);
   texture_replacement::initialize();
 
   g_vertexBuffer = gpu::create_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, VertexBufferSize, "Shared Vertex Buffer");
