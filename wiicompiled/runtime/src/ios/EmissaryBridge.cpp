@@ -61,11 +61,14 @@ bool EmissaryBridge_Start(void* window_scene, EmissaryBridge_ExitCallback on_exi
 // What the engine keeps once per process: each session starts it over (a module's "initialized" flag, its tables).
 extern "C" void ResetDataSections();    // generated/data_sections_init.cpp
 extern "C" void DVDResetForNewSession();  // hle/storage/dvd.cpp
+extern "C" void GameShutdownResetForNewSession();  // hle/os/os_reset.cpp
 extern "C" void BrawlOnlineUiResetForNewSession();  // brawl_online/brawl_online_ui.cpp
 extern "C" void GuestCodePatchResetForNewSession();  // guest_code_patch.cpp
 extern "C" void VIResetForNewSession();   // hle/vi.cpp  // hle/storage/dvd.cpp
 
 extern "C" [[noreturn]] void EmissaryBridge_EndSession(int exit_code) {
+    // First: a close's 8 s limit still waiting (os_reset.cpp) must not end the next session.
+    GameShutdownResetForNewSession();
     ResetDataSections();
     DVDResetForNewSession();
     VIResetForNewSession();

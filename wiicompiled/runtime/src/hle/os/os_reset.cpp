@@ -186,6 +186,9 @@ constexpr uint32_t kPowerOffCode[] = {0x3C608049u, 0x88035390u, 0x60000020u, 0x9
 constexpr auto kShutdownLimit = std::chrono::seconds(8);
 
 std::atomic<bool> g_shutdownAsked{false};
+// Which session of the process this is (the iOS app runs one after another in its own process): the limit's
+// thread closes only the session that asked, never one started after it.
+std::atomic<uint32_t> g_session{0};
 
 const char* WhyNoGameShutdown() {
     if (BrawlOnlineCore::InSession()) return "a match's session or a replay is on";
@@ -221,13 +224,24 @@ bool GameShutdown::Begin() noexcept {
     }
     RT_LOGF(RT_TAG_OS, "close: the game's power button pressed: it writes its save, then shuts down\n");
     std::fflush(stderr);
-    std::thread([] {
+    std::thread([session = g_session.load()] {
         std::this_thread::sleep_for(kShutdownLimit);
+        if (g_session.load() != session || !g_shutdownAsked.load()) {
+            return;  // that session closed already (its own shutdown, or the window): this one is not its
+        }
         RT_LOGF(RT_TAG_OS, "close: the game did not shut down within %d s: closing anyway\n",
                 static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(kShutdownLimit).count()));
         ExitForAuroraWindowClose();
     }).detach();
     return true;
+}
+
+// The session ended (the iOS app's EmissaryBridge_EndSession): the next one's close asks the game again, and a
+// limit still waiting from this one does nothing.
+extern "C" void GameShutdownResetForNewSession()
+{
+    g_session.fetch_add(1);
+    g_shutdownAsked.store(false);
 }
 
 // 0x80016E70 -> gfApplication::reset, which only gfShutdownManager::update calls, once its save task is done and just
