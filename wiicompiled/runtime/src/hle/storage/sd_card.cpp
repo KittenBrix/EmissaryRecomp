@@ -767,7 +767,7 @@ std::string PlainImagePath() {
     return Utf8(userData / "sd.raw");
 }
 
-void Shutdown() {
+static void ShutdownImpl() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_image) return;
     std::fclose(g_image);
@@ -789,6 +789,17 @@ void Shutdown() {
     // The folder now matches the card, so the next start reuses this image instead of rebuilding it.
     WriteManifest(ScanFolder(g_folder));
     if (copied) RT_LOGF(RT_TAG_NAND, "[sd] copied %d file(s) the game wrote back to '%s'\n", copied, Utf8(g_folder).c_str());
+}
+
+// What the game wrote is back in the folder; the card is closed and a later start (the iOS app's next session in this
+// process) opens it again, as a first one does.
+void Shutdown() {
+    ShutdownImpl();
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_tried = false;
+    g_size = 0;
+    g_folder.clear();
+    g_extents.clear();
 }
 
 } // namespace SdCard

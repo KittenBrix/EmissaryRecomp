@@ -11,12 +11,18 @@
 #include <mutex>
 #include <thread>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #if defined(_WIN32) && defined(MKW_HAVE_CPPWINRT)
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Control.h>
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && !TARGET_OS_IOS
+// Core Audio (external_audio_macos.cpp's CoreAudio/CoreAudio.h) is macOS-only; iOS falls through to the generic
+// "unavailable" branch below, same as any other platform without a media-session API this reads.
 #include "external_audio_macos.h"
 #elif defined(__linux__)
 #include <dlfcn.h>
@@ -456,7 +462,7 @@ void MonitorLinuxMprisSessions() noexcept {
 }
 #endif
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !TARGET_OS_IOS
 void MonitorMacOSAudio() noexcept {
     using namespace std::chrono_literals;
     for (;;) {
@@ -477,7 +483,7 @@ void StartMonitor() noexcept {
 #elif defined(__linux__)
     // Detached so there is no shutdown ordering to manage against static audio state.
     std::thread(MonitorLinuxMprisSessions).detach();
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) && !TARGET_OS_IOS
     std::thread(MonitorMacOSAudio).detach();
 #else
     g_mediaControlAvailable.store(false, std::memory_order_release);

@@ -1781,6 +1781,15 @@ bool begin_frame_impl(bool pumpEvents, ImGuiFramePolicy imguiPolicy, bool* imgui
     // Surface configuration belongs to the render thread; the SDL thread must not reconfigure Dawn
     // while this worker is acquiring or presenting.
     if (!window::is_presentable()) {
+#if defined(SDL_PLATFORM_IOS)
+      // iOS keeps the CAMetalLayer across a trip to the background, and this is the engine's own thread, not
+      // the main one: releasing here makes SDL tear its UIView down off the main thread, which UIKit aborts on
+      // (the game was killed by swiping home). Keep the surface and skip the frame; nothing is submitted while
+      // backgrounded, and the same surface presents again when the app returns.
+      if (gpu::has_surface()) {
+        return false;
+      }
+#endif
       gpu::release_surface();
       return false;
     }

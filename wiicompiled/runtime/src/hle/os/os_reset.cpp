@@ -7,6 +7,9 @@
 #include "aurora_events.h"
 #include "brawl_dirty_memory.h"
 #include "brawl_online_core.h"
+#if defined(MKW_IOS_EMBEDDED)
+#include "ios/EmissaryBridge.h"
+#endif
 
 #include <cstdlib>
 #include <cstdio>
@@ -186,6 +189,9 @@ constexpr uint32_t kPowerOffCode[] = {0x3C608049u, 0x88035390u, 0x60000020u, 0x9
 constexpr auto kShutdownLimit = std::chrono::seconds(8);
 
 std::atomic<bool> g_shutdownAsked{false};
+// Which session of the process this is (the iOS app runs one after another in its own process): the limit's
+// thread closes only the session that asked, never one started after it.
+std::atomic<uint32_t> g_session{0};
 
 const char* WhyNoGameShutdown() {
     if (BrawlOnlineCore::InSession()) return "a match's session or a replay is on";
@@ -221,13 +227,39 @@ bool GameShutdown::Begin() noexcept {
     }
     RT_LOGF(RT_TAG_OS, "close: the game's power button pressed: it writes its save, then shuts down\n");
     std::fflush(stderr);
-    std::thread([] {
+    std::thread([session = g_session.load()] {
         std::this_thread::sleep_for(kShutdownLimit);
+        if (g_session.load() != session || !g_shutdownAsked.load()) {
+            return;  // that session closed already (its own shutdown, or the window): this one is not its
+        }
         RT_LOGF(RT_TAG_OS, "close: the game did not shut down within %d s: closing anyway\n",
                 static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(kShutdownLimit).count()));
+#if defined(MKW_IOS_EMBEDDED)
+        // In the iOS app a close ends the session, not the process, and only on the game's own thread
+        // (EmissaryBridge_EndSession resets what the game uses): this thread asks it again, which the
+        // game's thread takes as "closing now" (GameShutdown::Begin, asked twice).
+        EmissaryBridge_Stop();
+        // A game thread that takes no event any more (stuck) can't end its session, and nothing else may end it
+        // under that thread: the app ends, as a desktop game's process does at this limit.
+        std::this_thread::sleep_for(kShutdownLimit);
+        if (g_session.load() == session && g_shutdownAsked.load() && EmissaryBridge_IsRunning()) {
+            RT_LOGF(RT_TAG_OS, "close: the game is stuck and took no close: ending the app\n");
+            std::fflush(nullptr);
+            std::_Exit(EXIT_FAILURE);
+        }
+#else
         ExitForAuroraWindowClose();
+#endif
     }).detach();
     return true;
+}
+
+// The session ended (the iOS app's EmissaryBridge_EndSession): the next one's close asks the game again, and a
+// limit still waiting from this one does nothing.
+extern "C" void GameShutdownResetForNewSession()
+{
+    g_session.fetch_add(1);
+    g_shutdownAsked.store(false);
 }
 
 // 0x80016E70 -> gfApplication::reset, which only gfShutdownManager::update calls, once its save task is done and just

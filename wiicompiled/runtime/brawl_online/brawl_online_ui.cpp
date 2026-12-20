@@ -301,3 +301,12 @@ void CoreUiDraw(float top) {
 bool CoreUiBlocksInput() { return ChatUI::IsTyping(); }
 
 }  // namespace BrawlOnlineBridge
+
+// The embedded (iOS) engine's next session in this process builds its ImGui context again, fonts included.
+namespace BrawlOnlineBridge {
+void CoreUiResetForNewSession() {
+    s_drawn = false;
+    s_fonts = {};
+}
+}  // namespace BrawlOnlineBridge
+extern "C" void BrawlOnlineUiResetForNewSession() { BrawlOnlineBridge::CoreUiResetForNewSession(); }

@@ -55,7 +55,9 @@ namespace fs = std::filesystem;
 // root "/" and its "sys" subfolder to "/sys/". The root is user-owned input:
 // it is never embedded into or copied by the public runtime.
 static fs::path g_dvdRoot;
-static std::once_flag g_dvdRootOnce;
+// Resolved once per session (DVDResetForNewSession: the iOS app's next game may have another disc).
+static std::mutex g_dvdRootMutex;
+static bool g_dvdRootResolved = false;
 // Or a disc image, read in place (dvd_root.h). Its files get host paths as if extracted beside it
 // (<image>/files/...), which no real file can have, and g_imageFiles maps those back to the image.
 // Built by DVDInit before the first read and read-only after; the game thread owns g_image.
@@ -204,6 +206,7 @@ struct WholeFileJob {
     fs::path image;              // empty: an extracted file
     DiscImage::DiscFile file{};  // in the image
     uint64_t size = 0;
+    uint64_t session = 0;        // g_wholeFileSession when queued
 };
 
 std::mutex g_wholeFileMutex;
@@ -213,10 +216,13 @@ std::deque<WholeFileJob> g_wholeFileJobs;
 uint64_t g_wholeFileBytes = 0;
 uint64_t g_wholeFileClock = 0;
 bool g_wholeFileWorker = false;
+// Bumped by a new session (the iOS app's next game, DVDResetForNewSession): a read queued before is not kept.
+uint64_t g_wholeFileSession = 0;
 
 void ReadWholeFiles() {
     std::unique_ptr<DiscImage::FileSystem> reader;  // readers are per thread
     fs::path readerImage;
+    uint64_t readerSession = 0;  // a new session's disc is opened anew, even at the same path
     uint32_t logged = 0;
     for (;;) {
         WholeFileJob job;
@@ -232,9 +238,10 @@ void ReadWholeFiles() {
             bytes = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(job.size));
             bool ok = false;
             if (!job.image.empty()) {
-                if (!reader || readerImage != job.image) {
+                if (!reader || readerImage != job.image || readerSession != job.session) {
                     reader = DvdRoot::OpenImage(job.image);
                     readerImage = job.image;
+                    readerSession = job.session;
                     if (reader) {
                         reader->AllowWorkers(false);
                     }
@@ -252,6 +259,9 @@ void ReadWholeFiles() {
             std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         {
             std::lock_guard lock(g_wholeFileMutex);
+            if (job.session != g_wholeFileSession) {
+                continue;
+            }
             WholeFile& entry = g_wholeFiles[job.path.native()];
             if (bytes) {
                 entry.bytes = bytes;
@@ -306,6 +316,7 @@ FileBytes WholeFileFor(const fs::path& path, uint64_t offset, uint32_t length, u
     WholeFileJob job;
     job.path = path;
     job.size = fileSize;
+    job.session = g_wholeFileSession;
     if (const DiscImage::DiscFile* file = ImageFile(path)) {
         job.image = g_dvdRoot;
         job.file = *file;
@@ -526,7 +537,9 @@ static bool IsDvdDataRoot(const fs::path& path) {
 }
 
 static const fs::path& GetDvdRoot() {
-    std::call_once(g_dvdRootOnce, []() {
+    std::lock_guard lock(g_dvdRootMutex);
+    if (!g_dvdRootResolved) [&]() {
+        g_dvdRootResolved = true;
         const fs::path path = RuntimeConfigFile::ResolvedDvdRoot();
         if (path.empty()) {
             FailDvdRoot("No DVD root is configured");
@@ -547,7 +560,7 @@ static const fs::path& GetDvdRoot() {
             FailDvdRoot("Configured DVD root is not an extracted DATA directory", path);
         }
         g_dvdRoot = path;
-    });
+    }();
 
     return g_dvdRoot;
 }
@@ -1224,6 +1237,42 @@ static void CompleteDvdCancelState()
     // (MKW also set CancelAllSyncComplete; NSMBW does not link DVDCancelAll, so it has no such flag.)
     Memory::Write32(0x805A0948, 1); // Prepared: __DVDPrepareReset polls it (NSMBW)
     Memory::Write32(0x805A0990, 0); // executing (NSMBW)
+}
+
+// A second session in one process (the iOS app): DVDInit builds its index again.
+extern "C" void DVDResetForNewSession()
+{
+    {
+        // The disc as the next session's Config.toml names it (GetDvdRoot), and nothing read from this one.
+        std::lock_guard lock(g_dvdRootMutex);
+        g_dvdRootResolved = false;
+        g_dvdRoot.clear();
+        g_imageFiles.clear();
+        g_image.reset();
+    }
+    {
+        std::lock_guard lock(g_readCacheMutex);
+        g_readCache.clear();
+    }
+    {
+        std::lock_guard lock(g_wholeFileMutex);
+        ++g_wholeFileSession;
+        g_wholeFileJobs.clear();
+        g_wholeFiles.clear();
+        g_wholeFileBytes = 0;
+    }
+    {
+        // Completions of this session's reads: their callbacks are in its game, not the next one's.
+        std::lock_guard<GuestThreadGuard> lock(g_pendingDvdCallbackGuard);
+        g_pendingDvdCallbacks.clear();
+    }
+    g_dvdInitialized = false;
+    g_fstLoaded = false;
+    g_fileEntries.clear();
+    g_pathToEntry.clear();
+    g_publishedExtents.clear();
+    g_fstFiles.clear();
+    g_loggedReadErrors.clear();
 }
 
 // 0x801CAD30 -> DVDInit

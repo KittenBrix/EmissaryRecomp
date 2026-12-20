@@ -20,6 +20,9 @@
 #if defined(_WIN32)
 #include <windows.h>
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace Updates {
 namespace {
@@ -58,6 +61,11 @@ bool Run(const std::string& command) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return code == 0;
+#elif TARGET_OS_IOS
+    // iOS forbids system() outright (App Store sandboxing; see TARGET_OS_IOS below): there is no self-update to
+    // run here in the first place (Available() never starts Check()).
+    (void)command;
+    return false;
 #else
     return std::system(command.c_str()) == 0;
 #endif
@@ -104,8 +112,9 @@ void Check() {
 } // namespace
 
 std::string Available() {
-#if defined(__SWITCH__)
-    return {};  // releases are desktop launcher builds; nothing to offer a console
+#if defined(__SWITCH__) || TARGET_OS_IOS
+    return {};  // releases are desktop launcher builds; nothing to offer a console or an App Store/TestFlight/
+                // sideloaded iOS app (docs/ios.md: AppUpdate updates itself there, or shows a release link instead)
 #endif
     std::call_once(g_started, [] { std::thread(Check).detach(); });
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -113,6 +122,9 @@ std::string Available() {
 }
 
 bool Install() {
+#if TARGET_OS_IOS
+    return false;  // unreachable: Available() never offers one to install (no system(), see Run())
+#else
     const fs::path launcher = Launcher();
     if (launcher.empty()) return false;
 #if defined(_WIN32)
@@ -127,6 +139,7 @@ bool Install() {
     return true;
 #else
     return std::system(("\"" + launcher.string() + "\" --update &").c_str()) == 0;
+#endif
 #endif
 }
 

@@ -725,6 +725,19 @@ std::vector<LeanBankCopies> LeanBankLayout(const std::vector<Memory::RegionConfi
 // Every bank reads zero after. Horizon cannot map one object twice (svcMapMemory moves the pages): there the copies are
 // separate memory, as before this table, and say so in the log; elsewhere a failed mapping ends the start-up.
 void MapLeanBanks(const std::vector<LeanBankCopies>& banks, uint8_t* window) {
+    // A second game in one process (the iOS app's launcher runs the engine again after a quit): the window is the
+    // first session's, its banks already mapped and shared. They are only cleared: every bank reads zero after.
+    static bool s_mapped = false;
+    if (s_mapped) {
+        for (const LeanBankCopies& bank : banks) {
+            for (const uint64_t offset : bank.offsets) {
+                std::memset(window + offset, 0, bank.size);
+                std::memset(window + MemoryInline::kLeanDirtyOffset + (offset >> 6), 0, bank.size >> 6);
+            }
+        }
+        return;
+    }
+    s_mapped = true;
     constexpr uint32_t kShift = MemoryInline::kLeanChunkShift;
     constexpr uint64_t kChunk = uint64_t{1} << kShift;
     const auto backPrivately = [&](const LeanBankCopies& bank) {

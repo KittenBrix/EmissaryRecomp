@@ -1,0 +1,178 @@
+# Brawl Online's iOS app shell (docs/ios.md): the launcher in a WKWebView, the iOS twin of
+# wiicompiled/android/app's LauncherActivity/LauncherBridge. No game engine linked in yet (that is EmissaryRecomp's
+# WiiCompiled executable, built separately by build.cmake/build.py; this target is launcher-only for now).
+#
+# Generated with XcodeGen (not committed as a .xcodeproj - generate it with `xcodegen generate` from this
+# directory, or via tools/ios/build.sh). Resources/launcher/ is populated by tools/ios/build.sh from
+# brawlonline.net launcher's `npm run build:ios` output before the Xcode build runs.
+name: BrawlOnlineLauncher
+options:
+  bundleIdPrefix: net.brawlonline
+  deploymentTarget:
+    iOS: '17.0'
+settings:
+  base:
+    MARKETING_VERSION: '0.1.0'
+    # Bumped from '1': an unchanged CFBundleVersion appears to let some install paths (xcodebuild test's own
+    # deploy step in particular) skip actually overwriting the installed binary's content on the device, even
+    # when DerivedData's own copy is freshly rebuilt and verified different - reproducibly stale installs
+    # otherwise. Bump this on any change that must be guaranteed to actually reach the device.
+    CURRENT_PROJECT_VERSION: '17'
+    # Swift 5 language mode: Swift 6's strict concurrency checking flags this scaffolding's static mutable state
+    # (LauncherHttp.shared, LauncherFiles' handle tables) as Sendable violations. Worth revisiting once the bridge
+    # settles; not a correctness issue today (access is already serialized through NSLock/DispatchQueue).
+    SWIFT_VERSION: '5.0'
+    DEVELOPMENT_TEAM: 'G3246VHLZD'
+    # AppUpdate.swift's releases (Info.plist EmissaryUpdateRepo): ios.yml passes its own repository.
+    EMISSARY_UPDATE_REPO: kalomaze/EmissaryRecomp
+    CODE_SIGN_STYLE: Automatic
+targets:
+  BrawlOnlineLauncher:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      # XcodeGen has no separate `resources:` key - a folder of bundle resources is a `sources` entry with
+      # `type: folder` (one folder reference, not flattened: Bundle.main.resourceURL + "launcher" stays a real
+      # subdirectory) and `buildPhase: resources` (copied into the app, not compiled).
+      - path: Resources/launcher
+        type: folder
+        buildPhase: resources
+        optional: true
+      # Brawl Online's game plugin and its manifest (the launcher's npm run stage:plugin; ios.yml's launcher job): what
+      # ProjectPlusDownload puts on Project+'s SD card. Without it the app can't set Project+ up, and Play would
+      # have nothing but plain Brawl to boot. Not committed: a build product, like the launcher bundle.
+      - path: Resources/PPOnline.rel
+        buildPhase: resources
+        optional: true
+      # Its manifest (file, size, sha256), which ProjectPlusDownload checks the plugin against first.
+      - path: Resources/PPOnline.json
+        buildPhase: resources
+        optional: true
+      # The engine's AX/DSP HLE audio mixer looks for dsp_coef.bin next to the running executable
+      # (AxDspHle::FindDspCoefficientRom in wiicompiled/runtime/src/hle/audio/ax_mix.cpp) - true for the standalone
+      # WiiCompiled.app (CMake copies it there via PublicProducts.cmake) but never arranged for this embedded
+      # build, so it's missing on-device. iOS app bundles are flat (no Contents/Resources split like macOS), so a
+      # plain file resource here lands in the same directory as the BrawlOnlineLauncher executable, same as on the
+      # standalone build.
+      - path: ../../runtime/assets/dsp/dsp_coef.bin
+        buildPhase: resources
+    # Same story for the WC24/NAND bootstrap payload (nand_path.h's BootstrapPayloadPath): CMake copies
+    # runtime/assets/wii next to the standalone executable as "wii_bootstrap" (PublicProducts.cmake), so the
+    # engine can seed a fresh managed NAND's WC24 files on first run. A plain `sources` folder entry can't rename
+    # the bundled folder (XcodeGen's `name:` only changes the Xcode navigator label, not the copy destination -
+    # confirmed empirically: it still landed as "wii"), so copy-and-rename it with a script instead.
+    postCompileScripts:
+      - name: Bundle Wii NAND bootstrap payload
+        script: |
+          set -e
+          DST="${CODESIGNING_FOLDER_PATH}/wii_bootstrap"
+          rm -rf "${DST}"
+          cp -R "${SRCROOT}/../../runtime/assets/wii" "${DST}"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.brawlonline.emissary
+        PRODUCT_NAME: BrawlOnlineLauncher
+        TARGETED_DEVICE_FAMILY: '1,2'  # iPhone and iPad
+        # A plain build setting, not XcodeGen's `info:` key: that generates its own plist and overwrites this
+        # hand-written one (it did, the first time - lost UILaunchScreen, orientations, UIFileSharingEnabled).
+        INFOPLIST_FILE: Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: false
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/DolphinBridge-Bridging-Header.h
+        # DolphinBridge.h lives in the brawlonline.net repo (checked out as a sibling of this one), not copied
+        # in here - see DolphinBridge/README in this directory for why.
+        HEADER_SEARCH_PATHS:
+          - '$(SRCROOT)/../../../../brawlonline.net/dolphin/Source/iOS/bridge'
+          - '$(SRCROOT)/EmissaryBridge'
+        # XcodeGen's `framework:` dependency type adds FRAMEWORK_SEARCH_PATHS for libdolphinbridge.dylib, but
+        # it's a plain dylib (not a .framework bundle) - the linker still emits a -l flag for it, which needs
+        # LIBRARY_SEARCH_PATHS to resolve, not FRAMEWORK_SEARCH_PATHS. libEmissaryRecomp.a is a plain static
+        # archive (not even a dylib): no embed/codesign needed, it merges straight into the executable.
+        LIBRARY_SEARCH_PATHS:
+          - '$(SRCROOT)/DolphinBridge'
+          - '$(SRCROOT)/EmissaryBridge'
+        LD_RUNPATH_SEARCH_PATHS:
+          - '$(inherited)'
+          - '@executable_path/Frameworks'
+        # Xcode's Debug-build acceleration links the real code into BrawlOnlineLauncher.debug.dylib behind a thin
+        # executable stub - harmless for a pure-Swift/ObjC app, but it broke the embedded-engine link: Apple's
+        # ld64 only synthesizes ___executable_start for a true MH_EXECUTE output, not MH_DYLIB, and
+        # libEmissaryRecomp.a's HLE code (unity_gx_bridge_cxx.cxx.o) references it directly. Forcing a real
+        # executable here fixes that.
+        ENABLE_DEBUG_DYLIB: NO
+        # The same allowance PublicProducts.cmake's own link step gives WiiCompiled when it's a real executable
+        # (the `foreach(weak_symbol ...)` loop, "ld64 wants each named" - ELF/Horizon leave these null by
+        # themselves, but ld64 doesn't unless told): the linker script's symbol, the PGO runtime, and EABI
+        # translations only a vanilla (non-MKW_EABI_REGS) build leaves unresolved. CMake's own loop never runs
+        # for this build - WiiCompiled links as a static library now (MKW_IOS_EMBEDDED), which has no link step
+        # of its own; this app's own final link is where it actually matters, so the same flags have to live here.
+        OTHER_LDFLAGS:
+          - '$(inherited)'
+          - '-Wl,-U,___executable_start'
+          - '-Wl,-U,___llvm_profile_write_file'
+          - '-Wl,-U,_func_8002E44C_eabi'
+          - '-Wl,-U,_func_8002EB88_eabi'
+          - '-Wl,-U,_func_801A81D4_eabi'
+          - '-Wl,-U,_func_801D7AE4_eabi'
+          - '-Wl,-U,_func_80282CD4_eabi'
+          - '-Wl,-U,_func_80283524_eabi'
+          - '-Wl,-U,_func_80285A6C_eabi'
+          - '-Wl,-U,_func_803F6150_eabi'
+          # libEmissaryRecomp.a's base_registration shard objects (generated/build_shards/base_registration/
+          # registration_NN_*.cpp) each contribute nothing but a _GLOBAL__sub_I_registration_NN_* global
+          # constructor that calls TranslatedFunctionRegistry::Register() - no other object file references any
+          # symbol defined in them. A plain archive dependency link (the `framework: .../libEmissaryRecomp.a`
+          # entry below) only pulls in archive members that resolve some already-undefined symbol, exactly like
+          # any other ld64 static-archive link; with nothing to pull them in for, ld64 silently drops every one
+          # of those ~107 object files and their constructors never run. Confirmed on-device: Finalize() saw only
+          # 317 of the ~120k translated functions registered. -force_load overrides that member-selection
+          # behavior for this one archive, unconditionally linking in every object file it contains (including
+          # the registration shards) so every Register() constructor actually runs before main().
+          - '-Wl,-force_load,$(SRCROOT)/EmissaryBridge/libEmissaryRecomp.a'
+    dependencies:
+      - framework: DolphinBridge/libdolphinbridge.dylib
+        embed: true
+        codeSignOnCopy: true
+      - framework: EmissaryBridge/libEmissaryRecomp.a
+      # libEmissaryRecomp.a is a raw libtool merge of SDL3 and its own dependencies (README.md in that folder) -
+      # a plain archive merge keeps every object file but drops the CMake-level INTERFACE_LINK_LIBRARIES that
+      # would normally carry these system frameworks/libraries along automatically when SDL3 is linked through
+      # CMake (as the standalone WiiCompiled.app is). This is SDL3's own iOS framework list
+      # (_deps/sdl-src/CMakeLists.txt's uikit block) plus zlib/bzip2/iconv/libc++, which several of the engine's
+      # own file formats (PNG/FreeType/disc images/replays) and C++ exception handling need directly.
+      - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
+      - sdk: AudioToolbox.framework
+      - sdk: GameController.framework
+      - sdk: CoreBluetooth.framework
+      - sdk: CoreMotion.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreVideo.framework
+      - sdk: CoreHaptics.framework
+      - sdk: libz.tbd
+      - sdk: libbz2.tbd
+      - sdk: libiconv.tbd
+      - sdk: libc++.tbd
+  # Not product UI tests - a throwaway harness so screenshots of the Dolphin settings screen can be captured
+  # without a human tapping the Simulator (XCUITest's automation session, unlike System Events UI scripting,
+  # needs no Accessibility permission grant). See UITests/DolphinSettingsUITests.swift.
+  BrawlOnlineLauncherUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+        PRODUCT_NAME: BrawlOnlineLauncherUITests
+    dependencies:
+      - target: BrawlOnlineLauncher
+schemes:
+  BrawlOnlineLauncher:
+    build:
+      targets:
+        BrawlOnlineLauncher: all
+        BrawlOnlineLauncherUITests: [test]
+    test:
+      targets:
+        - BrawlOnlineLauncherUITests

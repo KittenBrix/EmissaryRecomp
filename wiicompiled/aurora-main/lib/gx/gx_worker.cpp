@@ -539,6 +539,7 @@ void start() {
   const char* env = std::getenv("AURORA_GX_THREAD");
   if (env != nullptr && std::strcmp(env, "0") == 0)
     return;
+  g_stop.store(false, std::memory_order_seq_cst);  // a later session in the same process
   g_thread = std::thread(thread_main);
   g_enabled = true;
   std::fprintf(stderr, "[aurora] [gxthread] GX decoding runs on its own thread\n");

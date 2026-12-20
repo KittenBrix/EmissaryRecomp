@@ -112,8 +112,13 @@ constexpr int kExitGraphicsDeviceLost = 0x4c;
 // report #449). The launcher tells the player (its handle_dolphin_exit_code.ts, 0x4d); it is not a crash.
 constexpr int kExitNoGraphicsApi = 0x4d;
 
-[[noreturn]] inline void ExitForAuroraWindowClose() noexcept {
-    const int exitCode = aurora_closing_for_lost_device() ? kExitGraphicsDeviceLost : EXIT_SUCCESS;
+#if defined(MKW_IOS_EMBEDDED)
+extern "C" [[noreturn]] void EmissaryBridge_EndSession(int exitCode);
+#endif
+
+// What a run's end leaves done, however it ended: the core stopped, the controllers let go, the SD card's writes
+// back in UserData/SD. Also the iOS app's session that ended by itself (EmissaryBridge.cpp), where no atexit runs.
+inline void FinishRunForClose() noexcept {
     // Closed before the first picture (by the player, or the launcher's Stop) is not a Vulkan start that crashed:
     // the mark goes, or the next start pins Automatic to Direct3D 12 (bug reports #791/#793).
     aurora_forget_vulkan_start();
@@ -123,6 +128,11 @@ constexpr int kExitNoGraphicsApi = 0x4d;
     // What the game saved on the SD card (a mod's settings, replays) goes back into UserData/SD: the atexit handler
     // that does it never runs on this path.
     SdCard::Shutdown();
+}
+
+[[noreturn]] inline void ExitForAuroraWindowClose() noexcept {
+    const int exitCode = aurora_closing_for_lost_device() ? kExitGraphicsDeviceLost : EXIT_SUCCESS;
+    FinishRunForClose();
 #if defined(_WIN32)
     // Not ExitProcess: the engine is a DLL, and ExitProcess runs its static destructors after
     // the other threads are gone; a still-joinable std::thread then calls std::terminate and the fatal popup hangs
@@ -130,6 +140,9 @@ constexpr int kExitNoGraphicsApi = 0x4d;
     std::fflush(nullptr);
     ::TerminateProcess(::GetCurrentProcess(), static_cast<UINT>(exitCode));
     std::_Exit(exitCode);
+#elif defined(MKW_IOS_EMBEDDED)
+    // The engine shares the launcher's process: ending it would close the app. The host takes over (EmissaryBridge.cpp).
+    EmissaryBridge_EndSession(exitCode);
 #else
     std::_Exit(exitCode);
 #endif

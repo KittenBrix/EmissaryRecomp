@@ -1,4 +1,4 @@
-// The Android app's on-screen GameCube controller (touch_pad.h).
+// The app's on-screen GameCube controller (touch_pad.h).
 #include "touch_pad.h"
 
 #include <algorithm>
@@ -44,10 +44,44 @@ namespace TouchPad {
 
 bool IsSelected() { return Selected(); }
 
+void ReloadSelected() {
+    std::call_once(g_selectedRead, [] {});  // the once-read is this one from now on
+    g_selected.store(RuntimeConfigFile::TouchControlsSelected(), std::memory_order_release);
+}
+
 void SetSelected(bool touch) {
     Selected();  // the file's value first, so it never overwrites this one
     g_selected.store(touch, std::memory_order_release);
     RuntimeConfigFile::SetTouchControlsSelected(touch);
+}
+
+void SetEnabled(bool enabled) {
+    if (!enabled) {
+        g_buttons.store(0, std::memory_order_release);
+        g_sticks.store(0, std::memory_order_release);
+        g_triggers.store(0, std::memory_order_release);
+    }
+    g_enabled.store(enabled, std::memory_order_release);
+}
+
+void SetPad(int buttons, int stickX, int stickY, int substickX, int substickY, int triggerLeft, int triggerRight) {
+    g_sticks.store(PackS8(stickX, stickY, substickX, substickY), std::memory_order_release);
+    g_triggers.store(static_cast<uint32_t>(std::clamp(triggerLeft, 0, 255)) |
+                          (static_cast<uint32_t>(std::clamp(triggerRight, 0, 255)) << 8),
+                      std::memory_order_release);
+    g_buttons.store(static_cast<uint32_t>(buttons) & 0xFFFF, std::memory_order_release);
+}
+
+bool GetHeld(Held* out) {
+    if (!g_enabled.load(std::memory_order_acquire) || !Selected()) return false;
+    const uint32_t sticks = g_sticks.load(std::memory_order_acquire);
+    const uint32_t triggers = g_triggers.load(std::memory_order_acquire);
+    out->buttons = static_cast<uint16_t>(g_buttons.load(std::memory_order_acquire));
+    out->stickX = Byte(sticks, 0);
+    out->stickY = Byte(sticks, 1);
+    out->triggerLeft = static_cast<uint8_t>(triggers & 0xFF);
+    out->triggerRight = static_cast<uint8_t>((triggers >> 8) & 0xFF);
+    return true;
 }
 
 void Apply(PADStatus* statuses) {
@@ -81,12 +115,7 @@ void Apply(PADStatus* statuses) {
 extern "C" {
 
 JNIEXPORT void JNICALL Java_net_brawlonline_emissary_TouchControls_nativeSetEnabled(JNIEnv*, jclass, jboolean enabled) {
-    if (!enabled) {
-        g_buttons.store(0, std::memory_order_release);
-        g_sticks.store(0, std::memory_order_release);
-        g_triggers.store(0, std::memory_order_release);
-    }
-    g_enabled.store(enabled != JNI_FALSE, std::memory_order_release);
+    TouchPad::SetEnabled(enabled != JNI_FALSE);
 }
 
 // The app asks a few times a second, so the menu's choice shows and hides the controls at once.
@@ -100,11 +129,7 @@ JNIEXPORT void JNICALL Java_net_brawlonline_emissary_TouchControls_nativeSetPad(
                                                                                  jint stickX, jint stickY,
                                                                                  jint substickX, jint substickY,
                                                                                  jint triggerLeft, jint triggerRight) {
-    g_sticks.store(PackS8(stickX, stickY, substickX, substickY), std::memory_order_release);
-    g_triggers.store(static_cast<uint32_t>(std::clamp(triggerLeft, 0, 255)) |
-                         (static_cast<uint32_t>(std::clamp(triggerRight, 0, 255)) << 8),
-                     std::memory_order_release);
-    g_buttons.store(static_cast<uint32_t>(buttons) & 0xFFFF, std::memory_order_release);
+    TouchPad::SetPad(buttons, stickX, stickY, substickX, substickY, triggerLeft, triggerRight);
 }
 
 }  // extern "C"

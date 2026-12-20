@@ -1173,6 +1173,17 @@ void RecordPatch(uint32_t address, uint32_t value) {
     g_sites[address] = value;
 }
 
+// The game fills a heap block it allocates with 0xCC. A guarded page of a module's home that was linked in an earlier
+// session (the embedded iOS engine's next one in the same process) sees that fill before the module is linked again,
+// and notes it as a mod's patch. A module linked at its home starts from its pristine image: those are not patches.
+void ForgetFillSites(uint32_t start, uint32_t end) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (auto it = g_sites.begin(); it != g_sites.end();) {
+        if (it->first >= start && it->first < end && it->second == 0xCCCCCCCCu) it = g_sites.erase(it);
+        else ++it;
+    }
+}
+
 void Reapply(uint32_t start, uint32_t end) {
     std::vector<std::pair<uint32_t, uint32_t>> writes;
     {
@@ -1613,4 +1624,39 @@ bool SetSwitchState(const std::vector<uint8_t>& bytes) {
     return true;
 }
 
+// The embedded (iOS) engine's next session in this process: what the last one patched is forgotten (its sites, the
+// functions sent to the interpreter, the redirects). The guarded ranges and their pristine copies stay: they are the
+// disc's code and the modules' images, the same again, and RecompMod keeps the ranges registered for good.
+void ResetForNewSession() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_seen.clear();
+    g_dirty.clear();
+    g_sites.clear();
+    g_reported.clear();
+    g_loggedWords.clear();
+    g_nativeReported.clear();
+    g_forced.clear();
+    g_bakedHeld.clear();
+    g_bakedReleased = false;
+    g_openEdges.clear();
+    g_openEdgeCount.store(0, std::memory_order_release);
+    for (auto& w : g_pendingPages) w.store(0, std::memory_order_release);
+    for (auto& w : g_pendingGroups) w.store(0, std::memory_order_release);
+    for (auto& w : g_pendingRoots) w.store(0, std::memory_order_release);
+    g_pendingFast.store(0, std::memory_order_release);
+    g_anyDirty.store(false, std::memory_order_release);
+    g_lastComparedPage = UINT32_MAX;
+    g_lastPatchedWordAddr = UINT32_MAX;
+    g_lastPatchedSitePtr = nullptr;
+    g_lastPatchedSeenPtr = nullptr;
+    for (Redirect& r : g_redirects) ClearSlotLocked(r);
+    UpdateLowestRedirectLocked();
+    for (uint32_t i = 0; i < g_mkwGuardedFunctionCount; ++i) g_mkwGuestCodePatched[i] = 0;
+    if (g_variantState) {
+        for (uint32_t v = 0; v < g_mkwCodeVariantCount; ++v) g_variantState[v].store(kVariantUnchecked, std::memory_order_release);
+    }
+    BumpVariantCallEpoch();
+}
+
 } // namespace GuestCodePatch
+extern "C" void GuestCodePatchResetForNewSession() { GuestCodePatch::ResetForNewSession(); }

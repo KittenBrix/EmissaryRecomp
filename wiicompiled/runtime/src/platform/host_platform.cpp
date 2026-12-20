@@ -15,6 +15,7 @@
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #include <pwd.h>
+#include <TargetConditionals.h>
 #endif
 
 #if defined(__ANDROID__)
@@ -153,6 +154,18 @@ std::filesystem::path ApplicationDataDirectory(std::string_view applicationName)
         const std::filesystem::path directory = std::filesystem::path(rawPath) / applicationName;
         CoTaskMemFree(rawPath);
         return directory;
+    }
+#elif defined(__APPLE__) && TARGET_OS_IPHONE && defined(MKW_IOS_EMBEDDED)
+    // Embedded iOS: unlike the generic Apple branch below (Application Support, invisible to the Files app -
+    // right for the standalone WiiCompiled.app, which owns its own sandbox), this needs to be whatever folder
+    // the Swift launcher already uses for the disc/sd.raw/User it manages (GameActivity.swift's `dataDir`,
+    // deliberately Documents so UIFileSharingEnabled/LSSupportsOpeningDocumentsInPlace make it visible over a
+    // cable - see docs/ios.md step 2) - both sides share one process/sandbox, so this has to be the exact same
+    // directory, not a same-named-but-different one. applicationName is ignored: GameActivity.dataDir is that
+    // directory itself, not a subfolder of a per-app root the way the other platforms' branches use it.
+    (void)applicationName;
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        return std::filesystem::path(home) / "Documents";
     }
 #elif defined(__APPLE__)
     if (const char* home = std::getenv("HOME"); home && *home) {
