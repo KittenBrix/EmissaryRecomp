@@ -36,9 +36,15 @@ std::atomic<bool> g_running{false};
 EmissaryBridge_ExitCallback g_onExit = nullptr;
 }  // namespace
 
+extern "C" void EmissaryBridge_PrepareSession();  // main.cpp
+static void ResetEngineForNewSession();  // below
+
 bool EmissaryBridge_Start(void* window_scene, EmissaryBridge_ExitCallback on_exit) {
     bool expected = false;
     if (!g_running.compare_exchange_strong(expected, true)) return false;  // already running
+    // Here, on the caller's (main) thread before the session's thread: the touch controls the caller
+    // shows next read the same settings, and none of the engine's threads reads them meanwhile.
+    EmissaryBridge_PrepareSession();
 
     Aurora_SetIOSHostWindowScene(window_scene);
     g_onExit = on_exit;
@@ -49,6 +55,9 @@ bool EmissaryBridge_Start(void* window_scene, EmissaryBridge_ExitCallback on_exi
         static char program_name[] = "WiiCompiled";
         char* argv[] = {program_name, nullptr};
         const int exit_code = EmissaryBridge_Run(1, argv);
+        // Returned by itself (the game's main returned, or a fatal error ended it): its window is shut already
+        // (RuntimeMain, on the main thread); what the next session needs reset is reset here.
+        ResetEngineForNewSession();
         g_running.store(false);
         if (on_exit != nullptr) on_exit(exit_code);
     }).detach();
@@ -66,7 +75,8 @@ extern "C" void BrawlOnlineUiResetForNewSession();  // brawl_online/brawl_online
 extern "C" void GuestCodePatchResetForNewSession();  // guest_code_patch.cpp
 extern "C" void VIResetForNewSession();   // hle/vi.cpp  // hle/storage/dvd.cpp
 
-extern "C" [[noreturn]] void EmissaryBridge_EndSession(int exit_code) {
+// What every session's end resets, whichever way it ended (EndSession; RuntimeMain returning by itself).
+static void ResetEngineForNewSession() {
     // First: a close's 8 s limit still waiting (os_reset.cpp) must not end the next session.
     GameShutdownResetForNewSession();
     ResetDataSections();
@@ -76,6 +86,10 @@ extern "C" [[noreturn]] void EmissaryBridge_EndSession(int exit_code) {
     BrawlOnlineUiResetForNewSession();
     Fiber::GuestFiberManager::AbandonForNewSession();
     AudioBackend::Instance().Shutdown();
+}
+
+extern "C" [[noreturn]] void EmissaryBridge_EndSession(int exit_code) {
+    ResetEngineForNewSession();
     // The window and the graphics device go the way a finished run's do (RuntimeMain's end); SDL's video side is
     // the main thread's, and the next session creates them again.
     dispatch_sync_f(dispatch_get_main_queue(), nullptr, [](void*) { aurora_shutdown(); });

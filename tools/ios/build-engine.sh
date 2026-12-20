@@ -48,6 +48,8 @@ core="$(dirname "$build")/brawl-online-ios"
 patch="$root/tools/ios/brawl-online-core-ios.patch"
 for file in $(grep -oE '^diff --git a/[^ ]+' "$patch" | cut -c14-); do
     git -C "$core" apply --reverse --check --include="$file" "$patch" 2>/dev/null && continue
+    # An earlier version of the patch on it (a kept build folder): the file as fetched, then this one.
+    git -C "$core" apply --check --include="$file" "$patch" 2>/dev/null || git -C "$core" checkout -- "$file"
     git -C "$core" apply --whitespace=nowarn --include="$file" "$patch"
     echo "core: brawl-online-core-ios.patch applied to $file"
 done

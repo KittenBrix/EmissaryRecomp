@@ -494,7 +494,7 @@ index fc030aa..089374e 100644
    // Brawl Online's core in EmissaryRecomp: Sys/ is beside the program as on Windows and Linux, or
    // beside the Emissary.app it runs from (<dir>/Emissary.app/Contents/MacOS/Emissary). Dolphin's
    // bundle path (Contents/Resources/Sys) found nothing there: no region sets (Sys/Rollback), so no
-@@ -818,15 +828,17 @@ const std::string& GetSysDirectory()
+@@ -818,15 +828,18 @@ const std::string& GetSysDirectory()
    return sys_directory;
  }
  
@@ -505,7 +505,8 @@ index fc030aa..089374e 100644
    INFO_LOG_FMT(COMMON, "Setting Sys directory to {}", path);
 -  ASSERT_MSG(COMMON, s_android_sys_directory.empty(), "Sys directory already set to {}",
 -             s_android_sys_directory);
-+  ASSERT_MSG(COMMON, s_android_sys_directory.empty(),
++  // iOS: each game in the app's one process starts the core again, with the same Sys (the bundle's).
++  ASSERT_MSG(COMMON, s_android_sys_directory.empty() || s_android_sys_directory == path,
 +             "Sys directory already set to {}", s_android_sys_directory);
    s_android_sys_directory = path;
  }

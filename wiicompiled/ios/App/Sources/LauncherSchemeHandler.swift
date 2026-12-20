@@ -21,6 +21,9 @@ final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
 
     private let bridge: LauncherBridge
     private let bundleRoot: URL
+    /// The tasks WebKit stopped (a reload, the page gone): answering one of those raises an exception.
+    /// Only touched on the main thread, as WebKit calls start/stop there and `respond` hops to it.
+    private var stopped = Set<ObjectIdentifier>()
 
     init(bridge: LauncherBridge, bundleRoot: URL) {
         self.bridge = bridge
@@ -38,7 +41,8 @@ final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
-        // Bridge calls answer synchronously below; nothing to cancel for asset reads.
+        // An invoke still running answers later (respond): it is dropped then. Asset reads answer at once.
+        stopped.insert(ObjectIdentifier(task))
     }
 
     // MARK: - Bridge calls (electron_shim.ts's native()/invoke/send/sendSync/shell, routed here by BRIDGE_SCRIPT)
@@ -105,6 +109,11 @@ final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     private func respond(_ task: WKURLSchemeTask, json: String) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.respond(task, json: json) }
+            return
+        }
+        if stopped.remove(ObjectIdentifier(task)) != nil { return }
         let data = Data(json.utf8)
         // An HTTPURLResponse, not a plain URLResponse: fetch()'s `response.ok`/`status` (i18next-http-backend,
         // the page's own fetch calls) read `status` off the Fetch Response; a non-HTTP URLResponse synthesizes
@@ -122,7 +131,13 @@ final class LauncherSchemeHandler: NSObject, WKURLSchemeHandler {
     private func serveAsset(task: WKURLSchemeTask, path: String) {
         var relative = path
         if relative.isEmpty || relative == "/" { relative = "/index.html" }
-        let file = bundleRoot.appendingPathComponent(String(relative.dropFirst()))
+        let file = bundleRoot.appendingPathComponent(String(relative.dropFirst())).standardizedFileURL
+        // Only the bundle's own files: a path with ".." is not let out of it.
+        let root = bundleRoot.standardizedFileURL.path
+        guard file.path.hasPrefix(root.hasSuffix("/") ? root : root + "/") else {
+            task.didFailWithError(URLError(.noPermissionsToReadFile))
+            return
+        }
         guard FileManager.default.fileExists(atPath: file.path), let data = try? Data(contentsOf: file) else {
             NSLog("[scheme] missing asset: %@ -> %@", path, file.path)
             task.didFailWithError(URLError(.fileDoesNotExist))

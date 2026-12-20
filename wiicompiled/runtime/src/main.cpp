@@ -106,6 +106,11 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "fiber_manager.h"
 #include "hle_stubs.h"
 #include "runtime_config.h"
+#include "touch_pad.h"
+#if defined(MKW_IOS_EMBEDDED)
+#include <dispatch/dispatch.h>
+#include <pthread.h>
+#endif
 #include "runtime_log.h"
 #include "recomp_mod_loader.h"
 #if defined(_WIN32)
@@ -1494,6 +1499,18 @@ static void TerminateHandler() {
 }
 
 // Runtime entry point: loads the configuration, brings up aurora and runs the game.
+// aurora_shutdown, on the thread SDL's video side is: the main thread. In the iOS app the game runs on a thread of
+// its own (EmissaryBridge_Start), so its end hands the window back on the main thread, as EndSession's does.
+static void ShutdownAuroraOnItsThread() {
+#if defined(MKW_IOS_EMBEDDED)
+    if (!pthread_main_np()) {
+        dispatch_sync_f(dispatch_get_main_queue(), nullptr, [](void*) { aurora_shutdown(); });
+        return;
+    }
+#endif
+    aurora_shutdown();
+}
+
 int RuntimeMain(int argc, char** argv) {
 #if defined(_WIN32)
     // The hang watchdog's dump of a running game (hang_dump_helper.h), when this executable is the engine itself.
@@ -1883,7 +1900,7 @@ int RuntimeMain(int argc, char** argv) {
             }
             MarkFatalErrorReported();  // the exit handler's "exited with an error" dialog and crash log are not for this
             SetRuntimeExitCodeImpl(kExitNoGraphicsApi);
-            aurora_shutdown();
+            ShutdownAuroraOnItsThread();
             DiscordPresence::Shutdown();
             ShutdownProcessTranscript();
             return kExitNoGraphicsApi;
@@ -1973,7 +1990,7 @@ int RuntimeMain(int argc, char** argv) {
         // Shutdown fiber system
         Fiber::GuestFiberManager::Shutdown();
         WindowPlacementPersistence::Flush(true);
-        aurora_shutdown();
+        ShutdownAuroraOnItsThread();
         DiscordPresence::Shutdown();
         SetRuntimeExitCodeImpl(0);
         ShutdownProcessTranscript();
@@ -1991,7 +2008,7 @@ int RuntimeMain(int argc, char** argv) {
         SetRuntimeExitCodeImpl(1);
         Fiber::GuestFiberManager::Shutdown();
         WindowPlacementPersistence::Flush(true);
-        aurora_shutdown();
+        ShutdownAuroraOnItsThread();
         DiscordPresence::Shutdown();
         ShutdownProcessTranscript();
         return 1;
@@ -2003,7 +2020,7 @@ int RuntimeMain(int argc, char** argv) {
         SetRuntimeExitCodeImpl(1);
         Fiber::GuestFiberManager::Shutdown();
         WindowPlacementPersistence::Flush(true);
-        aurora_shutdown();
+        ShutdownAuroraOnItsThread();
         DiscordPresence::Shutdown();
         ShutdownProcessTranscript();
         return 1;
@@ -2057,7 +2074,18 @@ namespace {
 // before starting the engine, since the embedded engine shares the launcher's one process/sandbox -
 // no cross-process Os.setenv gap like Android's native-bridge case, but a file is still simpler
 // than a wide C-ABI call per variable, and keeps both platforms' launchers writing the same format.
+//
+// One app run plays session after session in one process: each start's file is the whole of its
+// variables, so the last session's names are unset first and this file's values always win (a
+// replay's BRAWL_ONLINE_REPLAY_COMM, an online game's BRAWL_ONLINE_CORE, are not left for the next).
+std::vector<std::string>& IOSLaunchEnvironmentNames() {
+    static std::vector<std::string> names;
+    return names;
+}
+
 void ApplyIOSEmbeddedLaunchEnvironment() {
+    for (const std::string& name : IOSLaunchEnvironmentNames()) unsetenv(name.c_str());
+    IOSLaunchEnvironmentNames().clear();
     std::ifstream file(RuntimeConfigFile::ApplicationDataDirectory() / "launch.env");
     std::string line;
     while (std::getline(file, line)) {
@@ -2065,11 +2093,21 @@ void ApplyIOSEmbeddedLaunchEnvironment() {
         const auto equals = line.find('=');
         if (line.empty() || line[0] == '#' || equals == std::string::npos || equals == 0) continue;
         const std::string name = line.substr(0, equals);
-        if (const char* current = std::getenv(name.c_str()); current && *current) continue;
         setenv(name.c_str(), line.c_str() + equals + 1, 1);
+        IOSLaunchEnvironmentNames().push_back(name);
     }
 }
 }  // namespace
+
+// EmissaryBridge_Start, on the launcher's main thread before the session's thread starts (nothing of the
+// engine's runs then): this start's variables (launch.env) and settings (Config.toml: the disc, the video
+// settings, the control device), which the launcher wrote for it. What RuntimeConfigFile::Get() read
+// before is an earlier session's, or from before the launcher wrote the file.
+extern "C" void EmissaryBridge_PrepareSession() {
+    ApplyIOSEmbeddedLaunchEnvironment();
+    RuntimeConfigFile::Mutable() = RuntimeConfigFile::LoadConfigFile();
+    TouchPad::ReloadSelected();
+}
 
 // Embedded iOS: the engine runs inside the launcher app's own process, which already called
 // UIApplicationMain itself (as any normal iOS app does) - unlike the standalone branch just
@@ -2081,11 +2119,7 @@ void ApplyIOSEmbeddedLaunchEnvironment() {
 // SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, which lets SDL_CreateWindowWithProperties create
 // its window inside an existing scene instead of making its own UIApplication/UIWindow.
 extern "C" __attribute__((visibility("default"))) int EmissaryBridge_Run(int argc, char** argv) {
-    ApplyIOSEmbeddedLaunchEnvironment();
-    // The settings as the launcher wrote them for this session (its Config.toml: the disc, the video
-    // settings): the engine shares the launcher's process, so what RuntimeConfigFile::Get() read once
-    // is from before this start (an earlier session, or a read before the launcher wrote the file).
-    RuntimeConfigFile::Mutable() = RuntimeConfigFile::LoadConfigFile();
+    // The session's variables and settings are in place already (EmissaryBridge_PrepareSession).
     // SDL_main.h's macro chain (main()->UIApplicationMain->SDL_main) is what normally calls this for us - skipped
     // here on purpose (the launcher already owns UIApplicationMain), so SDL_Init refuses otherwise ("did you
     // include SDL_main.h in the file containing your main() function?", seen on device as every Play attempt

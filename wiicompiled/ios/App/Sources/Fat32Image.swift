@@ -32,7 +32,8 @@ final class Fat32Image {
             start = UInt64(Fat32Image.u32(sector, 0x1C6)) * 512
         }
         base = start
-        sector = try Fat32Image.readAt(handle, 0, 512)
+        // The partition's own boot sector (its first, past the MBR when there is one).
+        sector = try Fat32Image.readAt(handle, start, 512)
         guard String(data: sector.subdata(in: 0x52..<0x57), encoding: .ascii) == "FAT32" else {
             handle.closeFile()
             throw Fat32Error.message("not a FAT32 SD card image")
@@ -255,6 +256,13 @@ final class Fat32Image {
                 if first == 0 {
                     if i - run * 32 + count * 32 <= block.count {
                         return dataOffset + (c - 2) * UInt64(clusterSize) + UInt64(i - run * 32)
+                    }
+                    // No room before the cluster's end: the end-of-folder mark (0x00) would hide entries put in
+                    // the next one from every reader, so the rest of this one becomes free entries (0xE5).
+                    var j = i
+                    while j + 32 <= block.count {
+                        try writeAt(dataOffset + (c - 2) * UInt64(clusterSize) + UInt64(j), Data([0xE5]))
+                        j += 32
                     }
                     break
                 }

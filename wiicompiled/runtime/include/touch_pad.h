@@ -17,6 +17,8 @@ void Apply(PADStatus* statuses);
 // [controller] control_device). Not touch, the app shows no controls and Apply changes nothing.
 bool IsSelected();
 void SetSelected(bool touch);
+// The control device read again from Config.toml (the iOS app's next session: the launcher wrote it anew).
+void ReloadSelected();
 
 // The overlay is attached/visible (Android: TouchControls.onAttachedToWindow/onDetachedFromWindow; iOS: the
 // overlay window's own lifecycle, see EmissaryBridge). false also zeroes the held state, same as a release.

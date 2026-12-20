@@ -7,6 +7,9 @@
 #include "aurora_events.h"
 #include "brawl_dirty_memory.h"
 #include "brawl_online_core.h"
+#if defined(MKW_IOS_EMBEDDED)
+#include "ios/EmissaryBridge.h"
+#endif
 
 #include <cstdlib>
 #include <cstdio>
@@ -231,7 +234,14 @@ bool GameShutdown::Begin() noexcept {
         }
         RT_LOGF(RT_TAG_OS, "close: the game did not shut down within %d s: closing anyway\n",
                 static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(kShutdownLimit).count()));
+#if defined(MKW_IOS_EMBEDDED)
+        // In the iOS app a close ends the session, not the process, and only on the game's own thread
+        // (EmissaryBridge_EndSession resets what the game uses): this thread asks it again, which the
+        // game's thread takes as "closing now" (GameShutdown::Begin, asked twice).
+        EmissaryBridge_Stop();
+#else
         ExitForAuroraWindowClose();
+#endif
     }).detach();
     return true;
 }

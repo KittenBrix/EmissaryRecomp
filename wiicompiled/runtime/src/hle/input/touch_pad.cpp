@@ -44,6 +44,11 @@ namespace TouchPad {
 
 bool IsSelected() { return Selected(); }
 
+void ReloadSelected() {
+    std::call_once(g_selectedRead, [] {});  // the once-read is this one from now on
+    g_selected.store(RuntimeConfigFile::TouchControlsSelected(), std::memory_order_release);
+}
+
 void SetSelected(bool touch) {
     Selected();  // the file's value first, so it never overwrites this one
     g_selected.store(touch, std::memory_order_release);
