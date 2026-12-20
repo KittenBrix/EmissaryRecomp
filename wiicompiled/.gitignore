@@ -79,3 +79,6 @@ output.txt
 # NSMBW: pinned third-party dependency sources (Launcher/Prepare-Dependencies.ps1)
 /Dependencies/
 /native-build-v2/
+# tools/ios/build-engine.sh outputs beside the library: its record and the assets the app ships.
+ios/App/EmissaryBridge/libEmissaryRecomp.json
+ios/App/EmissaryBridge/engine-assets/
