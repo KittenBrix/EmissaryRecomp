@@ -580,7 +580,15 @@ Snapshot Take(const CpuContext& ctx, const char* mainSp) {
     return s;
 }
 
-// Why `s` cannot load here now (empty: it can): its threads must be this run's, each where this run's is.
+// The threads that have not ended, in guest order.
+std::vector<Thread> Running(const Snapshot& s) {
+    std::vector<Thread> out;
+    for (const Thread& t : s.threads)
+        if (!t.fiber.terminated) out.push_back(t);
+    return out;
+}
+
+// Why `s` cannot load here now (empty: it can): its running threads must be this run's, each where this run's is.
 std::string LoadProblem(const Snapshot& s, const CpuContext& ctx, const char* mainSp) {
     const Snapshot here = [&] {
         Snapshot h;
@@ -625,12 +633,18 @@ std::string LoadProblem(const Snapshot& s, const CpuContext& ctx, const char* ma
                       s.current);
         return text;
     }
-    if (here.threads.size() != s.threads.size()) {
-        return "the snapshot has " + std::to_string(s.threads.size()) + " threads, this game " + std::to_string(here.threads.size());
+    // Only the threads still running count: an ended one has no stack, no registers anyone goes back to, and is out of
+    // the guest's queues, and it stays in the fiber table until another thread starts at its OSThread. A game whose
+    // threads come and go at new addresses collects them (REX: 2 more after each match, so 11, 13, 15 against a CSS
+    // snapshot's 9, and every switch back from REX was refused: Brawl Online bug report #879). The load makes the ended
+    // threads the snapshot's (Apply).
+    const std::vector<Thread> mine = Running(here), theirs = Running(s);
+    if (mine.size() != theirs.size()) {
+        return "the snapshot has " + std::to_string(theirs.size()) + " running threads, this game " + std::to_string(mine.size());
     }
-    for (size_t i = 0; i < s.threads.size(); ++i) {
-        const Thread& a = here.threads[i];
-        const Thread& b = s.threads[i];
+    for (size_t i = 0; i < theirs.size(); ++i) {
+        const Thread& a = mine[i];
+        const Thread& b = theirs[i];
         if (a.guest != b.guest) {
             std::snprintf(text, sizeof(text), "thread %08x here, %08x in the snapshot", a.guest, b.guest);
             return text;
@@ -702,7 +716,7 @@ void Apply(const Snapshot& s, CpuContext& ctx) {
     auto fibers = Fiber::GuestFiberManager::CopyFibers(current);
     for (auto& [guest, fiber] : fibers) {
         const auto it = std::find_if(s.threads.begin(), s.threads.end(), [&](const Thread& t) { return t.guest == guest; });
-        if (it == s.threads.end()) continue;  // (LoadProblem checked the sets are the same)
+        if (it == s.threads.end()) continue;  // (an ended thread only: LoadProblem checked the running ones are the same)
         fiber.entryPoint = it->fiber.entryPoint;
         fiber.entryArg = it->fiber.entryArg;
         fiber.cpuContext = it->fiber.cpuContext;
@@ -725,6 +739,12 @@ void Apply(const Snapshot& s, CpuContext& ctx) {
         }
     }
     Fiber::GuestFiberManager::RestoreFibers(fibers, s.current);
+    // The ended threads (LoadProblem compared only the running ones): this run's that the snapshot's game does not
+    // have are forgotten, the snapshot's that this run never had are noted as ended.
+    std::vector<std::pair<uint32_t, Fiber::GuestFiber>> ended;
+    for (const Thread& t : s.threads)
+        if (t.fiber.terminated) ended.emplace_back(t.guest, t.fiber);
+    Fiber::GuestFiberManager::SetEndedFibers(ended);
     {
         std::lock_guard<GuestThreadGuard> lock(OsHleInternal::gSleepTimerGuard);
         OsHleInternal::gSleepTimers.clear();

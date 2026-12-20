@@ -736,4 +736,35 @@ void GuestFiberManager::RestoreFibers(const std::vector<std::pair<uint32_t, Gues
     s_currentGuestThread = currentGuestThread;
 }
 
+void GuestFiberManager::SetEndedFibers(const std::vector<std::pair<uint32_t, GuestFiber>>& ended) {
+    std::vector<void*> toDestroy;
+    {
+        std::lock_guard<GuestThreadGuard> lock(s_guard);
+        const auto wanted = [&](uint32_t thread) {
+            return std::any_of(ended.begin(), ended.end(), [&](const auto& e) { return e.first == thread; });
+        };
+        for (auto it = s_fibers.begin(); it != s_fibers.end();) {
+            if (it->second.terminated && !it->second.isSchedulerFiber && !wanted(it->first)) {
+                if (it->second.fiber && !HostContext::IsCurrent(it->second.fiber)) toDestroy.push_back(it->second.fiber);
+                else if (it->second.fiber) s_fibersPendingDelete.push_back(it->second.fiber);
+                it = s_fibers.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (const auto& [thread, fiber] : ended) {
+            if (s_fibers.count(thread)) continue;
+            GuestFiber gf = fiber;
+            gf.fiber = nullptr;  // (another process's)
+            gf.terminated = true;
+            gf.isSchedulerFiber = false;
+            s_fibers[thread] = gf;
+        }
+    }
+    for (void* f : toDestroy) {
+        SaveStates::ForgetFiber(f);
+        HostContext::Destroy(f);
+    }
+}
+
 } // namespace Fiber
