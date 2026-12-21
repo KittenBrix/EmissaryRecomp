@@ -7,6 +7,8 @@
 #include "netplay/net_socket.h"
 #include "runtime_log.h"
 
+#include <aurora/aurora.h>
+
 #include <xxhash.h>
 
 #include <algorithm>
@@ -491,6 +493,7 @@ void HandlePacket(Session& s, const Netplay::Address& from, const uint8_t* data,
 }
 
 void NetworkThread(Session* s) {
+    aurora_raise_thread_priority("netplay");
     std::vector<uint8_t> buffer(2048);
     Clock::time_point lastResend{};
     Clock::time_point lastHello{};
