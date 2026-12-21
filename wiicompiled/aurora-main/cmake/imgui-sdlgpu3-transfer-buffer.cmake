@@ -23,3 +23,18 @@ endif ()
 string(REPLACE "${map}" "${map}\n            if (texture_ptr == nullptr) return; // aurora: nothing mapped: upload next frame" text "${text}")
 
 file(WRITE "${file}" "${text}")
+
+# The backend's Metal shaders: imgui_impl_sdlgpu3_shaders.h picks the macOS metallib under `#if TARGET_OS_MAC`,
+# which is 1 on every Apple platform, iOS included, so iOS got the macOS pair and never the iOS one after
+# `#elif TARGET_OS_IPHONE`. iOS 26 loads the macOS library; iOS 17 refuses it ("This library format is not
+# supported on this platform"), both shaders came back null and the game crashed at its first ImGui frame
+# (Brawl Online bug reports #911 and #926: iPad 9th generation, A13, iPadOS 17.6.1). TARGET_OS_OSX is macOS only.
+set(file backends/imgui_impl_sdlgpu3_shaders.h)
+file(READ "${file}" text)
+set(mac "#if TARGET_OS_MAC\n")
+string(FIND "${text}" "${mac}" at)
+if (at EQUAL -1)
+  message(FATAL_ERROR "imgui-sdlgpu3-transfer-buffer.cmake: the macOS metallib's #if TARGET_OS_MAC not found in ${file}")
+endif ()
+string(REPLACE "${mac}" "#if TARGET_OS_OSX // aurora: TARGET_OS_MAC is 1 on iOS too\n" text "${text}")
+file(WRITE "${file}" "${text}")
