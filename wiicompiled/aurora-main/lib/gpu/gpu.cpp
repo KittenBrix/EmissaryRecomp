@@ -195,6 +195,23 @@ Texture create_texture(const SDL_GPUTextureCreateInfo& info, const char* label) 
     }
     return nullptr;
   }
+  // A new render target holds whatever its memory last held (Metal clears nothing): on a 3 GB iPad 9 that was a freed
+  // ImGui font atlas, shown full screen when a display copy or frame buffer was presented before its first draw.
+  // Clear each new one to black once, in a command buffer of its own submitted ahead of any that draws into it.
+  if ((info.usage & SDL_GPU_TEXTUREUSAGE_COLOR_TARGET) != 0 && info.type == SDL_GPU_TEXTURETYPE_2D) {
+    if (SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(g_device)) {
+      const SDL_GPUColorTargetInfo clear{
+          .texture = handle,
+          .clear_color = SDL_FColor{0.f, 0.f, 0.f, 1.f},
+          .load_op = SDL_GPU_LOADOP_CLEAR,
+          .store_op = SDL_GPU_STOREOP_STORE,
+      };
+      if (SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr)) {
+        SDL_EndGPURenderPass(pass);
+      }
+      SDL_SubmitGPUCommandBuffer(cmd);
+    }
+  }
   auto texture = std::make_shared<TextureObject>();
   texture->handle = handle;
   texture->format = info.format;
