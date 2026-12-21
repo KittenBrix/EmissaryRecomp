@@ -2595,9 +2595,11 @@ static const CachedPipelineState& resolve_pipeline_state(GXPrimitive prim, GXVtx
     u32 hullEpoch = 0;
     bool outlineMetal = false;
     bool outlineFlatMaterial = false;
-    // populate_pipeline_config reads both for the Shading option (shading_for_draw).
+    // populate_pipeline_config reads these for the Shading option (shading_for_draw: a mode shades only a character's
+    // draws).
     ShadingMode shading = ShadingMode::Normal;
     GXProjectionType projType = GX_PERSPECTIVE;
+    bool outlineCharacter = false;
     GXPrimitive prim = static_cast<GXPrimitive>(0);
     GXVtxFmt fmt = static_cast<GXVtxFmt>(0);
   };
@@ -2610,7 +2612,8 @@ static const CachedPipelineState& resolve_pipeline_state(GXPrimitive prim, GXVtx
   if (memo.state != nullptr && memo.generation == generation && memo.sampleCount == sampleCount &&
       memo.hullEpoch == hullEpoch && memo.outlineMetal == g_gxState.outline.metal &&
       memo.outlineFlatMaterial == g_gxState.outline.flatMaterial && memo.shading == shading &&
-      memo.projType == g_gxState.projType && memo.prim == prim && memo.fmt == fmt)
+      memo.projType == g_gxState.projType && memo.outlineCharacter == g_gxState.outline.character &&
+      memo.prim == prim && memo.fmt == fmt)
     LIKELY { return *memo.state; }
 
   PipelineConfig config{};
@@ -2626,6 +2629,7 @@ static const CachedPipelineState& resolve_pipeline_state(GXPrimitive prim, GXVtx
       .outlineFlatMaterial = g_gxState.outline.flatMaterial,
       .shading = shading,
       .projType = g_gxState.projType,
+      .outlineCharacter = g_gxState.outline.character,
       .prim = prim,
       .fmt = fmt,
   };
