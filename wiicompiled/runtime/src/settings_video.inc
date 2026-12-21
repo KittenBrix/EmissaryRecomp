@@ -123,6 +123,14 @@ void ApplyOutlineStyle(int32_t outlines) {
 
 // At start, after the GPU is known (InitializeRuntimeSettings).
 void InitializeVideoSettings() {
+#if defined(__APPLE__) && TARGET_OS_IOS
+    // iOS: the Low preset (1x, no MSAA), on a first start and once over the High preset earlier builds chose.
+    if (!RuntimeConfigFile::IosQualityDefaultsApplied()) {
+        ApplyQualityPreset(0);
+        RuntimeConfigFile::SetIosQualityDefaultsApplied();
+        RT_LOGF(RT_TAG_CONFIG, "iOS defaults: quality LOW\n");
+    } else
+#endif
     if (!RuntimeConfigFile::HasQualitySettings()) {
         const int preset = FirstStartQualityPreset();
         ApplyQualityPreset(preset);

@@ -22,6 +22,9 @@
 #include <vector>
 #include <toml.hpp>
 #include "platform/host_platform.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 struct RuntimeUserConfig {
     std::optional<bool> widescreen;
@@ -49,6 +52,7 @@ struct RuntimeUserConfig {
     std::optional<bool> textureDumps;
     std::optional<bool> showFps;
     std::optional<bool> firstTimeSettingsShown;  // [video] first_time_settings_shown: the first start's settings box was closed
+    std::optional<bool> iosQualityDefaults;      // [video] ios_quality_defaults: iOS's Low preset was applied once
     std::optional<bool> spinningCoins;  // NSMBW: [video] spinning_coins, animated tiles
     std::optional<bool> frameGraph;     // NSMBW: [video] frame_graph, frame times under the FPS counter
     std::optional<bool> vsync;          // NSMBW: [video] vsync, presents wait for the display (Windows)
@@ -502,6 +506,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.shading = FindConfigInt(document, "video", "shading");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
     config.firstTimeSettingsShown = FindConfigValue<bool>(document, "video", "first_time_settings_shown");
+    config.iosQualityDefaults = FindConfigValue<bool>(document, "video", "ios_quality_defaults");
     config.spinningCoins = FindConfigValue<bool>(document, "video", "spinning_coins");
     config.frameGraph = FindConfigValue<bool>(document, "video", "frame_graph");
     config.vsync = FindConfigValue<bool>(document, "video", "vsync");
@@ -944,6 +949,14 @@ inline bool FirstTimeSettingsShown() { return Get().firstTimeSettingsShown.value
 inline bool SetFirstTimeSettingsShown() {
     Mutable().firstTimeSettingsShown = true;
     return WriteSetting("video", "first_time_settings_shown", "true");
+}
+
+// iOS's video defaults (settings_video.inc InitializeVideoSettings): the Low preset, set once
+// on a first start and once over the High preset earlier iOS builds chose; afterwards the player's choices stand.
+inline bool IosQualityDefaultsApplied() { return Get().iosQualityDefaults.value_or(false); }
+inline bool SetIosQualityDefaultsApplied() {
+    Mutable().iosQualityDefaults = true;
+    return WriteSetting("video", "ios_quality_defaults", "true");
 }
 
 inline bool SetShowFps(bool value) {
