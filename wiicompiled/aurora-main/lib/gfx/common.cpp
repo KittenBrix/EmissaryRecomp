@@ -13,6 +13,7 @@
 #include "pipeline_cache.hpp"
 #include "tex_copy_conv.hpp"
 #include "tex_palette_conv.hpp"
+#include "minimal_texture.hpp"
 #include "texture_replacement.hpp"
 #include "texture.hpp"
 #include "../window.hpp"
@@ -923,6 +924,10 @@ void initialize() {
   depth_peek::initialize();
   tex_copy_conv::initialize();
   tex_palette_conv::initialize();
+  minimal_texture::initialize();
+  // A saved Anime or Minimal was set before the device existed (aurora_set_shading), when nothing could be built.
+  if (const auto shading = gx::shading_mode(); shading == gx::ShadingMode::Anime || shading == gx::ShadingMode::Minimal)
+    minimal_texture::prewarm(shading == gx::ShadingMode::Minimal);
   texture_replacement::initialize();
 
   g_vertexBuffer = gpu::create_buffer(SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, VertexBufferSize, "Shared Vertex Buffer");
@@ -949,6 +954,7 @@ void shutdown() {
   depth_peek::shutdown();
   tex_copy_conv::shutdown();
   tex_palette_conv::shutdown();
+  minimal_texture::shutdown();
   texture_replacement::shutdown();
   gx::shutdown();
 

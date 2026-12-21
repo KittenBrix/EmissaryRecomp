@@ -11,6 +11,7 @@
 
 #ifdef AURORA_ENABLE_GX
 #include "gfx/common.hpp"
+#include "gfx/minimal_texture.hpp"
 #include "gfx/outline.hpp"
 #include "gfx/efb_ram_copy.hpp"
 #include "gfx/pipeline_cache.hpp"
@@ -3091,6 +3092,32 @@ void aurora_set_outline_style(float widthFraction, float painterly) {
 #endif
 }
 bool aurora_get_disable_copy_filter() { return aurora::g_config.disableCopyFilter; }
+void aurora_set_shading(uint32_t mode) {
+#ifdef AURORA_ENABLE_GX
+  const auto shading = static_cast<aurora::gx::ShadingMode>(mode < aurora::gx::ShadingModeCount ? mode : 0);
+  aurora::gx::set_shading_mode(shading);
+  if (shading == aurora::gx::ShadingMode::Anime || shading == aurora::gx::ShadingMode::Minimal)
+    aurora::gfx::minimal_texture::prewarm(shading == aurora::gx::ShadingMode::Minimal);
+#endif
+}
+void aurora_preload_simplified_textures(const AuroraGameImage* images, size_t count, const char* reason) {
+#ifdef AURORA_ENABLE_GX
+  std::vector<aurora::gfx::minimal_texture::PreloadImage> list;
+  list.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    const auto& image = images[i];
+    list.push_back({image.data, image.width, image.height, image.format, image.tlut, image.tlutFormat, image.tlutEntries});
+  }
+  aurora::gfx::minimal_texture::preload(list.data(), list.size(), reason);
+#endif
+}
+uint32_t aurora_get_shading() {
+#ifdef AURORA_ENABLE_GX
+  return static_cast<uint32_t>(aurora::gx::shading_mode());
+#else
+  return 0;
+#endif
+}
 bool aurora_get_outlines_on() {
 #ifdef AURORA_ENABLE_GX
   return aurora::gfx::outline::hulls_on();

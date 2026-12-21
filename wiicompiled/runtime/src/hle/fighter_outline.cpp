@@ -41,8 +41,9 @@ void ModelState::Emit() const {
 }
 
 template <void (*Body)(CpuContext*), uint8_t Pass = 0> void DrawModel(CpuContext* ctx) {
+    // Shading > Invisible (4) hides the characters by these marks, outlines on or off.
     if ((Pass == 0 && ctx->gpr[4] != 6 && ctx->gpr[4] != 7) || g3dn::IsDrawSuppressed() ||
-        !aurora_get_outlines_on()) {
+        (!aurora_get_outlines_on() && aurora_get_shading() != 4)) {
         Body(ctx);
         return;
     }

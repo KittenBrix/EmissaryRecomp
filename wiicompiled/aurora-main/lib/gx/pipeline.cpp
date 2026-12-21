@@ -56,7 +56,13 @@ GXShaders cached_shader_module(const ShaderConfig& config) {
 
 gpu::GraphicsPipeline create_pipeline(const PipelineConfig& config) {
   ZoneScoped;
-  const auto shaders = cached_shader_module(config.shaderConfig);
+  // Wireframe and Invisible are only the rasterizer's fill mode and the colour writes: their pipelines share the
+  // Normal draw's shaders.
+  auto shaderConfig = config.shaderConfig;
+  if (shaderConfig.shading == static_cast<u8>(ShadingMode::Wireframe) ||
+      shaderConfig.shading == static_cast<u8>(ShadingMode::Invisible))
+    shaderConfig.shading = static_cast<u8>(ShadingMode::Normal);
+  const auto shaders = cached_shader_module(shaderConfig);
   if (!shaders) {
     return nullptr;
   }

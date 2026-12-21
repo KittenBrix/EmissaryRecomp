@@ -422,7 +422,7 @@ static std::string edge_diffuse_bake(const ShaderConfig& config, const ShaderInf
 }
 
 
-std::string build_geometry() {
+std::string build_geometry(bool doubleSided) {
   std::string code;
 
     // Recovered distance profile, normalized to the 3DS's 240-line viewport.
@@ -446,7 +446,12 @@ std::string build_geometry() {
         "\n                              dot(raw_fetch_f32_3(BUFSEL(abuf), world_base + 12u, true), edge_source),"
         "\n                              dot(raw_fetch_f32_3(BUFSEL(abuf), world_base + 24u, true), edge_source));"
         "\n    }"
-        "\n    vec3 edge_nrm = edge_raw * inversesqrt(dot(edge_unflattened, edge_unflattened) + 0.00390625);"
+        "\n    vec3 edge_nrm = edge_raw * inversesqrt(dot(edge_unflattened, edge_unflattened) + 0.00390625);";
+  if (doubleSided) {
+    // A sheet seen from its front: push its shell back, away from the camera, as its other side would be.
+    code += "\n    if (dot(edge_raw, mv_pos) < 0.0) edge_nrm = -edge_nrm;";
+  }
+  code +=
         "\n    out_pos = vec4(mv_pos + edge_nrm * edge_push, 1.0) * ubuf.proj;"
         "\n    out_pos.xy += out_pos.w * gx_pixel_center_correction;";
     const float depthSign = UseReversedZ ? 1.0f : -1.0f;
