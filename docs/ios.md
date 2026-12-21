@@ -47,7 +47,7 @@ or Xcode-generated-bundle step for the engine itself. Instead `wiicompiled/runti
 `libEmissaryRecomp.a`, which the Swift Xcode project links like any other static archive. This sidesteps needing a
 whole second top-level build pipeline:
 
-- [x] `-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0`. No Simulator
+- [x] `-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0` (the launcher's and the .ipa's minimum; `IOS_DEPLOYMENT_TARGET` overrides it, `IOS_EXTRA_FLAGS=-Wunguarded-availability` lists any API newer than it). No Simulator
       variant was pursued for the engine itself (see [[emissaryrecomp-ios-build-notes]]: Simulator Metal is backed
       by the host Mac's own Intel GPU on this machine, which can't satisfy SDL's `MTLGPUFamilyApple3` requirement -
       a permanent dead end on Intel Macs regardless of code changes, only the launcher shell itself was verified
