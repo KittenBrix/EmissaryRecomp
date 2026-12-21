@@ -46,6 +46,8 @@ inline ivec4 as_ivec4(uvec4 v) { return as_type<int4>(v); }
 #define SAMPLE(t, uv) t.sample(t##_samp, (uv))
 #define SAMPLE_BIAS(t, uv, b) t.sample(t##_samp, (uv), bias(b))
 #define SAMPLE_LEVEL(t, uv, l) t.sample(t##_samp, (uv), level(l))
+#define DDX(v) dfdx(v)
+#define DDY(v) dfdy(v)
 #define LOAD(t, c) t.read(uint2(c))
 #define LOAD_DEPTH(t, c) t.read(uint2(c))
 #define DIMS(t) uint2(t.get_width(), t.get_height())
@@ -73,6 +75,8 @@ ivec4 as_ivec4(uvec4 v) { return ivec4(v); }
 #define SAMPLE(t, uv) texture(t, (uv))
 #define SAMPLE_BIAS(t, uv, b) texture(t, (uv), (b))
 #define SAMPLE_LEVEL(t, uv, l) textureLod(t, (uv), (l))
+#define DDX(v) dFdx(v)
+#define DDY(v) dFdy(v)
 #define LOAD(t, c) texelFetch(t, ivec2(c), 0)
 #define LOAD_DEPTH(t, c) texelFetch(t, ivec2(c), 0).r
 #define DIMS(t) uvec2(textureSize(t, 0))

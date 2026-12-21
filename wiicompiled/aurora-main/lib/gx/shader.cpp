@@ -831,6 +831,51 @@ static std::string_view attr_type(GXAttr attr) noexcept {
   return "uint"sv;
 }
 
+// Shading > Anime's hue lines: where the texture's hue region (as Minimal's palette tells hue regions apart) meets
+// another one, the darker of the two draws a line one screen pixel wide, in a darker tone of its own colour. A
+// character's shader samples its painted texture one screen pixel away on each side: a neighbour in a different hue
+// region that is lighter puts this pixel on the line. The tone is the Minimal 3DS outline profile's, so the lines
+// inside match the edge around (Pac-Maze Omega's response, the edge's own colour darkened).
+constexpr float AnimeHueLineTone = 0.5f;
+// Minimal's palette distance (minimal_texture.cpp's HueDistance) and the distance its palette counts as one colour.
+constexpr float AnimeHueLineDistance = 0.07f;
+
+static bool stage_colour_uses_texture(const TevStage& stage) noexcept {
+  const auto& pass = stage.colorPass;
+  return pass.a == GX_CC_TEXC || pass.b == GX_CC_TEXC || pass.c == GX_CC_TEXC || pass.d == GX_CC_TEXC;
+}
+
+static std::string anime_hue_line_taps(int stage, int texMap, const std::string& uv) {
+  std::string code = fmt::format(
+      "\n    // Shading > Anime: hue lines (stage {0}'s texture, one screen pixel away on each side)"
+      "\n    vec2 hue_uv = {2};"
+      "\n    vec2 hue_dx = DDX(hue_uv);"
+      "\n    vec2 hue_dy = DDY(hue_uv);"
+      "\n    vec4 hue_c = sampled{0};"
+      "\n    float hue_y = dot(hue_c.rgb, vec3(0.299, 0.587, 0.114));"
+      "\n    vec3 hue_k = hue_c.rgb / max(hue_y, 0.05);"
+      "\n    float hue_hi = max(max(hue_c.r, hue_c.g), hue_c.b);"
+      "\n    float hue_s = (hue_hi - min(min(hue_c.r, hue_c.g), hue_c.b)) / max(hue_hi, 0.05);"
+      "\n    bool hue_line = false;",
+      stage, texMap, uv);
+  static constexpr const char* Offsets[] = {"hue_dx", "-hue_dx", "hue_dy", "-hue_dy"};
+  for (const char* offset : Offsets) {
+    code += fmt::format(
+        "\n    {{"
+        "\n      vec4 n = SAMPLE_BIAS(tex{0}, hue_uv + {1}, ubuf.tex{0}_size_bias.z);"
+        "\n      float ny = dot(n.rgb, vec3(0.299, 0.587, 0.114));"
+        "\n      vec3 dk = hue_k - n.rgb / max(ny, 0.05);"
+        "\n      float nhi = max(max(n.r, n.g), n.b);"
+        "\n      float ns = (nhi - min(min(n.r, n.g), n.b)) / max(nhi, 0.05);"
+        "\n      float w = mix(1.0, 0.08, min(hue_s, ns));"
+        "\n      float d = dot(dk, dk) * 0.6 + (hue_y - ny) * (hue_y - ny) * w;"
+        "\n      hue_line = hue_line || (n.a >= 0.5 && hue_c.a >= 0.5 && d > {2:.3f} && ny > hue_y);"
+        "\n    }}",
+        texMap, offset, AnimeHueLineDistance);
+  }
+  return code;
+}
+
 // Whether lighting_func and the fragment shader band this colour channel's light (Options > FUN > Shading > Anime).
 static bool anime_channel(const ShaderConfig& config, const ColorChannelConfig& cc, bool alpha) noexcept {
   return !UsePerPixelLighting && !alpha && config.shading == static_cast<u8>(ShadingMode::Anime) &&
@@ -1782,12 +1827,6 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
       // Shading > Minimal: a texture looked up by the normal (a character's sphere-map shading and rim light) would
       // shade the model by its shape. A zero normal reads one place of it (an environment matrix's centre) everywhere.
       vtxXfrAttrs += fmt::format("\n    vec4 tc{} = vec4(0.0, 0.0, 0.0, 1.0);", i);
-    } else if (config.shading == static_cast<u8>(ShadingMode::Minimal) &&
-               (tcg.src == GX_TG_NRM || tcg.src == GX_TG_BINRM || tcg.src == GX_TG_TANGENT)) {
-      // Shading > Minimal: a texture looked up by the normal (a character's sphere-map shading and rim light) would
-      // shade the model by its shape. A zero normal reads one place of it (an environment matrix's centre) everywhere.
-      // Anime keeps that shading.
-      vtxXfrAttrs += fmt::format("\n    vec4 tc{} = vec4(0.0, 0.0, 0.0, 1.0);", i);
     } else if (tcg.src == GX_TG_NRM) {
       vtxXfrAttrs += fmt::format("\n    vec4 tc{} = vec4({}, 1.0);", i, vtx_attr(config, GX_VA_NRM));
     } else if (tcg.src == GX_TG_BINRM) {
@@ -1930,6 +1969,10 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
   if (usesFixedTexcoordState) {
     fragmentFnPre += "\n    ivec2 t_TexCoord = ivec2(0);";
   }
+  // Shading > Anime: a character's first painted colour texture (not one looked up by the normal, and not indirect)
+  // gets the hue lines (anime_hue_line_taps).
+  const bool animeHueLines = config.shading == static_cast<u8>(ShadingMode::Anime) && config.outlineHull == 0;
+  bool hueLineTaps = false;
   for (int i = 0; i < config.tevStageCount; ++i) {
     const auto& stage = config.tevStages[i];
     const auto textureDependency = tev_stage_texture_dependency(config, static_cast<u32>(i));
@@ -2090,6 +2133,12 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
     }
     fragmentFnPre += fmt::format("\n    vec4 sampled{0} = SAMPLE_BIAS(tex{1}, {2}, ubuf.tex{1}_size_bias.z);", i,
                                  textureDependency.texMapId, uvIn);
+    if (animeHueLines && !hueLineTaps && !needsTevTexCoord && hasBaseCoord && stage_colour_uses_texture(stage) &&
+        config.tcgs[textureDependency.texCoordId].src >= GX_TG_TEX0 &&
+        config.tcgs[textureDependency.texCoordId].src <= GX_TG_TEX7) {
+      fragmentFnPre += anime_hue_line_taps(i, textureDependency.texMapId, uvIn);
+      hueLineTaps = true;
+    }
   }
 
   // frag_pos.z is the host NDC z (forward: 0=near/1=far; reversed: 1=near/0=far post-fix), but this
@@ -2256,6 +2305,9 @@ static GXShaderSource build_shader_source(const ShaderConfig& config) noexcept {
     }
   }
 
+  if (hueLineTaps) {
+    fragmentFn += fmt::format("\n    prev.rgb = sel(prev.rgb, prev.rgb * {:.3f}, hue_line);", AnimeHueLineTone);
+  }
   fragmentFn += "\n    out_color = prev;";
   if (config.outlineHull == 1) {
     // Saturate and deepen the model's colour, mix in the warm tint, then darken it for the shell.
