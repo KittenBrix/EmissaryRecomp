@@ -472,6 +472,17 @@ void remove_controller(Uint32 instance) noexcept {
   }
 }
 
+void clear_controllers(const bool close) noexcept {
+  const ControllersLock lock;
+  if (close) {
+    for (const auto& [instance, controller] : g_GameControllers) {
+      SDL_CloseGamepad(controller.m_controller);
+    }
+  }
+  g_GameControllers.clear();
+  apply_port_preferences();
+}
+
 bool is_gamecube(Uint32 instance) noexcept {
   if (auto it = g_GameControllers.find(instance); it != g_GameControllers.end()) {
     return it->second.m_isGameCube;

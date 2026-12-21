@@ -2103,3 +2103,93 @@ PADControllerType PADGetControllerTypeForIndex(const u32 index) {
   }
   return static_cast<PADControllerType>(type);
 }
+
+// ---- A launcher's menus between game sessions (pad.h, PADMenuInputBegin) ----
+
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_init.h>
+
+namespace {
+// The user folder the menus read mappings from: aurora's config points at the last session's own string, gone once
+// that session's RuntimeMain returned.
+std::string g_menuUserPath;
+bool g_menuInput = false;
+} // namespace
+
+void PADMenuInputBegin(const char* userPath) {
+  if (g_menuInput) {
+    return;
+  }
+  g_menuInput = true;
+  // A finished session's SDL_Quit closed its gamepads under the list: off it, before SDL makes new ones.
+  aurora::input::clear_controllers(false);
+  g_menuUserPath = userPath != nullptr ? userPath : "";
+  aurora::g_config.userPath = g_menuUserPath.empty() ? nullptr : g_menuUserPath.c_str();
+  // The keyboard bindings and each controller's mapping load again from this folder.
+  g_keyboardBindingsLoaded = false;
+  PADInit();
+  // The adapter is unignored and every controller connected now comes in as SDL_EVENT_GAMEPAD_ADDED (Pump).
+  aurora::input::initialize();
+}
+
+void PADMenuInputPump() {
+  if (!g_menuInput) {
+    return;
+  }
+  SDL_UpdateGamepads();
+  // Only the controllers' events: nothing else reads SDL's queue while no game runs. The rest of them (axes, buttons)
+  // are read as state by PADRead; they are dropped so the queue doesn't fill.
+  SDL_Event events[32];
+  int count = 0;
+  while ((count = SDL_PeepEvents(events, 32, SDL_GETEVENT, SDL_EVENT_JOYSTICK_AXIS_MOTION,
+                                 SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED)) > 0) {
+    for (int i = 0; i < count; ++i) {
+      const SDL_Event& event = events[i];
+      switch (event.type) {
+      case SDL_EVENT_GAMEPAD_ADDED:
+        aurora::input::add_controller(event.gdevice.which);
+        break;
+      case SDL_EVENT_GAMEPAD_REMAPPED:
+        aurora::input::refresh_controller(event.gdevice.which);
+        break;
+      case SDL_EVENT_GAMEPAD_REMOVED:
+        aurora::input::remove_controller(event.gdevice.which);
+        break;
+      default:
+        break;
+      }
+    }
+  }
+}
+
+void PADMenuInputEnd() {
+  if (!g_menuInput) {
+    return;
+  }
+  g_menuInput = false;
+  aurora::input::shutdown();  // rumble off
+  aurora::input::clear_controllers(true);
+  SDL_QuitSubSystem(SDL_INIT_HAPTIC | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD);
+  aurora::g_config.userPath = nullptr;
+}
+
+PADKind PADGetKind(const u32 port) {
+  const aurora::input::ControllersLock lock;
+  const auto* ctrl = aurora::input::get_controller_for_player(port);
+  if (ctrl == nullptr) {
+    return PAD_KIND_NONE;
+  }
+  if (ctrl->m_isGameCube) {
+    return PAD_KIND_GAMECUBE;
+  }
+  switch (SDL_GetGamepadType(ctrl->m_controller)) {
+  case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+  case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+  case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+  case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+    return PAD_KIND_SWITCH;
+  default:
+    return PAD_KIND_STANDARD;
+  }
+}

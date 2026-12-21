@@ -13,12 +13,15 @@
 #include <mach-o/dyld.h>
 #include <pthread.h>
 #include <cstdio>
+#include <cstring>
+#include <string>
 #include <thread>
 
 #include <chrono>
 #include <dispatch/dispatch.h>
 
 #include <aurora/aurora.h>
+#include <dolphin/pad.h>
 
 #include "audio_backend.h"
 #include "fiber_manager.h"
@@ -43,6 +46,8 @@ static void ResetEngineForNewSession();  // below
 bool EmissaryBridge_Start(void* window_scene, EmissaryBridge_ExitCallback on_exit) {
     bool expected = false;
     if (!g_running.compare_exchange_strong(expected, true)) return false;  // already running
+    // The game sets SDL's input up itself (aurora's first update): the menus' hold on it goes first.
+    PADMenuInputEnd();
     // Here, on the caller's (main) thread before the session's thread: the touch controls the caller
     // shows next read the same settings, and none of the engine's threads reads them meanwhile.
     EmissaryBridge_PrepareSession();
@@ -131,6 +136,80 @@ void EmissaryBridge_SetTouchPad(int buttons, int stickX, int stickY, int substic
 int EmissaryBridge_ProbeDisc(const char* image_path) {
     if (image_path == nullptr) return 4;
     return DvdRoot::Probe(std::filesystem::path(image_path));
+}
+
+void EmissaryBridge_MenuInputBegin(const char* user_path) {
+    if (g_running.load()) return;
+    PADMenuInputBegin(user_path);
+}
+
+namespace {
+constexpr int kStickMove = 50;      // of 127: half a GameCube stick's travel
+constexpr int kTriggerPress = 160;  // of 255, as the desktop launcher's adapter reader has it
+
+const char* DirectionOf(const PADStatus& pad, bool* fast) {
+    *fast = false;
+    if (pad.button & PAD_BUTTON_UP || pad.stickY > kStickMove) return "up";
+    if (pad.button & PAD_BUTTON_DOWN || pad.stickY < -kStickMove) return "down";
+    if (pad.button & PAD_BUTTON_LEFT || pad.stickX < -kStickMove) return "left";
+    if (pad.button & PAD_BUTTON_RIGHT || pad.stickX > kStickMove) return "right";
+    *fast = true;
+    if (pad.substickY > kStickMove) return "up";
+    if (pad.substickY < -kStickMove) return "down";
+    if (pad.substickX < -kStickMove) return "left";
+    if (pad.substickX > kStickMove) return "right";
+    *fast = false;
+    return nullptr;
+}
+
+const char* KindName(PADKind kind) {
+    switch (kind) {
+    case PAD_KIND_GAMECUBE: return "gamecube";
+    case PAD_KIND_SWITCH: return "switch";
+    default: return "standard";
+    }
+}
+}  // namespace
+
+int EmissaryBridge_MenuInputRead(char* json, int capacity) {
+    if (json == nullptr || capacity <= 0 || g_running.load()) return 0;
+    PADMenuInputPump();
+    PADStatus status[PAD_CHANMAX]{};
+    PADRead(status);
+    std::string out = "{\"ports\":[";
+    const char* kind = nullptr;
+    bool any = false;
+    for (u32 port = 0; port < PAD_CHANMAX; ++port) {
+        const PADStatus& pad = status[port];
+        if (pad.err != PAD_ERR_NONE) continue;
+        if (kind == nullptr) kind = KindName(PADGetKind(port));
+        bool fast = false;
+        const char* dir = DirectionOf(pad, &fast);
+        const auto flag = [](bool on) { return on ? "true" : "false"; };
+        char entry[320];
+        std::snprintf(entry, sizeof(entry),
+                      "%s{\"port\":%u,\"connected\":true,\"dir\":%s%s%s,\"fast\":%s,\"confirm\":%s,"
+                      "\"back\":%s,\"friends\":%s,\"menu\":%s,\"prevTab\":%s,\"nextTab\":%s}",
+                      any ? "," : "", port, dir ? "\"" : "", dir ? dir : "null", dir ? "\"" : "", flag(fast),
+                      flag(pad.button & PAD_BUTTON_A), flag(pad.button & PAD_BUTTON_B),
+                      flag(pad.button & (PAD_BUTTON_Y | PAD_BUTTON_BACK)), flag(pad.button & PAD_BUTTON_START),
+                      flag(pad.button & PAD_TRIGGER_L || pad.triggerLeft > kTriggerPress),
+                      flag(pad.button & (PAD_TRIGGER_R | PAD_TRIGGER_Z) || pad.triggerRight > kTriggerPress));
+        out += entry;
+        any = true;
+    }
+    out += "],\"connected\":";
+    out += any ? "true" : "false";
+    out += ",\"kind\":\"";
+    out += kind ? kind : "standard";
+    out += "\",\"source\":\"emissary\"}";
+    if (static_cast<int>(out.size()) >= capacity) return 0;
+    std::memcpy(json, out.c_str(), out.size() + 1);
+    return static_cast<int>(out.size());
+}
+
+void EmissaryBridge_MenuInputEnd(void) {
+    PADMenuInputEnd();
 }
 
 #endif  // __APPLE__ && TARGET_OS_IPHONE && MKW_IOS_EMBEDDED
