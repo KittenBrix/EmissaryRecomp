@@ -262,6 +262,9 @@ typedef enum {
 } PADKind;
 /** What the controller on `port` is, for a menu's button names. */
 PADKind PADGetKind(u32 port);
+/** Whether `port`'s controller holds SDL gamepad button `button` (SDL_GamepadButton), mapping aside: a menu's own
+ * buttons the game has none for (a pad's left bumper). */
+BOOL PADMenuNativeButton(u32 port, int button);
 
 /**
  * Returns the SDL gamepad for the index into the controller map.

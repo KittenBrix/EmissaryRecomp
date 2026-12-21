@@ -2109,6 +2109,7 @@ PADControllerType PADGetControllerTypeForIndex(const u32 index) {
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_init.h>
+#include <SDL3/SDL_hints.h>
 
 namespace {
 // The user folder the menus read mappings from: aurora's config points at the last session's own string, gone once
@@ -2119,6 +2120,15 @@ bool g_menuInput = false;
 
 void PADMenuInputBegin(const char* userPath) {
   if (g_menuInput) {
+    return;
+  }
+  // SDL ignores controller presses while it has windows and none of them has the keyboard (a finished session's, or
+  // none at all): the launcher's page has the screen here.
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  // input::initialize ASSERTs on SDL_Init: a launcher's menus go without controllers instead of ending the app.
+  if (!SDL_Init(SDL_INIT_HAPTIC | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD)) {
+    aurora::input::Log.warn("Menu input: SDL_Init failed ({}), no controllers in the launcher's menus", SDL_GetError());
+    SDL_ResetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS);
     return;
   }
   g_menuInput = true;
@@ -2170,8 +2180,20 @@ void PADMenuInputEnd() {
   g_menuInput = false;
   aurora::input::shutdown();  // rumble off
   aurora::input::clear_controllers(true);
+  // Begin's SDL_Init and input::initialize's: one each.
+  SDL_QuitSubSystem(SDL_INIT_HAPTIC | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD);
   SDL_QuitSubSystem(SDL_INIT_HAPTIC | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD);
   aurora::g_config.userPath = nullptr;
+  SDL_ResetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS);  // the game's own session as it was
+}
+
+BOOL PADMenuNativeButton(const u32 port, const int button) {
+  const aurora::input::ControllersLock lock;
+  const auto* ctrl = aurora::input::get_controller_for_player(port);
+  if (ctrl == nullptr || button < 0 || button >= SDL_GAMEPAD_BUTTON_COUNT) {
+    return FALSE;
+  }
+  return SDL_GetGamepadButton(ctrl->m_controller, static_cast<SDL_GamepadButton>(button)) ? TRUE : FALSE;
 }
 
 PADKind PADGetKind(const u32 port) {

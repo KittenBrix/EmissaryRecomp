@@ -7,6 +7,8 @@
 #if defined(__APPLE__) && TARGET_OS_IPHONE && defined(MKW_IOS_EMBEDDED)
 
 #include <SDL3/SDL.h>
+#define SDL_MAIN_HANDLED
+#include <SDL3/SDL_main.h>
 
 #include <atomic>
 #include <mach/mach.h>
@@ -140,6 +142,8 @@ int EmissaryBridge_ProbeDisc(const char* image_path) {
 
 void EmissaryBridge_MenuInputBegin(const char* user_path) {
     if (g_running.load()) return;
+    // As EmissaryBridge_Run does: the launcher owns UIApplicationMain, so SDL_Init refuses until told it may.
+    SDL_SetMainReady();
     PADMenuInputBegin(user_path);
 }
 
@@ -182,7 +186,11 @@ int EmissaryBridge_MenuInputRead(char* json, int capacity) {
     for (u32 port = 0; port < PAD_CHANMAX; ++port) {
         const PADStatus& pad = status[port];
         if (pad.err != PAD_ERR_NONE) continue;
-        if (kind == nullptr) kind = KindName(PADGetKind(port));
+        const PADKind padKind = PADGetKind(port);
+        if (kind == nullptr) kind = KindName(padKind);
+        // A pad's left bumper: the game has no button for it (the GameCube's L is the left trigger), the menus' tab
+        // back (Brawl Online's LB/RB hint). The adapter's ports keep L and R.
+        const bool leftBumper = padKind != PAD_KIND_GAMECUBE && PADMenuNativeButton(port, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
         bool fast = false;
         const char* dir = DirectionOf(pad, &fast);
         const auto flag = [](bool on) { return on ? "true" : "false"; };
@@ -193,7 +201,7 @@ int EmissaryBridge_MenuInputRead(char* json, int capacity) {
                       any ? "," : "", port, dir ? "\"" : "", dir ? dir : "null", dir ? "\"" : "", flag(fast),
                       flag(pad.button & PAD_BUTTON_A), flag(pad.button & PAD_BUTTON_B),
                       flag(pad.button & (PAD_BUTTON_Y | PAD_BUTTON_BACK)), flag(pad.button & PAD_BUTTON_START),
-                      flag(pad.button & PAD_TRIGGER_L || pad.triggerLeft > kTriggerPress),
+                      flag(pad.button & PAD_TRIGGER_L || pad.triggerLeft > kTriggerPress || leftBumper),
                       flag(pad.button & (PAD_TRIGGER_R | PAD_TRIGGER_Z) || pad.triggerRight > kTriggerPress));
         out += entry;
         any = true;
