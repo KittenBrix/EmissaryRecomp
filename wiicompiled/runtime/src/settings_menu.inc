@@ -246,8 +246,8 @@ void FunRows(std::vector<MenuRow>& rows) {
     if (outlines != 0) {
         const int profile = RuntimeConfigFile::Outline3dsProfile();
         rows.push_back({"3DS Outline Profile", aurora_get_outline_3ds_profile_name(profile),
-                        "Color, blending and distance response from the selected 3DS stage profile. Minimal draws each edge in a "
-                        "darker shade of the color under it.",
+                        "Color, blending and distance response from the selected 3DS stage profile. Minimal (made for Minimal and "
+                        "Anime shading) draws each edge in a darker shade of the color under it.",
                         [profile](int step) {
                             const int next = Cycle(profile, step, aurora_get_outline_3ds_profile_count());
                             RuntimeConfigFile::SetOutline3dsProfile(next);
@@ -257,9 +257,10 @@ void FunRows(std::vector<MenuRow>& rows) {
     static constexpr const char* kShading[] = {"Normal", "Wireframe", "Anime", "Polygonal", "Invisible", "Minimal"};
     const int shading = RuntimeConfigFile::Shading();
     rows.push_back({"Shading", kShading[shading],
-                    "Normal as the game draws it, Wireframe shows the characters' and stage's triangles as lines, Anime is cel "
-                    "shading (pairs well with 3DS Outlines), Polygonal is faceted flat color, Invisible hides the characters but for "
-                    "their 3DS Outline, Minimal is flat vector art.",
+                    "How the characters are shaded; stages and backgrounds always look as the game draws them. Normal as the game "
+                    "draws it, Wireframe shows their triangles as lines, Anime is cel shading with lines where colors meet (pairs "
+                    "well with 3DS Outlines), Polygonal is faceted flat color, Invisible hides them but for their 3DS Outline, "
+                    "Minimal is flat vector art.",
                     [shading](int step) {
                         const int next = Cycle(shading, step, 6);
                         RuntimeConfigFile::SetShading(next);
