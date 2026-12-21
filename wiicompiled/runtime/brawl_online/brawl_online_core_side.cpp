@@ -611,21 +611,32 @@ void OnLoopTop() {
 namespace BrawlOnlineBridge {
 
 void CoreStart(const char* user_dir, const char* replay_comm) {
-    if (s_started) return;
-    s_started = true;
-    B::CoreHoldWinsock();
-    B::CoreWatchExit();
-    B::CoreWatchCrashes();
-    B::CoreWatchHangs();
-    BrawlOnline::SetEngine(&s_engine);
-    BrawlOnline::SetHost(&s_host);
-    // InitCompat first: on Android it names the Sys folder (BRAWL_ONLINE_SYS_DIR), and CoreUiStart
-    // reads it (the game switch card's mark). Dolphin's GetSysDirectory keeps the first answer, and
-    // asks for a Sys folder that was never set with an assert that ends the program.
-    BrawlOnline::InitCompat(user_dir);
-    CoreUiStart();
-    Common::Log::LogManager::Init();
-    INFO_LOG_FMT(BRAWLBACK, "Brawl Online core in EmissaryRecomp {}, user folder {}", MKW_RELEASE_VERSION, user_dir);
+    // Once per process. A desktop or Android game is a process of its own and starts here once; an iOS game
+    // runs inside the launcher's app, so a second game in the same app comes here again (EmissaryBridge_Start).
+    const bool again = s_started;
+    if (!again) {
+        s_started = true;
+        B::CoreHoldWinsock();
+        B::CoreWatchExit();
+        B::CoreWatchCrashes();
+        B::CoreWatchHangs();
+        BrawlOnline::SetEngine(&s_engine);
+        BrawlOnline::SetHost(&s_host);
+        // InitCompat first: on Android it names the Sys folder (BRAWL_ONLINE_SYS_DIR), and CoreUiStart
+        // reads it (the game switch card's mark). Dolphin's GetSysDirectory keeps the first answer, and
+        // asks for a Sys folder that was never set with an assert that ends the program.
+        BrawlOnline::InitCompat(user_dir);
+        CoreUiStart();
+        Common::Log::LogManager::Init();
+    } else {
+        // This game's User folder and its settings, as the launcher wrote them for it: a spectated game's is the
+        // playback folder, a played one's the netplay folder, and settings changed in the launcher since the last
+        // game count. Before, the first game's stayed. (Config's listeners stay; only its layers are made again.)
+        BrawlOnline::ShutdownCompat();
+        BrawlOnline::InitCompat(user_dir);
+    }
+    INFO_LOG_FMT(BRAWLBACK, "Brawl Online core in EmissaryRecomp {}, user folder {}{}", MKW_RELEASE_VERSION, user_dir,
+                 again ? " (another game in this process)" : "");
     // The game's SD card, not Dolphin's User/Wii/sd.raw: the room's rules menu has P+'s Special Versus box read
     // from it (GameBridge CMD_SPECIAL_ASSETS, Online/SpecialAssets.h).
     std::array<char, 4096> sd{};
@@ -635,11 +646,15 @@ void CoreStart(const char* user_dir, const char* replay_comm) {
     } else {
         WARN_LOG_FMT(BRAWLBACK, "SD card for the core: none (no plain UserData/sd.raw): rooms show no Special Versus box");
     }
-    Gprb::RegisterOnlineBackend();
+    if (!again) Gprb::RegisterOnlineBackend();
     Online::Session::SelectConfigured();
     Online::GameBridge::Reset();
+    // What this game plays back (a spectated game, a replay): every game's own comm file. Before, a second iOS game
+    // in the same app never read its file, so spectating again showed the menus and no match. A game that plays
+    // nothing back stops following the last one's.
     if (replay_comm && *replay_comm) Gprb::Replay::Playback::SetCommFile(replay_comm);
-    B::CoreHarnessStart();
+    else if (again && Gprb::Replay::Playback::Following()) Gprb::Replay::Playback::SetCommFile("");
+    if (!again) B::CoreHarnessStart();
     LoadFastForward::OnBoot();
 }
 
