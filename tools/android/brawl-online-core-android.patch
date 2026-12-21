@@ -88,7 +88,7 @@ index 85145822a..963e71c5c 100644
    File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
    File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
 diff --git a/core/include/BrawlOnline/Config/OnlineSettings.h b/core/include/BrawlOnline/Config/OnlineSettings.h
-index b3adc25d3..fa7c359c9 100644
+index 4f94639f4..06302ef82 100644
 --- a/core/include/BrawlOnline/Config/OnlineSettings.h
 +++ b/core/include/BrawlOnline/Config/OnlineSettings.h
 @@ -60,6 +60,12 @@ extern const Info<int> ONLINE_INPUT_DELAY;
@@ -102,8 +102,8 @@ index b3adc25d3..fa7c359c9 100644
 +extern const Info<bool> ONLINE_MATCH_MOBILE;
 +
  // The game's music (the launcher's setting). Off applies P+'s "[P+] Music Off" patch, which
- // zeroes the music volume every frame (docs/gameplay-rollback-status.md, Phase 20).
- extern const Info<bool> ONLINE_MUSIC;
+ // zeroes the music volume every frame (docs/gameplay-rollback-status.md, Phase 20), and on any
+ // build whose plugin is up the same float through g_sndSystem (GameBridge::ApplyMusicOff: REX).
 diff --git a/core/include/BrawlOnline/Online/Chat.h b/core/include/BrawlOnline/Online/Chat.h
 index 901187055..444e7e92e 100644
 --- a/core/include/BrawlOnline/Online/Chat.h
@@ -117,10 +117,10 @@ index 901187055..444e7e92e 100644
  };
  
 diff --git a/core/include/BrawlOnline/Online/RoomMessages.h b/core/include/BrawlOnline/Online/RoomMessages.h
-index 122a3d8ba..ceece1ba2 100644
+index 3ae1fa24a..5d4f4408a 100644
 --- a/core/include/BrawlOnline/Online/RoomMessages.h
 +++ b/core/include/BrawlOnline/Online/RoomMessages.h
-@@ -286,7 +286,8 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
+@@ -289,7 +289,8 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
  std::string HelloJson(const std::string& uid, const std::string& play_key,
                        const std::string& app_version, const std::string& platform,
                        const std::string& chat_key = {}, const std::string& engine = {},
@@ -131,7 +131,7 @@ index 122a3d8ba..ceece1ba2 100644
  {
    Poll = 0,
 diff --git a/core/include/BrawlOnline/Online/User.h b/core/include/BrawlOnline/Online/User.h
-index fa10bf283..192d10af1 100644
+index 19a2a6282..a1fb522a4 100644
 --- a/core/include/BrawlOnline/Online/User.h
 +++ b/core/include/BrawlOnline/Online/User.h
 @@ -40,17 +40,36 @@ constexpr char APP_VERSION[] = "0.1.0";
@@ -173,7 +173,7 @@ index fa10bf283..192d10af1 100644
  // Missing or non-numeric parts count as 0; a pre-release sorts before the release.
  int CompareVersions(const std::string& a, const std::string& b);
 diff --git a/core/src/Config/OnlineSettings.cpp b/core/src/Config/OnlineSettings.cpp
-index dbf994b34..0ed9e01a8 100644
+index ef01b4a93..ce1c689df 100644
 --- a/core/src/Config/OnlineSettings.cpp
 +++ b/core/src/Config/OnlineSettings.cpp
 @@ -47,6 +47,7 @@ const Info<std::string> ONLINE_MM_HOST6{{System::Main, "Online", "MatchmakingHos
@@ -183,7 +183,7 @@ index dbf994b34..0ed9e01a8 100644
 +const Info<bool> ONLINE_MATCH_MOBILE{{System::Main, "Online", "MatchMobile"}, true};
  const Info<int> ONLINE_OFFLINE_INPUT_DELAY{{System::Main, "Online", "OfflineInputDelay"}, 0};
  const Info<bool> ONLINE_MUSIC{{System::Main, "Online", "Music"}, true};
- const Info<bool> ONLINE_POTATO_MODE{{System::Main, "Online", "PotatoMode"}, false};
+ const Info<bool> ONLINE_SCREEN_STANDARD{{System::Main, "Online", "ScreenStandard"}, false};
 diff --git a/core/src/Online/Chat.cpp b/core/src/Online/Chat.cpp
 index a07df1afd..7853b84ed 100644
 --- a/core/src/Online/Chat.cpp
@@ -231,10 +231,10 @@ index a07df1afd..7853b84ed 100644
      v.members.push_back(std::move(out));
    }
 diff --git a/core/src/Online/Matchmaking.cpp b/core/src/Online/Matchmaking.cpp
-index b49bc263c..8d103f7f4 100644
+index 25b3e523e..27fab518e 100644
 --- a/core/src/Online/Matchmaking.cpp
 +++ b/core/src/Online/Matchmaking.cpp
-@@ -945,6 +945,11 @@ void Matchmaking::StartMatchmaking()
+@@ -986,6 +986,11 @@ void Matchmaking::StartMatchmaking()
    request["search"] = picojson::value(std::move(search));
    request["appVersion"] = picojson::value(APP_VERSION);
    request["platform"] = picojson::value(APP_PLATFORM);
@@ -247,10 +247,10 @@ index b49bc263c..8d103f7f4 100644
    const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
    request["engine"] = picojson::value(engine.name);
 diff --git a/core/src/Online/RoomMessages.cpp b/core/src/Online/RoomMessages.cpp
-index bb84d7566..e4a002963 100644
+index cb3ed68d6..be514e8f5 100644
 --- a/core/src/Online/RoomMessages.cpp
 +++ b/core/src/Online/RoomMessages.cpp
-@@ -861,7 +861,8 @@ Message Parse(const std::string& packet)
+@@ -865,7 +865,8 @@ Message Parse(const std::string& packet)
  std::string HelloJson(const std::string& uid, const std::string& play_key,
                        const std::string& app_version, const std::string& platform,
                        const std::string& chat_key, const std::string& engine,
@@ -260,7 +260,7 @@ index bb84d7566..e4a002963 100644
  {
    picojson::object user;
    user["uid"] = picojson::value(uid);
-@@ -882,6 +883,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
+@@ -886,6 +887,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
    // The build of the game it runs (Online/GameBuild.h); none: P+, as before the field.
    if (!game.empty())
      o["game"] = picojson::value(game);
@@ -270,7 +270,7 @@ index bb84d7566..e4a002963 100644
    o["gameAlive"] = picojson::value(true);
    // ... and plays a 2v2 party's pair room (docs/design/2v2.md, "The pair room").
 diff --git a/core/src/Online/Rooms.cpp b/core/src/Online/Rooms.cpp
-index a23d35c75..97cb014d8 100644
+index 21610a7c2..804d3a53e 100644
 --- a/core/src/Online/Rooms.cpp
 +++ b/core/src/Online/Rooms.cpp
 @@ -907,6 +907,38 @@ void PollJoinRequest()
@@ -312,7 +312,7 @@ index a23d35c75..97cb014d8 100644
  // input-delay.json (docs/rooms-protocol.md §5): the player changed the launcher's Input Delay
  // while this Dolphin runs. The setting is Dolphin's from now on (Dolphin.ini, which the launcher
  // writes too: Dolphin's own save of its settings keeps it), and a running game takes it from its
-@@ -1772,7 +1804,7 @@ void Thread()
+@@ -1773,7 +1805,7 @@ void Thread()
            const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
            hello_game = GameBuild::Key();
            Send(peer, HelloJson(info.uid, info.play_key, APP_VERSION, APP_PLATFORM, chat_key,
@@ -321,7 +321,7 @@ index a23d35c75..97cb014d8 100644
            s.conn = Conn::Hello;
            ++s.hellos;
            conn_started = now;
-@@ -2063,6 +2095,7 @@ void Thread()
+@@ -2064,6 +2096,7 @@ void Thread()
        next_file = now + FILE_POLL;
        PollJoinRequest();
        PollInputDelayRequest();
