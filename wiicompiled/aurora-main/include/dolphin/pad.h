@@ -245,6 +245,28 @@ const char* PADGetNativeAxisName(PADSignedNativeAxis axis);
 BOOL PADIsGCAdapter(u32 port);
 
 /**
+ * A launcher's menus between game sessions (Brawl Online's iOS app, EmissaryBridge_MenuInput*): the controllers, the
+ * GameCube adapter and the player's mappings as the game reads them (PADRead), with no window and no game running.
+ * Main thread only (SDL's joystick backends on Apple platforms). Begin before reading, Pump before each PADRead, End
+ * before the game starts (it sets SDL up itself). `userPath` is the game's user folder (its saved mappings), or NULL.
+ */
+void PADMenuInputBegin(const char* userPath);
+void PADMenuInputPump(void);
+void PADMenuInputEnd(void);
+
+typedef enum {
+  PAD_KIND_NONE = 0,
+  PAD_KIND_GAMECUBE = 1,  // a GameCube adapter's port
+  PAD_KIND_SWITCH = 2,    // Nintendo's layout (A on the right)
+  PAD_KIND_STANDARD = 3,  // Xbox, PlayStation and the rest
+} PADKind;
+/** What the controller on `port` is, for a menu's button names. */
+PADKind PADGetKind(u32 port);
+/** Whether `port`'s controller holds SDL gamepad button `button` (SDL_GamepadButton), mapping aside: a menu's own
+ * buttons the game has none for (a pad's left bumper). */
+BOOL PADMenuNativeButton(u32 port, int button);
+
+/**
  * Returns the SDL gamepad for the index into the controller map.
  */
 struct SDL_Gamepad* PADGetSDLGamepadForIndex(u32 index);

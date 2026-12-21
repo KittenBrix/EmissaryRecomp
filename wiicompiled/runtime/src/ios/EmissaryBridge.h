@@ -76,6 +76,19 @@ EMISSARY_BRIDGE_EXPORT void EmissaryBridge_SetTouchPad(int buttons, int stickX, 
 // 2 unsupported, 3 not a disc or damaged, 4 can't open). Safe while no game runs.
 EMISSARY_BRIDGE_EXPORT int EmissaryBridge_ProbeDisc(const char* image_path);
 
+// The launcher's menus while no game runs (Brawl Online's controller mode): the controllers as the game reads them
+// (aurora's PADRead: the GameCube adapter, every pad SDL knows, the player's own mappings), no window needed. Main
+// thread only. Begin when the launcher shows (user_path: the engine's user folder, its saved mappings; NULL for
+// none), Read as often as the menus want, End before EmissaryBridge_Start (which also ends it, as a safety net).
+EMISSARY_BRIDGE_EXPORT void EmissaryBridge_MenuInputBegin(const char* user_path);
+// The menus' view of the controllers, as JSON in `json` (NUL-terminated): {"connected", "kind": "gamecube" |
+// "switch" | "standard", "ports": [{"port", "connected", "dir": "up" | "down" | "left" | "right" | null, "fast",
+// "confirm", "back", "friends", "menu", "prevTab", "nextTab"}]}, in GameCube terms whatever the controller: A
+// confirms, B goes back, Y friends, Start the menu, L and R (or Z) the tabs, the stick or D-Pad moves and the C-Stick
+// moves fast. Returns its length, 0 when menu input isn't on, a game runs, or `capacity` is too small.
+EMISSARY_BRIDGE_EXPORT int EmissaryBridge_MenuInputRead(char* json, int capacity);
+EMISSARY_BRIDGE_EXPORT void EmissaryBridge_MenuInputEnd(void);
+
 #ifdef __cplusplus
 }
 #endif

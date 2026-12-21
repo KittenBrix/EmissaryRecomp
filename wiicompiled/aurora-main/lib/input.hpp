@@ -66,6 +66,9 @@ Sint32 get_instance_for_player(uint32_t player) noexcept;
 SDL_JoystickID add_controller(SDL_JoystickID which) noexcept;
 bool refresh_controller(SDL_JoystickID instance) noexcept;
 void remove_controller(Uint32 instance) noexcept;
+// Every controller off the list. `close`: their gamepads are open (false: SDL was quit under them, the handles are
+// gone already, as a finished session's SDL_Quit leaves them).
+void clear_controllers(bool close) noexcept;
 Sint32 player_index(Uint32 instance) noexcept;
 void set_player_index(Uint32 instance, Sint32 index) noexcept;
 std::string controller_name(Uint32 instance) noexcept;
