@@ -265,7 +265,19 @@ bool SDLCALL lifecycle_event_watch(void*, SDL_Event* event) {
   case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
     g_nativeResizePending.store(true, std::memory_order_release);
     break;
-#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_APPLE)
+#if defined(SDL_PLATFORM_IOS)
+  // UIKit's SDL sends MINIMIZED when the app only goes inactive (Control Center, Notification Center, a banner),
+  // where an app may keep running and drawing: a netplay match must not stop there. Only a real background
+  // (no GPU work allowed) stops the frames.
+  case SDL_EVENT_DID_ENTER_BACKGROUND:
+    g_backgrounded.store(true, std::memory_order_relaxed);
+    break;
+  case SDL_EVENT_WILL_ENTER_FOREGROUND:
+  case SDL_EVENT_DID_ENTER_FOREGROUND:
+  case SDL_EVENT_WINDOW_RESTORED:
+    g_backgrounded.store(false, std::memory_order_relaxed);
+    break;
+#elif defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_APPLE)
   case SDL_EVENT_WINDOW_MINIMIZED:
     g_backgrounded.store(true, std::memory_order_relaxed);
     break;
