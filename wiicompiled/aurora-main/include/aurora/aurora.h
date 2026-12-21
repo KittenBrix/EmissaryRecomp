@@ -159,6 +159,10 @@ typedef struct {
 
 AuroraInfo aurora_initialize(int argc, char* argv[], const AuroraConfig* config);
 void aurora_shutdown();
+// Raises the calling thread's scheduling priority on a phone or tablet (iOS: the user-interactive QoS class; Android: SDL's
+// high priority, nice -10), for the threads a frame waits on (the game's, GX decoding, the frame worker, the presenter,
+// the audio mix, netplay). Elsewhere it does nothing, so desktop scheduling is unchanged. `name` is for the log.
+void aurora_raise_thread_priority(const char* name);
 const AuroraEvent* aurora_update();
 bool aurora_begin_frame();
 void aurora_end_frame();

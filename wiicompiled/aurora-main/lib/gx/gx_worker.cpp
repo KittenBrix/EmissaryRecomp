@@ -5,6 +5,7 @@
 #include "gx.hpp"
 #include "../gfx/common.hpp"
 #include "../internal.hpp"
+#include "aurora/aurora.h"
 
 #include <array>
 #include <atomic>
@@ -424,6 +425,7 @@ void thread_main() {
   pthread_setname_np(pthread_self(), "aurora-gx");
 #endif
   aurora::note_worker_tid(0);
+  aurora_raise_thread_priority("GX");
   for (;;) {
     const uint64_t tail = g_gx.ringTail.load(std::memory_order_relaxed);
     if (tail == g_producer.ringHead.load(std::memory_order_acquire)) {

@@ -1512,6 +1512,8 @@ static void ShutdownAuroraOnItsThread() {
 }
 
 int RuntimeMain(int argc, char** argv) {
+    // The game's own thread (iOS: the session's; Android: SDL's main thread) runs the guest code every frame waits on.
+    aurora_raise_thread_priority("game");
 #if defined(_WIN32)
     // The hang watchdog's dump of a running game (hang_dump_helper.h), when this executable is the engine itself.
     if (const int dumped = HangDumpHelper::Run(argc, argv); dumped >= 0) return dumped;

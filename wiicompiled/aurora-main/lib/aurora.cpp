@@ -30,6 +30,11 @@
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_thread.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <pthread.h>
+#include <sys/qos.h>
+#endif
 #include <magic_enum.hpp>
 
 #include "system_info.hpp"
@@ -343,6 +348,7 @@ void frame_worker_main() noexcept {
   pthread_setname_np(pthread_self(), "aurora-frame");  // per-thread CPU in top / schedstat (Android: all else is "SDLThread")
 #endif
   note_worker_tid(1);
+  aurora_raise_thread_priority("frame worker");
   {
     std::lock_guard lock(g_frameWorker.mutex);
     g_frameWorker.threadId = std::this_thread::get_id();
@@ -1397,9 +1403,13 @@ void presenter_main() noexcept {
   pthread_setname_np(pthread_self(), "aurora-present");  // per-thread CPU in top / schedstat (Android: all else is "SDLThread")
 #endif
   note_worker_tid(2);
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IOS)
+  aurora_raise_thread_priority("presenter");
+#else
   if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH)) {
     Log.warn("Could not raise the asynchronous presenter thread priority: {}", SDL_GetError());
   }
+#endif
   for (;;) {
     PresentationJob job;
     {
@@ -3148,3 +3158,21 @@ void aurora_set_metalfx_spatial(bool enabled) { aurora::g_metalfxRequested.store
 bool aurora_get_metalfx_spatial() { return aurora::g_metalfxRequested.load(); }
 bool aurora_is_metalfx_spatial_supported() { return aurora::g_metalfxSupported.load(); }
 AuroraMetalFXStatus aurora_get_metalfx_status() { return aurora::g_metalfxStatus.load(); }
+
+extern "C" void aurora_raise_thread_priority(const char* name) {
+#if defined(__APPLE__) && TARGET_OS_IOS
+  // QoS, as Apple asks (SDL's high priority is a fixed SCHED_RR priority, which takes the thread out of QoS): the class
+  // the main thread's UI work has. Game Mode (iOS 18) favours these threads further.
+  const int result = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+  if (result != 0) {
+    aurora::Log.warn("Could not raise the {} thread to user-interactive QoS: error {}", name ? name : "?", result);
+  }
+#elif defined(__ANDROID__)
+  // setpriority(nice -10), which Android allows an app's own threads (its display thread runs at -8, audio at -16).
+  if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH)) {
+    aurora::Log.warn("Could not raise the {} thread's priority: {}", name ? name : "?", SDL_GetError());
+  }
+#else
+  (void)name;
+#endif
+}
