@@ -2435,6 +2435,8 @@ struct CachedPipelineState {
   u32 dstAlpha = UINT32_MAX;
   ShaderInfo shaderInfo{};
   bool opaque = false;
+  bool writesDepth = false; // a blended draw that still writes depth, as a solid surface does (Marth's cape)
+  u8 simplify = 0; // Shading > Anime (1) or Minimal (2): binds its textures' simplified copies (build_bind_groups)
   gfx::PipelineRef bodyRef = 0;
   gfx::PipelineRef metalHullRef = 0;
   gfx::PipelineRef flatHullRef = 0;
@@ -2442,6 +2444,10 @@ struct CachedPipelineState {
   bool hullThreeDS = false;     // hullRef is a 3DS shell (metalHullRef and flatHullRef always are)
   u32 hullEpoch = 0;            // gfx::outline::hull_epoch() when hullRef was settled
   u32 outlineProfile = 0;
+  // Shading > Invisible: a character's draw with nothing written but, under 3DS outlines, the depth and stencil its
+  // shell needs (invisibleBodyRef is bodyRef's). Settled while the mode is on, and again when outlines change.
+  gfx::PipelineRef invisibleRef = 0;
+  gfx::PipelineRef invisibleBodyRef = 0;
 };
 
 // Shell selection is rechecked when the option switches between off and on.
@@ -2457,6 +2463,23 @@ static gfx::PipelineRef outline_body_pipeline(const PipelineConfig& config) {
   auto body = config;
   body.shaderConfig.outlineHull = 3; // the body's own shader (no shell code), with the stencil written
   return gfx::pipeline_ref(body);
+}
+
+// Shading > Invisible: the draw writes no colour (build_pipeline). Under 3DS outlines it keeps its depth and stencil
+// writes, so its shell is drawn and masked exactly as around a visible body and only the outline shows; otherwise it
+// writes nothing.
+static void settle_invisible_pipelines(const PipelineConfig& config, CachedPipelineState& state) {
+  if (shading_mode() != ShadingMode::Invisible || state.invisibleRef != 0)
+    return;
+  auto invisible = config;
+  invisible.shaderConfig.shading = static_cast<u8>(ShadingMode::Invisible);
+  if (!gfx::outline::three_ds_on())
+    invisible.depthUpdate = false;
+  state.invisibleRef = gfx::pipeline_ref(invisible);
+  if (state.bodyRef != 0) {
+    invisible.shaderConfig.outlineHull = 3;
+    state.invisibleBodyRef = gfx::pipeline_ref(invisible);
+  }
 }
 
 // Every config reaching cached_pipeline_state comes from populate_pipeline_config over a fresh PipelineConfig{}, which
@@ -2513,8 +2536,11 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
           entry.state.hullRef = hull ? gfx::pipeline_ref(*hull) : 0;
           entry.state.hullThreeDS = threeDS;
           entry.state.bodyRef = outline_body_pipeline(entry.config);
+          entry.state.invisibleRef = 0;
+          entry.state.invisibleBodyRef = 0;
           entry.state.hullEpoch = hullEpoch;
         }
+      settle_invisible_pipelines(entry.config, entry.state);
       if (g_gxState.outline.metal && gfx::outline::three_ds_on() && !entry.state.metalHullRef && entry.state.hullRef) {
         if (const auto metal = gfx::outline::pipeline_config(entry.config, true, 5))
           entry.state.metalHullRef = gfx::pipeline_ref(*metal);
@@ -2534,6 +2560,10 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
       .configHash = hash,
       .dstAlpha = config.dstAlpha,
       .opaque = gfx::outline::opaque_draw(config),
+      .writesDepth = config.depthUpdate && config.depthCompare,
+      .simplify = static_cast<u8>(config.shaderConfig.shading == static_cast<u8>(ShadingMode::Minimal) ? 2
+                                  : config.shaderConfig.shading == static_cast<u8>(ShadingMode::Anime) ? 1
+                                                                                                       : 0),
       .shaderInfo = build_shader_info(config.shaderConfig),
   };
   entry.state.outlineProfile = gfx::outline::profile_index();
@@ -2552,6 +2582,7 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
   }
   entry.state.bodyRef = outline_body_pipeline(config);
   entry.state.hullEpoch = hullEpoch;
+  settle_invisible_pipelines(config, entry.state);
   return entry.state;
 }
 
@@ -2564,6 +2595,11 @@ static const CachedPipelineState& resolve_pipeline_state(GXPrimitive prim, GXVtx
     u32 hullEpoch = 0;
     bool outlineMetal = false;
     bool outlineFlatMaterial = false;
+    // populate_pipeline_config reads these for the Shading option (shading_for_draw: a mode shades only a character's
+    // draws).
+    ShadingMode shading = ShadingMode::Normal;
+    GXProjectionType projType = GX_PERSPECTIVE;
+    bool outlineCharacter = false;
     GXPrimitive prim = static_cast<GXPrimitive>(0);
     GXVtxFmt fmt = static_cast<GXVtxFmt>(0);
   };
@@ -2572,9 +2608,12 @@ static const CachedPipelineState& resolve_pipeline_state(GXPrimitive prim, GXVtx
   const u32 sampleCount = gfx::get_sample_count();
   const u32 generation = g_gxState.pipelineStateGeneration;
   const u32 hullEpoch = gfx::outline::hull_epoch();
+  const ShadingMode shading = shading_mode();
   if (memo.state != nullptr && memo.generation == generation && memo.sampleCount == sampleCount &&
       memo.hullEpoch == hullEpoch && memo.outlineMetal == g_gxState.outline.metal &&
-      memo.outlineFlatMaterial == g_gxState.outline.flatMaterial && memo.prim == prim && memo.fmt == fmt)
+      memo.outlineFlatMaterial == g_gxState.outline.flatMaterial && memo.shading == shading &&
+      memo.projType == g_gxState.projType && memo.outlineCharacter == g_gxState.outline.character &&
+      memo.prim == prim && memo.fmt == fmt)
     LIKELY { return *memo.state; }
 
   PipelineConfig config{};
@@ -2588,6 +2627,9 @@ static const CachedPipelineState& resolve_pipeline_state(GXPrimitive prim, GXVtx
       .hullEpoch = hullEpoch,
       .outlineMetal = g_gxState.outline.metal,
       .outlineFlatMaterial = g_gxState.outline.flatMaterial,
+      .shading = shading,
+      .projType = g_gxState.projType,
+      .outlineCharacter = g_gxState.outline.character,
       .prim = prim,
       .fmt = fmt,
   };
@@ -3740,7 +3782,7 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
   AURORA_HZ_MARK(hzBind);
   resolve_sampled_textures(info);
 
-  const auto bindGroups = build_bind_groups(info);
+  const auto bindGroups = build_bind_groups(info, pipelineState.simplify);
   AURORA_HZ_SPAN(kAuroraHzBindTicks, hzBind);
 
   const auto pipeline = pipelineState.ref;
@@ -3779,13 +3821,20 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
     instanceCount = vtxCount;
   }
   const bool opaque = g_gxState.outline.pass == 1 || (g_gxState.outline.pass == 0 && pipelineState.opaque);
+  // A 3DS shell on a translucent-pass draw that writes depth: a fighter's cape or cloth, which the game draws blended
+  // but as a solid surface. Its shell is drawn after it (PassEncoder flushes at each non-opaque draw), behind the depth
+  // it wrote, so only its silhouette shows. Effects and decals, which write no depth, stay without one.
+  const bool solidTranslucent = !opaque && pipelineState.writesDepth;
   const bool edgeBody = g_gxState.outline.character && opaque;
+  // The memo above was resolved with this mode, so its invisible pipelines are settled (settle_invisible_pipelines).
+  const bool invisible = g_gxState.outline.character && pipelineState.invisibleRef != 0 &&
+                         shading_mode() == ShadingMode::Invisible;
   // One read of the option for the whole draw: the menu can change it from another thread at any time.
   const bool threeDS = gfx::outline::three_ds_on();
   const bool metalEdge = threeDS && g_gxState.outline.metal;
   const bool flatEdge = threeDS && g_gxState.outline.flatMaterial;
   const gfx::PipelineRef hullPipeline =
-      g_gxState.outline.character && (!threeDS || opaque)
+      g_gxState.outline.character && (!threeDS || opaque || solidTranslucent)
           ? (metalEdge ? pipelineState.metalHullRef : (flatEdge ? pipelineState.flatHullRef : pipelineState.hullRef))
           : 0;
   const bool hullThreeDS = metalEdge || flatEdge || pipelineState.hullThreeDS;
@@ -3836,7 +3885,9 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
                                          info.matrixLayout.absolutePosRegion, buffers);
   }
   gfx::push_draw_command(DrawData{
-      .pipeline = edgeBody && pipelineState.bodyRef ? pipelineState.bodyRef : pipeline,
+      .pipeline = invisible ? (edgeBody && pipelineState.invisibleBodyRef ? pipelineState.invisibleBodyRef
+                                                                           : pipelineState.invisibleRef)
+                            : (edgeBody && pipelineState.bodyRef ? pipelineState.bodyRef : pipeline),
       .vertRange = vertRange,
       .idxRange = idxRange,
       .uniformRange = uniformRanges.current,
