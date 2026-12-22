@@ -6,6 +6,7 @@
 #include "guest_thread_guard.h"
 #include "hle/gecko.h"
 #include "save_states.h"
+#include "shading_preload.h"
 #include "frame_input.h"
 #include "brawl_online_core.h"
 #include "det_hash.h"
@@ -1642,6 +1643,7 @@ extern "C" void VISetNextFrameBuffer_HLE(CpuContext* ctx)
     }
     ViSetR3(ctx, 0);
     SaveStates::FrameBoundary();  // a save or load the player asked for: here, between two frames
+    ShadingPreload::FrameBoundary();  // Shading > Anime and Minimal: simplify the textures at a loading boundary
     Gecko::RunVbiHook(ctx);  // a Gecko code handler hooked at this function's blr
 }
 PPC_NATIVE_OVERRIDE_VOID(801E99C4, VISetNextFrameBuffer_HLE, (CpuContext* ctx), (ctx));

@@ -43,6 +43,7 @@ struct RuntimeUserConfig {
     std::optional<bool> disableCopyFilter;
     std::optional<int32_t> outline3dsProfile;
     std::optional<int32_t> outlines; // [video] outlines: 0 off, 1 thin, 2 thick, 3 thickest
+    std::optional<int32_t> shading;  // [video] shading: 0 normal, 1 wireframe, 2 anime, 3 polygonal, 4 invisible, 5 minimal
     std::optional<bool> textureReplacements;
     std::optional<bool> textureDumps;
     std::optional<bool> showFps;
@@ -491,6 +492,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.disableCopyFilter = FindConfigValue<bool>(document, "video", "disable_copy_filter");
     config.outline3dsProfile = FindConfigInt(document, "video", "outline_3ds_profile");
     config.outlines = FindConfigInt(document, "video", "outlines");
+    config.shading = FindConfigInt(document, "video", "shading");
     config.showFps = FindConfigValue<bool>(document, "video", "show_fps");
     config.firstTimeSettingsShown = FindConfigValue<bool>(document, "video", "first_time_settings_shown");
     config.spinningCoins = FindConfigValue<bool>(document, "video", "spinning_coins");
@@ -810,7 +812,7 @@ inline bool SetSkipUnreadyPipelines(bool value) {
 }
 
 inline bool SetOutline3dsProfile(int32_t value) {
-    value = std::clamp<int32_t>(value, 0, 16);
+    value = std::clamp<int32_t>(value, 0, 17);
     Mutable().outline3dsProfile = value;
     return WriteSetting("video", "outline_3ds_profile", std::to_string(value));
 }
@@ -818,6 +820,10 @@ inline bool SetOutlines(int32_t value) {
     value = std::clamp<int32_t>(value, 0, 3);
     Mutable().outlines = value;
     return WriteSetting("video", "outlines", std::to_string(value));
+}
+inline bool SetShading(int32_t value) {
+    Mutable().shading = value;
+    return WriteSetting("video", "shading", std::to_string(value));
 }
 
 inline bool SetDisableCopyFilter(bool value) {
@@ -1256,10 +1262,17 @@ inline bool SkipUnreadyPipelines(bool fallback = true) {
     return Get().skipUnreadyPipelines.value_or(fallback);
 }
 
-inline int32_t Outline3dsProfile() { return std::clamp<int32_t>(Get().outline3dsProfile.value_or(0), 0, 16); }
+inline int32_t Outline3dsProfile() { return std::clamp<int32_t>(Get().outline3dsProfile.value_or(0), 0, 17); }
 
 // Experimental Smash-for-3DS outlines. Off by default; changing the choice takes effect immediately.
 inline int32_t Outlines(int32_t fallback = 0) { return std::clamp<int32_t>(Get().outlines.value_or(fallback), 0, 3); }
+
+// Normal, Wireframe, Polygonal or Invisible. Normal by default; changing the choice takes effect immediately.
+// Anime (2) and Minimal (5) are off, and one saved reads as Normal: choosing one simplifies every loaded texture on the
+// game's thread (4 to 6 s on an RTX 4070, in a match too, where the other player leaves after 10 s), and their palettes
+// change costume colours.
+inline int32_t OfferedShading(int32_t value) { return value == 1 || value == 3 || value == 4 ? value : 0; }
+inline int32_t Shading() { return OfferedShading(Get().shading.value_or(0)); }
 
 inline bool DisableCopyFilter(bool fallback = true) {
     return Get().disableCopyFilter.value_or(fallback);
@@ -1414,6 +1427,9 @@ inline void LogLoadedConfig() {
             }
             if (config.outlines) {
                 std::cout << " outlines=" << *config.outlines;
+            }
+            if (config.shading) {
+                std::cout << " shading=" << *config.shading;
             }
             if (config.disableCopyFilter) {
                 std::cout << " disable_copy_filter=" << (*config.disableCopyFilter ? "true" : "false");

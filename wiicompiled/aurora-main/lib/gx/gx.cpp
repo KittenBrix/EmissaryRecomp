@@ -9,6 +9,7 @@
 #include "../internal.hpp"
 #include "../gfx/common.hpp"
 #include "../gfx/tex_palette_conv.hpp"
+#include "../gfx/minimal_texture.hpp"
 #include "../gfx/texture.hpp"
 #include "../gfx/texture_convert.hpp"
 #include "../gfx/texture_replacement.hpp"
@@ -670,6 +671,9 @@ gfx::TextureHandle resolve_static_texture(const GXTexObj_& obj) {
                                             obj.has_mips() ? static_cast<u8>(obj.mip_count() - 1) : 0);
     handle = gfx::new_static_texture_2d(obj.width(), obj.height(), obj.mip_count(), obj.format(),
                                         {static_cast<const uint8_t*>(obj.data), dataSize}, false, nameStr);
+    // Shading > Anime and Minimal find its preloaded simplified copy by the bytes it was made from.
+    handle->imageKey =
+        gfx::minimal_texture::image_key(obj.format(), obj.width(), obj.height(), obj.data, nullptr, 0, 0);
   }
   if (canCacheUpload) {
     store_cached_texture(obj, handle);
@@ -739,6 +743,8 @@ gfx::TextureHandle resolve_static_palette_texture(const GXTexObj_& obj, const GX
         gfx::new_static_texture_2d(obj.width(), obj.height(), obj.mip_count(), GX_TF_RGBA8_PC,
                                    {converted.data.data(), converted.data.size()}, false, "GX Static Palette Texture");
     handle->hasArbitraryMips = converted.hasArbitraryMips;
+    handle->imageKey = gfx::minimal_texture::image_key(obj.format(), obj.width(), obj.height(), obj.data, tlut.data,
+                                                       static_cast<u32>(tlut.format), tlut.numEntries);
   }
   if (!obj.no_cache() && !tlut.no_cache()) {
     store_cached_texture(obj, handle, tlut.tlutObjId, tlut.tlutDataVersion);
@@ -1782,7 +1788,9 @@ gpu::GraphicsPipeline build_pipeline(const PipelineConfig& config, const GXShade
               .dst_alpha_blendfactor =
                   config.shaderConfig.outlineHull == 2 ? SDL_GPU_BLENDFACTOR_ZERO : blendState.alpha.dstFactor,
               .alpha_blend_op = blendState.alpha.operation,
-              .color_write_mask = to_write_mask(config.colorUpdate, config.alphaUpdate),
+              .color_write_mask = config.shaderConfig.shading == static_cast<u8>(ShadingMode::Invisible)
+                                      ? SDL_GPUColorComponentFlags{0}
+                                      : to_write_mask(config.colorUpdate, config.alphaUpdate),
               .enable_blend = true,
               .enable_color_write_mask = true,
           },
@@ -1800,7 +1808,10 @@ gpu::GraphicsPipeline build_pipeline(const PipelineConfig& config, const GXShade
       .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
       .rasterizer_state =
           SDL_GPURasterizerState{
-              .fill_mode = SDL_GPU_FILLMODE_FILL,
+              // A Vulkan GPU without fillModeNonSolid (some mobile ones) fills instead: SDL warns once.
+              .fill_mode = config.shaderConfig.shading == static_cast<u8>(ShadingMode::Wireframe)
+                               ? SDL_GPU_FILLMODE_LINE
+                               : SDL_GPU_FILLMODE_FILL,
               .cull_mode = to_cull_mode(config.cullMode),
               .front_face = SDL_GPU_FRONTFACE_CLOCKWISE,
               .enable_depth_clip = true,
@@ -1936,6 +1947,43 @@ static u8 index_attr_size(GXAttr attr, GXCompCnt cnt, GXAttrType type) noexcept 
   return indexSize;
 }
 
+namespace {
+std::atomic<u8> g_shadingMode{static_cast<u8>(ShadingMode::Normal)};
+
+// A mode only reaches the draws it changes, so every other draw keeps the Normal pipeline it already has and
+// switching compiles only those: a model's triangles for Wireframe (a draw with normals and a perspective
+// projection; Brawl's HUD is drawn in perspective too, but without normals, so it stays solid like the menus and the
+// backdrop), a draw with a lit colour for Anime, Polygonal and Minimal. Invisible is a character's, which this config does not
+// know: the draw picks its invisible pipeline (command_processor's settle_invisible_pipelines).
+ShadingMode shading_for_draw(const ShaderConfig& config) noexcept {
+  const auto mode = static_cast<ShadingMode>(g_shadingMode.load(std::memory_order_relaxed));
+  // Every mode is the characters' alone, Wireframe too: stages, backgrounds and items keep the game's own lighting and
+  // textures (Minimal's unlit flat colours washed a stage out). A character's draws are marked: fighter_outline.cpp
+  // marks them under any mode but Normal, outlines on or off.
+  if (mode != ShadingMode::Normal && !g_gxState.outline.character)
+    return ShadingMode::Normal;
+  if (mode == ShadingMode::Wireframe)
+    return config.lineMode == 0 && config.attrs[GX_VA_NRM].attrType != GX_NONE &&
+                   g_gxState.projType == GX_PERSPECTIVE
+               ? mode
+               : ShadingMode::Normal;
+  if (mode == ShadingMode::Anime || mode == ShadingMode::Polygonal || mode == ShadingMode::Minimal) {
+    for (u8 i = GX_COLOR0; i <= GX_COLOR1; ++i) {
+      const auto& cc = config.colorChannels[i];
+      if (cc.lightingEnabled && cc.diffFn != GX_DF_NONE)
+        return mode;
+    }
+  }
+  return ShadingMode::Normal;
+}
+} // namespace
+
+void set_shading_mode(ShadingMode mode) noexcept {
+  g_shadingMode.store(static_cast<u8>(mode) < ShadingModeCount ? static_cast<u8>(mode) : 0, std::memory_order_relaxed);
+}
+
+ShadingMode shading_mode() noexcept { return static_cast<ShadingMode>(g_shadingMode.load(std::memory_order_relaxed)); }
+
 void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXVtxFmt fmt) noexcept {
   ZoneScoped;
 
@@ -2036,6 +2084,7 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
   if (g_gxState.alphaCompare) {
     config.shaderConfig.alphaCompare = g_gxState.alphaCompare;
   }
+  config.shaderConfig.shading = static_cast<u8>(shading_for_draw(config.shaderConfig));
   // The remaining fields are assigned in place.
   config.version = GXPipelineConfigVersion;
   config.msaaSamples = static_cast<uint16_t>(gfx::get_sample_count());
@@ -2081,7 +2130,7 @@ static HashType hash_texture_bind_group_cache_key(const TextureBindGroupCacheKey
   return xxh3_hash(key);
 }
 
-static GXBindGroups build_bind_groups_uncached(const ShaderInfo& info) noexcept {
+static GXBindGroups build_bind_groups_uncached(const ShaderInfo& info, u8 simplify) noexcept {
   ZoneScoped;
 
   if (!info.sampledTextures.any() && !info.sampledIndTextures.any()) {
@@ -2093,10 +2142,15 @@ static GXBindGroups build_bind_groups_uncached(const ShaderInfo& info) noexcept 
   // and those bindings are the result, and no texture or sampler reference is taken and dropped (16 of each a call).
   // Handles, not references, across the loop: sampler_ref may insert, which moves its map's entries.
   gfx::TextureBindingsRaw raw{};
+  std::array<gpu::Texture, MaxTextures> minimalTextures{};
   for (u32 i = 0; i < MaxTextures; ++i) {
     const auto& tex = g_gxState.textures[i];
     if (tex && tex.ref->texture && (info.sampledTextures[i] || info.sampledIndTextures[i])) {
-      raw[i] = {.texture = tex.ref->texture->handle, .sampler = gfx::sampler_ref(tex.get_descriptor())->handle};
+      // An indirect texture's colours are offsets, so it stays as it is.
+      if (simplify != 0 && info.sampledTextures[i] && !info.sampledIndTextures[i])
+        minimalTextures[i] = gfx::minimal_texture::texture_for(tex.ref, simplify == 2);
+      const auto& texture = minimalTextures[i] ? minimalTextures[i] : tex.ref->texture;
+      raw[i] = {.texture = texture->handle, .sampler = gfx::sampler_ref(tex.get_descriptor())->handle};
     } else {
       raw[i] = {.texture = sEmptyTexture->handle, .sampler = sEmptySampler->handle};
     }
@@ -2111,7 +2165,7 @@ static GXBindGroups build_bind_groups_uncached(const ShaderInfo& info) noexcept 
   for (u32 i = 0; i < MaxTextures; ++i) {
     const auto& tex = g_gxState.textures[i];
     if (tex && tex.ref->texture && (info.sampledTextures[i] || info.sampledIndTextures[i])) {
-      bindings.textures[i] = tex.ref->texture;
+      bindings.textures[i] = minimalTextures[i] ? minimalTextures[i] : tex.ref->texture;
       bindings.samplers[i] = gfx::sampler_ref(tex.get_descriptor());
     } else {
       bindings.textures[i] = sEmptyTexture;
@@ -2127,7 +2181,7 @@ static GXBindGroups build_bind_groups_uncached(const ShaderInfo& info) noexcept 
   };
 }
 
-GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
+GXBindGroups build_bind_groups(const ShaderInfo& info, u8 simplify) noexcept {
   ZoneScoped;
 
   if (!info.sampledTextures.any() && !info.sampledIndTextures.any()) {
@@ -2140,20 +2194,22 @@ GXBindGroups build_bind_groups(const ShaderInfo& info) noexcept {
     u32 frame = 0;
     HashType hash = 0;
     TextureBindGroupCacheKey key{};
+    u8 simplify = 0;
     GXBindGroups bindGroups{};
   };
   static std::array<Entry, CacheSize> cache{};
 
   const auto key = make_texture_bind_group_cache_key(info);
-  const HashType hash = hash_texture_bind_group_cache_key(key);
+  const HashType hash = hash_texture_bind_group_cache_key(key) ^ (simplify * 0x9E3779B97F4A7C15ull);
   const u32 frame = gfx::current_frame();
   auto& entry = cache[hash & (CacheSize - 1)];
-  if (entry.valid && entry.frame == frame && entry.hash == hash && entry.key == key) {
+  if (entry.valid && entry.frame == frame && entry.hash == hash && entry.key == key && entry.simplify == simplify) {
     return entry.bindGroups;
   }
 
-  const auto bindGroups = build_bind_groups_uncached(info);
+  const auto bindGroups = build_bind_groups_uncached(info, simplify);
   entry.valid = true;
+  entry.simplify = simplify;
   entry.frame = frame;
   entry.hash = hash;
   entry.key = key;

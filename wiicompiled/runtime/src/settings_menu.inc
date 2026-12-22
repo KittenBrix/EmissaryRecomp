@@ -207,7 +207,8 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                     [](int step) { if (step == 0) OpenFolder(RuntimeConfigFile::ApplicationDataDirectory() / "texture_replacements"); }});
 }
 
-// Looks that change the game's own: the CRT filter (with Locals Mode's crowd) and the outlines around the characters.
+// Looks that change the game's own: the CRT filter (with Locals Mode's crowd), the outlines around the characters and
+// the shading of the characters.
 void FunRows(std::vector<MenuRow>& rows) {
     CrtRows(rows);
     static constexpr const char* kOutlines[] = {"OFF", "THIN", "THICK", "THICKEST"};
@@ -228,6 +229,22 @@ void FunRows(std::vector<MenuRow>& rows) {
                             aurora_set_outline_3ds_profile(next);
                         }});
     }
+    // The modes offered (RuntimeConfigFile::OfferedShading), each with its own hint.
+    struct ShadingChoice { int mode; const char* name; const char* hint; };
+    static constexpr ShadingChoice kShading[] = {
+        {0, "NORMAL", "How the characters are shaded."},
+        {1, "WIREFRAME", "Shows the characters' triangles as lines."},
+        {3, "POLYGONAL", "Faceted flat color."},
+        {4, "INVISIBLE", "Hides the characters but for their 3DS Outlines."},
+    };
+    int choice = 0;
+    while (choice < 3 && kShading[choice].mode != RuntimeConfigFile::Shading()) ++choice;
+    if (kShading[choice].mode != RuntimeConfigFile::Shading()) choice = 0;
+    rows.push_back({"Shading", kShading[choice].name, kShading[choice].hint, [choice](int step) {
+                        const int next = kShading[Cycle(choice, step, 4)].mode;
+                        RuntimeConfigFile::SetShading(next);
+                        aurora_set_shading(static_cast<uint32_t>(next));
+                    }});
 }
 
 void VolumeRow(std::vector<MenuRow>& rows, const char* label, int& percent, void (*apply)(float), bool (*save)(float)) {

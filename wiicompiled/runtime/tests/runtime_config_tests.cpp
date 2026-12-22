@@ -62,7 +62,7 @@ int main() {
         if (!Require(config.audioVolume == std::optional<float>{0.25f},
                      "audio volume after a byte order mark was not loaded")) return 1;
     }
-    for (const int profile : {0, 2, 3, 14, 16}) {
+    for (const int profile : {0, 2, 3, 14, 16, 17}) {
         std::istringstream input("[video]\noutline_3ds_profile = " + std::to_string(profile) + "\n");
         const auto config = RuntimeConfigFile::ParseConfig(input, "edge-profile.toml");
         if (!Require(config.outline3dsProfile == std::optional<int32_t>{profile}, "3DS edge profile was not loaded"))
@@ -82,6 +82,21 @@ int main() {
         std::istringstream input("[video]\nresolution_multiplier = 2\n");
         const auto config = RuntimeConfigFile::ParseConfig(input, "without-outlines.toml");
         if (!Require(!config.outlines, "older configs must not enable outlines")) return 1;
+        if (!Require(!config.shading, "older configs must not change the shading")) return 1;
+    }
+    for (const int mode : {0, 1, 2, 3, 4, 5}) {
+        std::istringstream input("[video]\nshading = " + std::to_string(mode) + "\n");
+        const auto config = RuntimeConfigFile::ParseConfig(input, "shading.toml");
+        if (!Require(config.shading == std::optional<int32_t>{mode}, "shading choice was not loaded")) return 1;
+    }
+    for (const int mode : {-1, 0, 1, 2, 3, 4, 5, 6}) {
+        const int offered = mode == 1 || mode == 3 || mode == 4 ? mode : 0;
+        if (!Require(RuntimeConfigFile::OfferedShading(mode) == offered, "a shading mode that is off was offered")) return 1;
+    }
+    for (const char* value : {"true", "1.5", "\"anime\""}) {
+        std::istringstream input(std::string("[video]\nshading = ") + value + "\n");
+        const auto config = RuntimeConfigFile::ParseConfig(input, "invalid-shading.toml");
+        if (!Require(!config.shading, "non-integer shading choice was accepted")) return 1;
     }
     return 0;
 }
