@@ -1,6 +1,9 @@
 #include "gx_internal.h"
 #include "runtime_log.h"
 
+#include <algorithm>
+#include <mutex>
+
 extern "C" {
 int g_gxFrameCount = 0;
 
@@ -31,6 +34,26 @@ void WriteGuestFloat(uint32_t addr, float value, const char* label) {
     try { Memory::WriteFloat32(addr, value); } catch (const Memory::AccessViolation& e) { LogMemoryError(RT_TAG_GX, label ? label : "GX write", e); }
 }
 
+namespace {
+// One line for each unmapped address the game hands GX, for at most kMaxLines of them. The game's data has such
+// addresses and draws with them every frame (Project+'s Subspace stage, Knuckles' grounded side special: a 256x512
+// texture at 0x09000600), and Dolphin goes on without the memory too.
+void LogUnmappedGxPointer(uint32_t addr, size_t len) {
+    constexpr size_t kMaxLines = 64;
+    static std::mutex mutex;
+    static uint32_t seen[kMaxLines];
+    static size_t count = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (count == kMaxLines || std::find(seen, seen + count, addr) != seen + count) return;
+        seen[count++] = addr;
+    }
+    const CpuContext* cpu = TryGetCpuContext();
+    RT_LOGF(RT_TAG_GX, "no memory at the guest pointer 0x%08X (length 0x%zX, lr=0x%08X); logged once\n", addr, len,
+            cpu ? cpu->lr : 0u);
+}
+}  // namespace
+
 void* GuestToHostPtr(uint32_t addr, size_t len) {
     if (addr == 0) return nullptr;
 #if defined(__APPLE__)
@@ -42,7 +65,13 @@ void* GuestToHostPtr(uint32_t addr, size_t len) {
     // GX resource identity.
     addr = CanonicalizeGxMainRamAddress(addr);
 #endif
-    try { return Memory::GetPointer(addr, len); } catch (const Memory::AccessViolation& e) { LogMemoryError(RT_TAG_GX, "GX guest pointer", e); return nullptr; }
+    if (uint8_t* const host = MemoryInline::GetPointerFast(addr, len)) return host;
+    // Asked first: GetPointer throws where there is no memory, and writes a report of the guest's state.
+    if (!Memory::Contains(addr, len)) {
+        LogUnmappedGxPointer(addr, len);
+        return nullptr;
+    }
+    return Memory::GetPointer(addr, len);
 }
 
 void WriteGuest32(uint32_t addr, uint32_t value, const char* label) {
