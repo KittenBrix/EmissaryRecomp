@@ -208,7 +208,7 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
 }
 
 // Looks that change the game's own: the CRT filter (with Locals Mode's crowd), the outlines around the characters and
-// the shading of the scene.
+// the shading of the characters.
 void FunRows(std::vector<MenuRow>& rows) {
     CrtRows(rows);
     static constexpr const char* kOutlines[] = {"OFF", "THIN", "THICK", "THICKEST"};
@@ -222,23 +222,26 @@ void FunRows(std::vector<MenuRow>& rows) {
     if (outlines != 0) {
         const int profile = RuntimeConfigFile::Outline3dsProfile();
         rows.push_back({"3DS Outline Profile", aurora_get_outline_3ds_profile_name(profile),
-                        "Color, blending and distance response from the selected 3DS stage profile. Minimal (made for Minimal and "
-                        "Anime shading) draws each edge in a darker shade of the color under it.",
+                        "Color, blending and distance response from the selected 3DS stage profile.",
                         [profile](int step) {
                             const int next = Cycle(profile, step, aurora_get_outline_3ds_profile_count());
                             RuntimeConfigFile::SetOutline3dsProfile(next);
                             aurora_set_outline_3ds_profile(next);
                         }});
     }
-    static constexpr const char* kShading[] = {"Normal", "Wireframe", "Anime", "Polygonal", "Invisible", "Minimal"};
-    const int shading = RuntimeConfigFile::Shading();
-    rows.push_back({"Shading", kShading[shading],
-                    "How the characters are shaded; stages and backgrounds always look as the game draws them. Normal as the game "
-                    "draws it, Wireframe shows their triangles as lines, Anime is cel shading with lines where colors meet (pairs "
-                    "well with 3DS Outlines), Polygonal is faceted flat color, Invisible hides them but for their 3DS Outline, "
-                    "Minimal is flat vector art.",
-                    [shading](int step) {
-                        const int next = Cycle(shading, step, 6);
+    // The modes offered (RuntimeConfigFile::OfferedShading), each with its own hint.
+    struct ShadingChoice { int mode; const char* name; const char* hint; };
+    static constexpr ShadingChoice kShading[] = {
+        {0, "NORMAL", "How the characters are shaded."},
+        {1, "WIREFRAME", "Shows the characters' triangles as lines."},
+        {3, "POLYGONAL", "Faceted flat color."},
+        {4, "INVISIBLE", "Hides the characters but for their 3DS Outlines."},
+    };
+    int choice = 0;
+    while (choice < 3 && kShading[choice].mode != RuntimeConfigFile::Shading()) ++choice;
+    if (kShading[choice].mode != RuntimeConfigFile::Shading()) choice = 0;
+    rows.push_back({"Shading", kShading[choice].name, kShading[choice].hint, [choice](int step) {
+                        const int next = kShading[Cycle(choice, step, 4)].mode;
                         RuntimeConfigFile::SetShading(next);
                         aurora_set_shading(static_cast<uint32_t>(next));
                     }});

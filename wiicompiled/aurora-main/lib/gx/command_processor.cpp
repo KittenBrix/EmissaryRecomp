@@ -2547,7 +2547,7 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
       }
       if (g_gxState.outline.flatMaterial && gfx::outline::three_ds_on() && !entry.state.flatHullRef &&
           entry.state.hullRef) {
-        if (const auto flat = gfx::outline::pipeline_config(entry.config, true, 2))
+        if (const auto flat = gfx::outline::pipeline_config(entry.config, true, 2, true))
           entry.state.flatHullRef = gfx::pipeline_ref(*flat);
       }
     return entry.state;
@@ -2577,7 +2577,7 @@ static const CachedPipelineState& cached_pipeline_state(const PipelineConfig& co
       entry.state.metalHullRef = gfx::pipeline_ref(*metal);
   }
   if (g_gxState.outline.flatMaterial && gfx::outline::three_ds_on() && entry.state.hullRef) {
-    if (const auto flat = gfx::outline::pipeline_config(config, true, 2))
+    if (const auto flat = gfx::outline::pipeline_config(config, true, 2, true))
       entry.state.flatHullRef = gfx::pipeline_ref(*flat);
   }
   entry.state.bodyRef = outline_body_pipeline(config);

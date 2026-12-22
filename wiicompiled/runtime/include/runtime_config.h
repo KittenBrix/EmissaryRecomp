@@ -822,7 +822,6 @@ inline bool SetOutlines(int32_t value) {
     return WriteSetting("video", "outlines", std::to_string(value));
 }
 inline bool SetShading(int32_t value) {
-    value = std::clamp<int32_t>(value, 0, 5);
     Mutable().shading = value;
     return WriteSetting("video", "shading", std::to_string(value));
 }
@@ -1268,9 +1267,12 @@ inline int32_t Outline3dsProfile() { return std::clamp<int32_t>(Get().outline3ds
 // Experimental Smash-for-3DS outlines. Off by default; changing the choice takes effect immediately.
 inline int32_t Outlines(int32_t fallback = 0) { return std::clamp<int32_t>(Get().outlines.value_or(fallback), 0, 3); }
 
-// Normal, Wireframe, Anime (cel shading), Polygonal, Invisible or Minimal. Normal by default; changing the choice takes
-// effect immediately.
-inline int32_t Shading() { return std::clamp<int32_t>(Get().shading.value_or(0), 0, 5); }
+// Normal, Wireframe, Polygonal or Invisible. Normal by default; changing the choice takes effect immediately.
+// Anime (2) and Minimal (5) are off, and one saved reads as Normal: choosing one simplifies every loaded texture on the
+// game's thread (4 to 6 s on an RTX 4070, in a match too, where the other player leaves after 10 s), and their palettes
+// change costume colours.
+inline int32_t OfferedShading(int32_t value) { return value == 1 || value == 3 || value == 4 ? value : 0; }
+inline int32_t Shading() { return OfferedShading(Get().shading.value_or(0)); }
 
 inline bool DisableCopyFilter(bool fallback = true) {
     return Get().disableCopyFilter.value_or(fallback);

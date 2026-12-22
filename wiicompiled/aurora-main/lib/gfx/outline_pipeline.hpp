@@ -11,7 +11,7 @@ inline bool opaque_draw(const PipelineConfig& config) noexcept {
 
 // Geometry eligibility is separate from fighter ownership, which is recorded on each draw.
 inline std::optional<PipelineConfig> pipeline_config(const PipelineConfig& config, bool threeDS = false,
-                                                      uint32_t edgeMode = 0) {
+                                                      uint32_t edgeMode = 0, bool flatMaterial = false) {
   const auto& shader = config.shaderConfig;
   if (shader.lineMode != 0 || (!threeDS && shader.attrs[GX_VA_PNMTXIDX].attrType == GX_NONE) ||
       shader.attrs[GX_VA_NRM].attrType == GX_NONE || shader.zTexture != 0 || config.cullMode == GX_CULL_ALL ||
@@ -46,7 +46,8 @@ inline std::optional<PipelineConfig> pipeline_config(const PipelineConfig& confi
     hull.dstAlpha = UINT32_MAX;
   }
   hull.cullMode = config.cullMode == GX_CULL_FRONT ? GX_CULL_BACK : GX_CULL_FRONT;
-  if (threeDS && config.cullMode == GX_CULL_NONE) {
+  // Mr. Game & Watch (flatMaterial) is all double-sided sheets: a double-sided shell speckles his pale border.
+  if (threeDS && config.cullMode == GX_CULL_NONE && !flatMaterial) {
     hull.cullMode = GX_CULL_NONE;
     hull.shaderConfig.doubleSidedHull = 1;
   }

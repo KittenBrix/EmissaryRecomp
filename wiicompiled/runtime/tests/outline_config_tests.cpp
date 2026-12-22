@@ -24,11 +24,19 @@ int main() {
         const auto hull = aurora::gfx::outline::pipeline_config(model, true);
         if (!check(hull.has_value() && hull->shaderConfig.outlineHull == 2 && hull->depthFunc == GX_LEQUAL &&
                        hull->blendFacSrc == GX_BL_DSTCLR && hull->blendFacDst == GX_BL_ZERO &&
-                       hull->cullMode == (cull == GX_CULL_FRONT ? GX_CULL_BACK : GX_CULL_FRONT),
-                   "opaque skinned model did not get the opposite-cull shell"))
+                       hull->cullMode == (cull == GX_CULL_NONE    ? GX_CULL_NONE
+                                          : cull == GX_CULL_FRONT ? GX_CULL_BACK
+                                                                  : GX_CULL_FRONT) &&
+                       hull->shaderConfig.doubleSidedHull == (cull == GX_CULL_NONE),
+                   "opaque skinned model did not get the opposite-cull shell (a double-sided one, an unculled one)"))
             return 1;
         if (!check(!model.shaderConfig.outlineHull && model.cullMode == cull,
                    "shell selection modified the game's original draw")) return 1;
+        const auto flat = aurora::gfx::outline::pipeline_config(model, true, 2, true);
+        if (!check(flat.has_value() && !flat->shaderConfig.doubleSidedHull &&
+                       flat->cullMode == (cull == GX_CULL_FRONT ? GX_CULL_BACK : GX_CULL_FRONT),
+                   "a flat-material model (Mr. Game & Watch) got a double-sided shell"))
+            return 1;
     }
     for (int reason = 1; reason < 6; ++reason) {
         auto excluded = model;

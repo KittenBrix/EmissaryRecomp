@@ -1957,16 +1957,16 @@ std::atomic<u8> g_shadingMode{static_cast<u8>(ShadingMode::Normal)};
 // know: the draw picks its invisible pipeline (command_processor's settle_invisible_pipelines).
 ShadingMode shading_for_draw(const ShaderConfig& config) noexcept {
   const auto mode = static_cast<ShadingMode>(g_shadingMode.load(std::memory_order_relaxed));
+  // Every mode is the characters' alone, Wireframe too: stages, backgrounds and items keep the game's own lighting and
+  // textures (Minimal's unlit flat colours washed a stage out). A character's draws are marked: fighter_outline.cpp
+  // marks them under any mode but Normal, outlines on or off.
+  if (mode != ShadingMode::Normal && !g_gxState.outline.character)
+    return ShadingMode::Normal;
   if (mode == ShadingMode::Wireframe)
     return config.lineMode == 0 && config.attrs[GX_VA_NRM].attrType != GX_NONE &&
                    g_gxState.projType == GX_PERSPECTIVE
                ? mode
                : ShadingMode::Normal;
-  // Every mode is the characters' alone: stages, backgrounds and items keep the game's own lighting and textures
-  // (Minimal's unlit flat colours washed a stage out). A character's draws are marked: fighter_outline.cpp marks them
-  // under any mode but Normal, outlines on or off.
-  if (mode != ShadingMode::Normal && !g_gxState.outline.character)
-    return ShadingMode::Normal;
   if (mode == ShadingMode::Anime || mode == ShadingMode::Polygonal || mode == ShadingMode::Minimal) {
     for (u8 i = GX_COLOR0; i <= GX_COLOR1; ++i) {
       const auto& cc = config.colorChannels[i];
