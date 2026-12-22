@@ -2426,6 +2426,150 @@ void WINDOWS_JoystickDetect(void)
 #endif
 ]==])
 
+  # GameCube adapter: waited for while another program has it. The adapter answers one program at a time (WinUSB, and
+  # libusb's claim elsewhere), and SDL opened a device only when it first saw it: with Brawl Online's launcher in
+  # controller mode, or Dolphin, still holding the adapter then, the game had no GameCube controllers until it was
+  # started again or the adapter plugged in again. Now a thread tries it once a second (its open lists the USB devices,
+  # ~40 ms, too long for the thread that pumps events) and the next update takes the opened device. The thread is there
+  # only while an adapter is waited for. Dolphin does the same every 500 ms.
+  set(_hj "${sdl_source_dir}/src/joystick/hidapi/SDL_hidapijoystick.c")
+  _aurora_sdl3_replace("${_hj}" "GameCube adapter waited for (thread)"
+[==[static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed) SDL_NO_THREAD_SAFETY_ANALYSIS // We unlock]==]
+[==[/* WiiCompiled (AuroraSDL3Patches.cmake): a GameCube adapter another program has is tried again until it is free. */
+#ifdef SDL_JOYSTICK_HIDAPI_GAMECUBE
+#define HIDAPI_WAIT_RETRY_MS 1000
+static struct
+{
+    SDL_Thread *thread;
+    SDL_Semaphore *quit;
+    char *path;
+    SDL_hid_device *dev; /* read once the thread has ended */
+} s_wait; /* joysticks locked */
+
+static int SDLCALL HIDAPI_WaitThread(void *unused)
+{
+    while (!SDL_WaitSemaphoreTimeout(s_wait.quit, HIDAPI_WAIT_RETRY_MS)) {
+        s_wait.dev = SDL_hid_open_path(s_wait.path);
+        if (s_wait.dev) {
+            break;
+        }
+    }
+    return 0;
+}
+
+/* Ends the wait (an open in progress is waited for), and closes a device it got that nothing took. */
+static void HIDAPI_StopWaiting(void)
+{
+    if (s_wait.thread) {
+        SDL_SignalSemaphore(s_wait.quit);
+        SDL_WaitThread(s_wait.thread, NULL);
+        SDL_DestroySemaphore(s_wait.quit);
+        SDL_free(s_wait.path);
+        if (s_wait.dev) {
+            SDL_hid_close(s_wait.dev);
+        }
+        SDL_zero(s_wait);
+    }
+}
+
+/* The device the wait opened for this path, else NULL. */
+static SDL_hid_device *HIDAPI_TakeWaited(const char *path)
+{
+    SDL_hid_device *dev = NULL;
+    if (s_wait.thread && SDL_GetThreadState(s_wait.thread) == SDL_THREAD_COMPLETE && SDL_strcmp(s_wait.path, path) == 0) {
+        dev = s_wait.dev;
+        s_wait.dev = NULL;
+        HIDAPI_StopWaiting();
+    }
+    return dev;
+}
+
+static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed);
+
+/* Every update: starts a wait for an adapter that could not be opened, sets up the one a wait opened. */
+static void HIDAPI_UpdateWaiting(void)
+{
+    SDL_HIDAPI_Device *device;
+    bool removed;
+
+    for (device = SDL_HIDAPI_devices; device; device = device->next) {
+        if (!device->dev && !device->driver && !device->broken && SDL_HIDAPI_DriverGameCube.enabled &&
+            SDL_HIDAPI_DriverGameCube.IsSupportedDevice(device, device->name, device->type, device->vendor_id, device->product_id, device->version, device->interface_number, device->interface_class, device->interface_subclass, device->interface_protocol)) {
+            break;
+        }
+    }
+    if (s_wait.thread) {
+        const bool same = device && SDL_strcmp(s_wait.path, device->path) == 0;
+        if (SDL_GetThreadState(s_wait.thread) != SDL_THREAD_COMPLETE) {
+            if (!same) {
+                SDL_SignalSemaphore(s_wait.quit); /* unplugged meanwhile */
+            }
+            return;
+        }
+        if (same) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "GameCube adapter: free now, opened");
+            HIDAPI_SetupDeviceDriver(device, &removed);
+        }
+        HIDAPI_StopWaiting();
+    } else if (device && HIDAPI_GetDeviceDriver(device)) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "GameCube adapter: could not be opened (another program has it?), tried again every second");
+        s_wait.path = SDL_strdup(device->path);
+        s_wait.quit = SDL_CreateSemaphore(0);
+        if (s_wait.path && s_wait.quit) {
+            s_wait.thread = SDL_CreateThread(HIDAPI_WaitThread, "SDL adapter wait", NULL);
+        }
+        if (!s_wait.thread) {
+            SDL_DestroySemaphore(s_wait.quit);
+            SDL_free(s_wait.path);
+            SDL_zero(s_wait);
+        }
+    }
+}
+#endif // SDL_JOYSTICK_HIDAPI_GAMECUBE
+
+static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed) SDL_NO_THREAD_SAFETY_ANALYSIS // We unlock]==])
+  _aurora_sdl3_replace("${_hj}" "GameCube adapter waited for (opened device taken)"
+[==[            // Wait a little bit for the device to initialize
+            SDL_Delay(10);
+
+            dev = SDL_hid_open_path(device->path);
+
+            if (dev == NULL) {]==]
+[==[#ifdef SDL_JOYSTICK_HIDAPI_GAMECUBE
+            dev = HIDAPI_TakeWaited(device->path); /* WiiCompiled */
+#else
+            dev = NULL;
+#endif
+            if (dev == NULL) {
+                // Wait a little bit for the device to initialize
+                SDL_Delay(10);
+
+                dev = SDL_hid_open_path(device->path);
+            }
+
+            if (dev == NULL) {]==])
+  _aurora_sdl3_replace("${_hj}" "GameCube adapter waited for (update)"
+[==[    // Prepare the existing device list
+    if (HIDAPI_StartUpdatingDevices()) {
+        for (device = SDL_HIDAPI_devices; device; device = device->next) {]==]
+[==[    // Prepare the existing device list
+    if (HIDAPI_StartUpdatingDevices()) {
+#ifdef SDL_JOYSTICK_HIDAPI_GAMECUBE
+        HIDAPI_UpdateWaiting(); /* WiiCompiled */
+#endif
+        for (device = SDL_HIDAPI_devices; device; device = device->next) {]==])
+  _aurora_sdl3_replace("${_hj}" "GameCube adapter waited for (quit)"
+[==[    SDL_HIDAPI_QuitRumble();
+
+    while (SDL_HIDAPI_devices) {]==]
+[==[    SDL_HIDAPI_QuitRumble();
+
+#ifdef SDL_JOYSTICK_HIDAPI_GAMECUBE
+    HIDAPI_StopWaiting(); /* WiiCompiled */
+#endif
+
+    while (SDL_HIDAPI_devices) {]==])
+
   # The haptic subsystem's DirectInput (aurora initializes it with the joysticks) lists the force feedback devices
   # with DirectInput too, right after the joysticks' first detection: while that detection's DirectInput list is still
   # to come, it would wait for the same device (dinput8's lock) as long as the window did before. It starts without
