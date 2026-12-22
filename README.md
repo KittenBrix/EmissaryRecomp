@@ -126,7 +126,7 @@ sudo apt install cmake python3 git clang lld ninja-build build-essential pkg-con
   libdrm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libusb-1.0-0-dev libibus-1.0-dev
 ```
 
-On macOS (Apple silicon), install Xcode's command line tools and the build tools:
+On macOS (Apple silicon), install Xcode's command line tools and, with [Homebrew](https://brew.sh), the build tools:
 
 ```sh
 xcode-select --install
@@ -220,17 +220,17 @@ The translator's tests are described in [`wiicompiled/translator/tests/README.md
 `tools\build-brawl.ps1 -Disc <image>` (or `-Game <extracted disc>`, default `Disc\DATA`) builds the Windows release
 into `Play\` (`-OldCpu` adds the build for processors without AVX2). The release (`Brawl Recompiled.exe` plus a
 hidden `engine\` folder) is made by `tools\build-launcher.ps1` (the launcher, Windows and Linux) and
-`tools\package-brawl.ps1 -Zip`; `tools/package-linux.sh` makes the Linux download from a `build.cmake` build on Linux,
-and `tools/release-macos.sh` makes the macOS program as `Emissary.app` on an Apple silicon Mac.
+`tools\package-brawl.ps1 -Zip`; `tools/package-linux.sh` makes the Linux download from a `build.cmake` build on Linux.
 
 ### Brawl Online releases
 
 With `-DBRAWL_ONLINE=lock`, `build.cmake` links Brawl Online's online core at the commit `brawl_online.lock` pins
 (`off`, the default, builds the game on its own; a path uses a brawlonline.net checkout), and `tools\build-brawl.ps1`
-builds that way by default (`-BrawlOnline off` for the standalone game). The release assets
+builds that way by default (`-BrawlOnline off` for the standalone game). The releases Brawl Online's launcher installs
 (`EmissaryRecomp-<tag>-Windows.zip`, `EmissaryRecomp-<tag>-Linux.tar.gz`, `EmissaryRecomp-<tag>-macOS.tar.gz` and
 `manifest.json`, versioned by `VERSION`) are made by `tools/release.py`, locally or by the Release workflow on a
-maintainer's tag; their layout, the manifest and the build machines are in [`docs/releases.md`](docs/releases.md).
+maintainer's tag (the macOS program, `Emissary.app`, by `tools/release-macos.sh` on an Apple silicon Mac); their
+layout, the manifest, the build machines and the CI runner are in [`docs/releases.md`](docs/releases.md).
 
 | Folder | What it is |
 |---|---|
