@@ -309,6 +309,11 @@ if (AURORA_ENABLE_GX)
     # Again on a source fetched before the patch changed (a kept build folder): the script skips what is done.
     execute_process(COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/imgui-sdlgpu3-transfer-buffer.cmake"
                     WORKING_DIRECTORY "${imgui_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+    if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+      # DIAG (temporary): the backend's atlas textures in the log (the script's comment).
+      execute_process(COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/imgui-sdlgpu3-diag.cmake"
+                      WORKING_DIRECTORY "${imgui_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+    endif ()
 
     add_library(imgui STATIC
       ${imgui_SOURCE_DIR}/imgui.cpp
