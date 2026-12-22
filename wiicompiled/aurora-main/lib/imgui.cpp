@@ -21,6 +21,15 @@
 #include "backends/imgui_impl_sdlrenderer3.h"
 #include "aurora/profiling.hpp"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#define AURORA_IMGUI_DIAG 1
+#else
+#define AURORA_IMGUI_DIAG 0
+#endif
+
 namespace aurora::imgui {
 static Module Log("aurora::imgui");
 static float g_scale;
@@ -95,6 +104,62 @@ static gpu::Texture make_gpu_texture(const GpuTexture& entry) noexcept {
   return texture;
 }
 
+// DIAG (iOS only, temporary): an iPad 9 (A13, iPadOS 17) shows ImGui's font atlas full screen where Emissary's menu
+// images draw (its settings' night sky), and no other device does. Each image's middle row is read back from the GPU
+// once made (which also waits for its upload), and the first frame each texture is bound in is logged with its
+// handle, so the log says whether an image held its pixels and which handle each draw used. Remove once found.
+#if AURORA_IMGUI_DIAG
+static void diag_verify_image(const GpuTexture& entry, size_t id) noexcept {
+  if (!entry.texture) {
+    Log.warn("DIAG image #{} {}x{}: no texture", id, entry.width, entry.height);
+    return;
+  }
+  const uint32_t row = entry.height / 2, bytes = entry.width * 4;
+  auto staging = gpu::create_transfer_buffer(false, bytes);
+  if (!staging) return;
+  gpu::Encoder enc;
+  gpu::download_from_texture(enc, *entry.texture, 0, row, entry.width, 1, *staging, 0);
+  SDL_GPUFence* fence = enc.submit_with_fence();
+  if (fence == nullptr) {
+    Log.warn("DIAG image #{}: readback not submitted", id);
+    return;
+  }
+  SDL_WaitForGPUFences(gpu::g_device, true, &fence, 1);
+  SDL_ReleaseGPUFence(gpu::g_device, fence);
+  const auto* got = static_cast<const uint8_t*>(SDL_MapGPUTransferBuffer(gpu::g_device, staging->handle, false));
+  if (got == nullptr) {
+    Log.warn("DIAG image #{}: readback map failed", id);
+    return;
+  }
+  const uint8_t* want = entry.rgba.data() + size_t{row} * bytes;
+  uint32_t bad = 0, first = UINT32_MAX;
+  for (uint32_t i = 0; i < bytes; ++i)
+    if (got[i] != want[i]) { ++bad; if (first == UINT32_MAX) first = i / 4 * 4; }
+  if (bad == 0) {
+    Log.info("DIAG image #{} {}x{} handle {}: readback OK", id, entry.width, entry.height,
+             static_cast<const void*>(entry.texture->handle));
+  } else {
+    Log.warn("DIAG image #{} {}x{} handle {}: readback MISMATCH, {} of {} bytes; at x={} got {} {} {} {} want {} {} {} {}",
+             id, entry.width, entry.height, static_cast<const void*>(entry.texture->handle), bad, bytes, first / 4,
+             got[first], got[first + 1], got[first + 2], got[first + 3], want[first], want[first + 1], want[first + 2],
+             want[first + 3]);
+  }
+  SDL_UnmapGPUTransferBuffer(gpu::g_device, staging->handle);
+}
+
+static void diag_note_binding(const char* kind, uintptr_t id, uintptr_t handle, uint32_t elems) noexcept {
+  static std::vector<std::pair<uintptr_t, uintptr_t>> seen;
+  for (const auto& p : seen)
+    if (p.first == id && p.second == handle) return;
+  seen.emplace_back(id, handle);
+  Log.info("DIAG first draw with {} {} -> handle {:#x} ({} indices, frame {})", kind, id, handle, elems,
+           ImGui::GetFrameCount());
+}
+#else
+static void diag_verify_image(const GpuTexture&, size_t) noexcept {}
+static void diag_note_binding(const char*, uintptr_t, uintptr_t, uint32_t) noexcept {}
+#endif
+
 // Our IDs (1 + index) in this frame's draw lists, as the textures' handles; an image whose texture failed draws
 // nothing rather than reading a handle that isn't one. So does an image with no texture at all (ID 0), which the
 // backend would bind as a NULL texture.
@@ -104,7 +169,12 @@ static void resolve_texture_ids(ImDrawData* data) noexcept {
   }
   for (ImDrawList* list : data->CmdLists) {
     for (ImDrawCmd& cmd : list->CmdBuffer) {
-      if (cmd.TexRef._TexData != nullptr || cmd.UserCallback != nullptr) {
+      if (cmd.UserCallback != nullptr) {
+        continue;
+      }
+      if (cmd.TexRef._TexData != nullptr) {
+        diag_note_binding("atlas uid", static_cast<uintptr_t>(cmd.TexRef._TexData->UniqueID),
+                          static_cast<uintptr_t>(cmd.TexRef._TexData->TexID), cmd.ElemCount);
         continue;
       }
       const auto id = static_cast<uintptr_t>(cmd.TexRef._TexID);
@@ -118,6 +188,7 @@ static void resolve_texture_ids(ImDrawData* data) noexcept {
       const auto& texture = g_gpuTextures[id - 1]->texture;
       if (texture) {
         cmd.TexRef._TexID = static_cast<ImTextureID>(reinterpret_cast<intptr_t>(texture->handle));
+        diag_note_binding("image #", id, reinterpret_cast<uintptr_t>(texture->handle), cmd.ElemCount);
       } else {
         cmd.ElemCount = 0;
       }
@@ -381,6 +452,7 @@ ImTextureID add_texture(uint32_t width, uint32_t height, const uint8_t* data) no
   // makes the texture on the new device. Returning 0 left the menus with an image ImGui drew as a NULL texture once
   // the device was back (found testing Brawl Online bug report #467).
   entry->texture = make_gpu_texture(*entry);
+  diag_verify_image(*entry, g_gpuTextures.size() + 1);
   g_gpuTextures.push_back(std::move(entry));
   return static_cast<ImTextureID>(g_gpuTextures.size());
 }

@@ -651,7 +651,8 @@ void CoreStart(const char* user_dir, const char* replay_comm) {
     Online::GameBridge::Reset();
     // What this game plays back (a spectated game, a replay): every game's own comm file. Before, a second iOS game
     // in the same app never read its file, so spectating again showed the menus and no match. A game that plays
-    // nothing back stops following the last one's.
+    // nothing back stops following the last one's. On iOS either one also forgets the last one's queue (tools/ios/
+    // brawl-online-core-ios.patch, ReplayPlayback's ForgetRequest): unranked after spectating showed the spectated match.
     if (replay_comm && *replay_comm) Gprb::Replay::Playback::SetCommFile(replay_comm);
     else if (again && Gprb::Replay::Playback::Following()) Gprb::Replay::Playback::SetCommFile("");
     if (!again) B::CoreHarnessStart();

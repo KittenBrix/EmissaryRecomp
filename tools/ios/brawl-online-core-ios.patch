@@ -557,3 +557,57 @@ index 29ac8b2..1ec6121 100644
  #define CIFACE_USE_OSX
  #endif
  #if defined(HAVE_LIBEVDEV) && defined(HAVE_LIBUDEV)
+diff --git a/dolphin/Source/Core/Core/Rollback/ReplayPlayback.cpp b/dolphin/Source/Core/Core/Rollback/ReplayPlayback.cpp
+index 82aeb92..3c7ac7f 100644
+--- a/dolphin/Source/Core/Core/Rollback/ReplayPlayback.cpp
++++ b/dolphin/Source/Core/Core/Rollback/ReplayPlayback.cpp
+@@ -1485,10 +1485,49 @@ void EnsureThread()
+ }
+ }  // namespace
+ 
++// The last comm file's request and where it was, gone (under s_mutex). iOS (EmissaryRecomp) plays one game after
++// another in the same process: a spectated stream's queue was still here when an unranked game started after it,
++// and the loop, started again for that game, armed the stream's next file ("replay 2 of 2" from User/Spectate): the
++// player was shown the spectated match instead of their own.
++static void ForgetRequest()
++{
++  s_request = {};
++  s_index = 0;
++  s_armed = false;
++  s_armed_serial = 0;
++  s_armed_path.clear();
++  s_state = "idle";
++  s_error.clear();
++  s_needs_play_anyway = false;
++  s_wait_boot = false;
++  s_last_status.clear();
++  s_mirror_size = 0;
++  s_mirror_hold = true;
++  s_mirror_cut = false;
++  s_mirror_pending = false;
++  s_mirror_started = false;
++  s_close_at.reset();
++  s_close_controls = 0;
++  s_close_cancelled = false;
++  s_close_saved = false;
++  s_wait_index = SIZE_MAX;
++  s_wait_cut_since.reset();
++  s_clip_applied = false;
++  s_seek_from = -1;
++  s_mark_picks = 0;
++  s_marks.clear();
++  s_next_at.reset();
++  s_next_cancelled = false;
++  s_next_go = false;
++  s_clip_mode = false;
++}
++
+ void SetCommFile(const std::string& path)
+ {
+   {
+     std::lock_guard lk(s_mutex);
++    // (Each game follows its own file, or none: the loop is stopped between games, Shutdown.)
++    ForgetRequest();
+     s_comm_path = path;
+   }
+   s_following = !path.empty();
