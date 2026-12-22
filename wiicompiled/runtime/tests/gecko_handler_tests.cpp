@@ -183,7 +183,7 @@ struct Mut {  // words or bytes of the list (or elsewhere) the game or a C0 body
 };
 
 struct Step {
-    enum Kind { Pass, Write, WriteBytes, Save, Restore, Unmarked, WatchOn, WatchOff } kind = Pass;
+    enum Kind { Pass, Write, WriteBytes, Save, Restore, Unmarked, Untold, WatchOn, WatchOff } kind = Pass;
     uint32_t addr = 0, value = 0, size = 0;
     vector<uint8_t> bytes;
     int slot = 0;
@@ -790,9 +790,13 @@ void WatchSave(Watch& w, int slot) {
 
 void WatchRestore(Watch& w, int slot) {
     const Snap& s = w.snaps.at(slot);
-    BrawlDirtyMemory::MarksRestored(s.seq);
+    static uint32_t restores = 0;
+    const bool useRestoring = (++restores & 1u) != 0;
+    if (useRestoring) BrawlDirtyMemory::MarksRestoring(s.seq);
+    else BrawlDirtyMemory::MarksRestored(s.seq);
     w.ww->Capture(w.total, Jobs());
     for (size_t i = 0; i < w.pages.size(); ++i) std::memcpy(Host(w.pages[i], 0x10000), s.bytes.data() + i * 0x10000, 0x10000);
+    if (useRestoring) BrawlDirtyMemory::MarksRestoreWritten();
 }
 
 void ResetUniverse() {
@@ -924,6 +928,9 @@ RunOut RunScenario(const Scenario& sc, EngineKind engine, int stopAtPass = -1, D
         case Step::Unmarked:
             std::memcpy(Host(st.addr, static_cast<uint32_t>(st.bytes.size())), st.bytes.data(), st.bytes.size());
             BrawlDirtyMemory::MarksCleared();
+            break;
+        case Step::Untold:
+            std::memcpy(Host(st.addr, static_cast<uint32_t>(st.bytes.size())), st.bytes.data(), st.bytes.size());
             break;
         case Step::WatchOff:
             watch.ww.reset();
@@ -2316,6 +2323,40 @@ int SelfCheck() {
     return bad;
 }
 
+// The plan's verify mode must report an extent it trusted although its memory changed: a store target changed with
+// neither a mark nor a new epoch, which no real writer may do. The interpretation that follows a replay writes the target
+// again, so only the compare before it can tell. (True when verify mode is off: nothing to check.)
+bool VerifySeesUntoldChange() {
+    const char* verify = std::getenv("BRAWL_GECKO_PLAN_VERIFY");
+    if (verify == nullptr || verify[0] == '\0' || verify[0] == '0') return true;
+#if MKW_LEAN_MEMORY && MKW_LEAN_DIRTY_MARKS
+    Rng g(31337);
+    Gen gen;
+    BaseImage(gen.sc, g, kListA);
+    HWrites(gen, g);
+    Scenario s = gen.Finish("writes/untold");
+    Put32(s, kListPtr, gen.base);
+    AddScript(s, g, 40, kStackTop, false);
+    const auto mismatches = [&] {
+        const Counters b = ReadCounters();
+        RunScenario(s, EngineKind::Plan);
+        return ReadCounters().v[kVerifyMismatch] - b.v[kVerifyMismatch];
+    };
+    const uint64_t clean = mismatches();
+    Step untold{};
+    untold.kind = Step::Untold;
+    untold.addr = 0x80400200;  // written once a pass, with the same value: its marks stay clear and it is trusted
+    untold.bytes = {1, 2, 3, 4};
+    s.steps.insert(s.steps.end() - 1, untold);
+    const uint64_t changed = mismatches();
+    std::printf("gecko handler: verify mode: %llu mismatches undisturbed, %llu with a change it was not told of\n",
+                (unsigned long long)clean, (unsigned long long)changed);
+    return clean == 0 && changed != 0;
+#else
+    return true;
+#endif
+}
+
 int Main() {
     const auto start = std::chrono::steady_clock::now();
     Memory::Init(Memory::Config::WiiDefaults());
@@ -2418,6 +2459,10 @@ int Main() {
         }
         if (g_totals.c[0].v[kVerifyMismatch] + g_totals.c[1].v[kVerifyMismatch] != 0) {
             std::fprintf(stderr, "FAIL: the plan's verify mode found mismatches\n");
+            ++bad;
+        }
+        if (!VerifySeesUntoldChange()) {
+            std::fprintf(stderr, "FAIL: the plan's verify mode missed a change it was not told of\n");
             ++bad;
         }
     }
