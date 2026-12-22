@@ -1271,7 +1271,14 @@ extern "C" void DVDInit_HLE()
         haveId = static_cast<bool>(boot.read(reinterpret_cast<char*>(id), sizeof(id)));
     }
     if (haveId) {
-        // The build runs the image's own main.dol (revision 1 or 2), so expose its ID unchanged.
+        // Brawl revision 2 is revision 1 with this byte and the operand of main.dol's revision check (li r7 at
+        // 0x8001BC9C) changed, and the game shows "Please insert the ... Game Disc." unless they agree. The code is
+        // the build's, translated from either revision (releases: revision 1), whatever disc is played: the ID gets
+        // the revision that code asks for, so any build plays either disc.
+        if (std::memcmp(id, "RSBE01", 6) == 0 && (id[7] == 1 || id[7] == 2)) {
+            const uint8_t built = Memory::Read8(0x8001BC9Fu);
+            if (built == 1 || built == 2) id[7] = built;
+        }
         for (uint32_t i = 0; i < sizeof(id); ++i) Memory::Write8(diskHeader + i, id[i]);
     }
     Memory::Write32(diskHeader + 0x00, CurrentDiscGameCode());
