@@ -14,7 +14,6 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = '8.0.425'
-MODULE_COUNT = 126
 # Keyed by .NET runtime identifier; Windows ships the SDK as a .zip, Linux and macOS as a .tar.gz.
 SDK_HASHES = {
     'linux-x64': '934b8060a7190e5909ad1fd0785db542f487b3bbf6cdd14826b02095fdd0d0394298b1634085eff302928fccc33f7c1a7253e9b87df555fc36fce819bcd2e798',
@@ -155,6 +154,19 @@ def brawl_online_args(args):
     return [f'-DBRAWL_ONLINE_ROOT={core.as_posix()}', f'-DBRAWL_ONLINE_APP_VERSION={app_version}']
 
 
+def damaged_code(game, decomp):
+    """The code modules (files/module/*.rel) in `game` that are missing or aren't the retail ones, by the SHA-1s in the
+    decompilation's config. An image with blocks left out reads as zeros there, so extracting it succeeds; nothing
+    later would notice in most modules (recomp.yml pins only the DOL and the modules linked into it)."""
+    config = (decomp / 'config/RSBE01_02/config.yml').read_text()
+    known = re.findall(r'object: files/module/(\S+)\s+hash: ([0-9a-f]{40})', config)
+    if not known:
+        raise RuntimeError(f'{decomp}: no module hashes in config/RSBE01_02/config.yml')
+    paths = [(game / 'files/module' / name, digest) for name, digest in known]
+    return [path.name for path, digest in paths
+            if not path.is_file() or hashlib.sha1(path.read_bytes()).hexdigest() != digest]
+
+
 def extract_code_tool(cmake, work, build, jobs):
     """Build the small image-code extractor linked against the runtime's DiscImage reader."""
     tool_build = build / 'disc-tool'
@@ -181,10 +193,14 @@ def extract_code(image, cmake, work, build, jobs):
     status = image.stat()
     with image.open('rb') as stream:
         sample = stream.read(1 << 20)
+        if sample[:4] == b'\x01\xc0\x0b\xb1':  # the extractor has no zlib (the game does, from aurora)
+            raise RuntimeError(f"{image} is a GCZ image. The built game plays those, but the build can't take the "
+                               f'code out of one: convert it to RVZ or ISO in Dolphin (right-click the game, Convert '
+                               f'File).')
         stream.seek(max(0, status.st_size - (1 << 20)))
         sample += stream.read(1 << 20)
     siblings = []
-    if image.suffix == '.wbfs':
+    if image.suffix.lower() == '.wbfs':
         for index in range(1, 100):
             part = image.with_suffix(f'.wbf{index}')
             if not part.exists():
@@ -192,8 +208,7 @@ def extract_code(image, cmake, work, build, jobs):
             siblings.append([part.stat().st_size, part.stat().st_mtime_ns])
     identity = json.dumps([str(image), status.st_size, status.st_mtime_ns, siblings,
                            hashlib.sha256(sample).hexdigest()])
-    if stamp.exists() and stamp.read_text() == identity and (inputs / 'sys/main.dol').is_file() and (
-            inputs / 'files/module').is_dir() and len(list((inputs / 'files/module').glob('*.rel'))) == MODULE_COUNT:
+    if stamp.exists() and stamp.read_text() == identity and (inputs / 'sys/main.dol').is_file():
         return inputs
     stamp.unlink(missing_ok=True)
     partial = build / 'disc.partial'
@@ -203,9 +218,6 @@ def extract_code(image, cmake, work, build, jobs):
     tool = extract_code_tool(cmake, work, build, jobs)
     try:
         run(tool, image, partial)
-        count = len(list((partial / 'files/module').glob('*.rel')))
-        if count != MODULE_COUNT:
-            raise RuntimeError(f'{image} has {count} .rel modules; the build expects the {MODULE_COUNT} retail modules')
         partial.rename(inputs)
         stamp.write_text(identity)
     except BaseException:
@@ -289,9 +301,6 @@ def build_game(args, game, build):
     modules = sorted((game / 'files/module').glob('*.rel'))
     if not modules:
         raise RuntimeError(f'No extracted modules in {game}: run extract.cmake first, or pass -DGAME=<folder>')
-    if len(modules) != MODULE_COUNT:
-        print(f'warning: {game} has {len(modules)} .rel modules; the build expects the {MODULE_COUNT} retail modules',
-              flush=True)
     game_inputs = hashlib.sha256()
     for path in (dol, *modules):
         game_inputs.update(path.name.encode() + path.read_bytes())
@@ -302,6 +311,13 @@ def build_game(args, game, build):
                  '1ae548ca5d22859e9475d3af47bc2b63a33a63c16d9e0ad61d2579b70b9806b8')
         unpack(archive, build)
         (decomp / '.ready').touch()
+    if damaged := damaged_code(game, decomp):
+        names = ', '.join(damaged[:5]) + (f' and {len(damaged) - 5} more' if len(damaged) > 5 else '')
+        problem = f"{play}: {len(damaged)} of the game's code modules are missing or damaged ({names})"
+        if args.disc:
+            (build / 'disc.json').unlink(missing_ok=True)
+            raise RuntimeError(f'{problem}. The image is incomplete or modified; dump the disc again.')
+        print(f'warning: {problem}', flush=True)
     translated_stamp = build / 'translated.json'
     variants = []
     if args.code_variants:

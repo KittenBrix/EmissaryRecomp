@@ -146,13 +146,14 @@ with its settings and saves in `build/native/UserData`. The game reads the image
 is (if you move it, build again with the new path or change `dvd_root` in `build/native/UserData/Config.toml`).
 Rerun the build to resume. Keep `.wbf1`, `.wbf2`, etc. beside a split `.wbfs`.
 
-The build reads ISO, CISO, WBFS, RVZ and WIA through the runtime's disc reader; GCZ can be played but not built
-from. LZMA/bzip2 WIA/RVZ can be neither: convert them to ISO or a zstd RVZ. `extract.cmake` still needs ISO, CISO or
-WBFS. `WiiCompiled --probe-disc <image>` reports whether an image is readable.
+It builds from ISO, CISO, WBFS, RVZ and WIA images. The game also plays `.gcz` images, but the build can't take the
+code out of them, and neither reads WIA/RVZ compressed with bzip2 or LZMA: convert such an image to RVZ (with zstd) or
+ISO in Dolphin (right-click the game, Convert File). `WiiCompiled --probe-disc <image>` prints whether the game can
+read an image.
 
 An extracted disc (Dolphin's Extract Entire Disc: a folder holding `sys` and `files`) works as before: put it in
 `Disc/DATA` and run `cmake -P build.cmake`, or pass `-DGAME=<folder>`. `cmake -DDISC=<image> -P extract.cmake`
-still extracts a whole image (about 7 GB) to `Disc/DATA` for that.
+still extracts a whole ISO, CISO or WBFS image (about 7 GB) to `Disc/DATA` for that.
 
 Saves follow the game, not its form: an image and any extraction of it (with or without the `ticket.bin`, `tmd.bin`,
 `cert.bin`, `h3.bin` and `disc/` that Dolphin's extraction adds) share one save folder, so switching from a folder to
