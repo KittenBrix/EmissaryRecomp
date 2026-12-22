@@ -2136,7 +2136,7 @@ struct BlockCache {
                 if (!marks[m].load(std::memory_order_relaxed)) continue;
                 if (!tracked) {
                     if (BrawlDirtyMemory::planUntrackedMarkClearing) BrawlDirtyMemory::planUntrackedMarkClearing(m);
-                    marks[m].store(0, std::memory_order_relaxed);
+                    marks[m].store(0, std::memory_order_release);  // after the note: gecko_handler.cpp, DrainExternalClears
                     std::atomic_thread_fence(std::memory_order_seq_cst);
                     ++claims;
                     std::lock_guard<std::mutex> lock(CachesMutex());

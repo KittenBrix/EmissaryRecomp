@@ -26,12 +26,15 @@
 // and only the stores of those that differ are redone, then the registers it wrote get their exit values, and the walk
 // goes on at the run's end with the registers, CR, XER and memory the step-by-step walk would have left, so guest code
 // run by a later C0 code or hand-off sees the same machine. A run whose reads differ is dropped and recorded again
-// (with a back-off per start). On rollback-tracked pages (lean memory) an extent is compared only after one of its
-// 64-byte dirty marks was seen set since it last compared equal; the marks are noted before a consume clears them, and
-// a restore or any other rewrite that does not mark makes the next replay compare everything.
+// (with a back-off per start). Under lean memory an extent is compared only after one of its 64-byte dirty marks was
+// seen set since it last compared equal; on rollback-tracked pages the marks are noted before a consume clears them, on
+// the others the plan and the interpreter's block cache tell each other of the marks they clear, a rollback's restore
+// compares again what was written since its snapshot, and any other rewrite that does not mark makes the next replay
+// compare everything.
 // BRAWL_GECKO_PLAN=0: the plain walk (RunHandler<false>). BRAWL_GECKO_PLAN_MARKS=0: compare every extent at every
-// replay. BRAWL_GECKO_PLAN_VERIFY=1: after each replay, interpret the run's steps from the pre-replay state and log
-// any difference in registers, CR, XER or memory ([gecko-plan-verify]).
+// replay. BRAWL_GECKO_PLAN_VERIFY=1: after each replay, compare all of the run's extents with memory (one whose marks were
+// trusted wrongly shows here), then interpret the run's steps from the pre-replay state and log any difference in
+// registers, CR, XER or memory ([gecko-plan-verify]).
 // BRAWL_HLE_VERIFY=1 (as hle/mtx.cpp): every pass runs the translated handler and this port from the same state and
 // compares the register file and all of MEM1 and MEM2, and checks that every 64-byte block the port changed carries
 // a dirty mark; the translated handler's results stay. BRAWL_GECKO_VERIFY_EVERY=N verifies every Nth pass only.
@@ -253,6 +256,8 @@ std::atomic<bool> g_inPass{false};
 #if MKW_LEAN_MEMORY && MKW_LEAN_DIRTY_MARKS
 std::mutex g_extClearMutex;
 std::vector<uint32_t> g_extClearedMarks;
+constexpr size_t kExtClearsCompact = 16384;
+size_t g_extClearsCompactAt = kExtClearsCompact;  // the size at which OnUntrackedMarkClearing drops the repeats
 std::atomic<bool> g_hasExtClears{false};
 #endif
 
@@ -546,6 +551,7 @@ struct Planner {
     // verification
     Run* vRun = nullptr;
     uint32_t vSteps = 0, vExpected[32] = {}, vExpectedCr = 0, vExpectedXer = 0;
+    bool vBad = false;  // an extent differed right after the replay
     int vLogged = 0;
 #if MKW_LEAN_MEMORY && MKW_LEAN_DIRTY_MARKS
     // Global mark indices: globalUntracked* maps an untracked mark to every (Run*, extent) watching it so clearing an
@@ -678,6 +684,7 @@ struct Planner {
         if (g_hasExtClears.load(std::memory_order_acquire)) {
             std::lock_guard<std::mutex> lock(g_extClearMutex);
             g_extClearedMarks.clear();
+            g_extClearsCompactAt = kExtClearsCompact;
             g_hasExtClears.store(false, std::memory_order_release);
         }
 #endif
@@ -896,12 +903,16 @@ struct Planner {
         }
     }
 
+    // After the scan of a run's marks. The fence pairs with the release store that clears a mark after its note
+    // (ppc_interpreter.cpp): a scan that saw the mark already clear sees the note here, on ARM as well.
     void DrainExternalClears(uint32_t epoch, uint32_t tEpoch) {
+        std::atomic_thread_fence(std::memory_order_acquire);
         if (__builtin_expect(!g_hasExtClears.load(std::memory_order_acquire), 1)) return;
         std::vector<uint32_t> drained;
         {
             std::lock_guard<std::mutex> lock(g_extClearMutex);
             drained.swap(g_extClearedMarks);
+            g_extClearsCompactAt = kExtClearsCompact;
             g_hasExtClears.store(false, std::memory_order_release);
         }
         EnsureGlobalUntracked(epoch, tEpoch);
@@ -1011,8 +1022,38 @@ struct Planner {
     void VerifyLog(const char* line) {
         if (++vLogged <= 40) RT_LOGF(RT_TAG_MOD, "[gecko-plan-verify] %s\n", line);
     }
+    // Whether every extent of vRun holds its bytes, as it must after the replay and after the interpretation.
+    bool VerifyExtents(const char* when) {
+        bool good = true;
+        const auto holds = [&](const std::vector<Extent>& list, const char* what) {
+            for (const Extent& e : list) {
+                const uint8_t* host = HostPtr(e.address, e.size);
+                const uint8_t* image = vRun->bytes.data() + e.at;
+                if (std::memcmp(host, image, e.size) == 0) continue;
+                uint32_t k = 0;
+                while (host[k] == image[k]) ++k;
+                good = false;
+                char line[160];
+                std::snprintf(line, sizeof(line), "run %08X: %s extent differs at canonical %08X after the %s", vRun->start,
+                              what, e.address + k, when);
+                VerifyLog(line);
+            }
+        };
+        holds(vRun->reads, "read");
+        holds(vRun->writes, "write");
+        return good;
+    }
+    // Before the interpretation, which would put right a write the replay wrongly left out.
+    void VerifyBegin(Run* run) {
+        ++c.verifyChecks;
+        vRun = run;
+        vSteps = 0;
+        impure = false;
+        mode = Mode::Verify;
+        vBad = !VerifyExtents("replay");
+    }
     void VerifyEnd(const uint32_t* r, uint32_t cr, uint32_t xer, bool early) {
-        bool bad = false;
+        bool bad = vBad;
         char line[160];
         const unsigned start = vRun->start;
         if (early) {
@@ -1041,21 +1082,7 @@ struct Planner {
                 std::snprintf(line, sizeof(line), "run %08X: xer replay %08X interpreted %08X", start, vExpectedXer, xer);
                 VerifyLog(line);
             }
-            const auto holds = [&](const std::vector<Extent>& list, const char* what) {
-                for (const Extent& e : list) {
-                    const uint8_t* host = HostPtr(e.address, e.size);
-                    const uint8_t* image = vRun->bytes.data() + e.at;
-                    if (std::memcmp(host, image, e.size) == 0) continue;
-                    uint32_t k = 0;
-                    while (host[k] == image[k]) ++k;
-                    bad = true;
-                    std::snprintf(line, sizeof(line), "run %08X: %s extent differs at canonical %08X", start, what,
-                                  e.address + k);
-                    VerifyLog(line);
-                }
-            };
-            holds(vRun->reads, "read");
-            holds(vRun->writes, "write");
+            if (!VerifyExtents("interpretation")) bad = true;
         }
         if (bad) ++c.verifyMismatches;
         mode = Mode::None;
@@ -1479,17 +1506,13 @@ struct Planner {
                                 slot.retryAt = 0;
                             }
                             if (g_verifyOn) {  // interpret the same steps from the same state, then compare
-                                ++c.verifyChecks;
+                                VerifyBegin(run);
                                 std::memcpy(vExpected, r, sizeof(vExpected));
                                 vExpectedCr = cr;
                                 vExpectedXer = xer;
                                 std::memcpy(r, before, sizeof(before));
                                 cr = beforeCr;
                                 xer = beforeXer;
-                                vRun = run;
-                                vSteps = 0;
-                                impure = false;
-                                mode = Mode::Verify;
                                 break;
                             }
                             continue;
@@ -1610,9 +1633,17 @@ void OnRestoredMarks(uint32_t snapshotSeq) {
     }
 }
 
+// BrawlDirtyMemory::planUntrackedMarkClearing: the interpreter's block cache is about to clear this mark. The next replay
+// takes the list; while there is none (a game without Gecko codes), dropping the repeats keeps the list to at most twice
+// the distinct marks under interpreted code.
 void OnUntrackedMarkClearing(uint32_t mark) {
     std::lock_guard<std::mutex> lock(g_extClearMutex);
     g_extClearedMarks.push_back(mark);
+    if (g_extClearedMarks.size() >= g_extClearsCompactAt) {
+        std::sort(g_extClearedMarks.begin(), g_extClearedMarks.end());
+        g_extClearedMarks.erase(std::unique(g_extClearedMarks.begin(), g_extClearedMarks.end()), g_extClearedMarks.end());
+        g_extClearsCompactAt = std::max(kExtClearsCompact, g_extClearedMarks.size() * 2);
+    }
     g_hasExtClears.store(true, std::memory_order_seq_cst);
 }
 #endif
