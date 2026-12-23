@@ -392,6 +392,18 @@ char *SDL_SYS_GetCurrentDirectory(void)
             }
             if (ctx->wireless[i]) {]==])
 
+  # GameCube adapter: a wired controller rumbles whatever the adapter says of its second USB plug. SDL rumbled only while
+  # the port's status byte had 0x04 (that plug's power), and neither tried nor logged anything without it. Some adapters
+  # that do run the motors never set it (Brawl Online bug report #977: status 0x10, rumble in Dolphin, none here).
+  # Dolphin sends the command to every wired controller (GCAdapter.cpp, Output). Without the bit a stop is Dolphin's too,
+  # the plain 0: the brake (2) is only known to work on adapters that set it. rumbleAllowed: 0 no, 1 without the bit, 2 with.
+  _aurora_sdl3_replace("${_gc}" "GameCube adapter: rumble without the second plug's status bit"
+[==[ctx->rumbleAllowed[i] = (curSlot[0] & 0x04) && !ctx->wireless[i];]==]
+[==[ctx->rumbleAllowed[i] = ctx->wireless[i] ? 0 : (curSlot[0] & 0x04) ? 2 : 1; /* WiiCompiled: AuroraSDL3Patches.cmake */]==])
+  _aurora_sdl3_replace("${_gc}" "GameCube adapter: plain stop without the second plug's status bit"
+[==[                    val = 2; // if both frequencies are 0 we want to do a hard stop]==]
+[==[                    val = ctx->rumbleAllowed[i] == 2 ? 2 : 0; // hard stop; WiiCompiled: AuroraSDL3Patches.cmake]==])
+
   # Vulkan, a lost device (Brawl Online bug report #365 and the other device-lost reports, all NVIDIA on Vulkan):
   # - robustBufferAccess on wherever the device has it: a shader's read past the end of a bound buffer (aurora pulls
   #   vertices out of storage buffers, with indices the game's display lists give) reads zeros instead of faulting the
