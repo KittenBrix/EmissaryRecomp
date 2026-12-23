@@ -2110,6 +2110,12 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
   config.depthUpdate = g_gxState.depthCompare && g_gxState.depthUpdate;  // GX never writes Z with the test off (Dolphin agrees)
   config.alphaUpdate = effective_alpha_update(g_gxState.pixelFmt, g_gxState.alphaUpdate);
   config.colorUpdate = g_gxState.colorUpdate;
+  // With the depth test before texturing, GX writes a pixel's depth whatever its alpha test says: the alpha test only
+  // decides the colour. A shader discard drops the depth too, so a draw that writes only depth goes without the alpha
+  // test. Brawl's depth reset between the 3D scene and a menu over it (fn_80010598) is one: a full-screen quad of
+  // alpha 0 that leaves the alpha test as the last material had it.
+  if (g_gxState.zCompLocBeforeTex && !config.colorUpdate && !config.alphaUpdate)
+    config.shaderConfig.alphaCompare = {};
 }
 
 static TextureBindGroupCacheKey make_texture_bind_group_cache_key(const ShaderInfo& info) noexcept {
