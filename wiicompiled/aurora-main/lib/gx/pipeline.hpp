@@ -17,6 +17,7 @@ struct DrawData {
   uint32_t indexCount;
   uint32_t instanceCount;
   bool expandedPrimitive;
+  bool lineList; // GX_LINES of whole segments: later lines may join it as more instances
   GXBindGroups bindGroups;
   uint32_t dstAlpha;
   // Expanded shell pipeline; 0 for no shell.

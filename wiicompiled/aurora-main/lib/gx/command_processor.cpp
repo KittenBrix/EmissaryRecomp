@@ -3212,6 +3212,18 @@ static void spm_log_draw_extent(u8 prim, GXVtxFmt fmt, const u8* verts, u32 coun
            (int)g_gxState.alphaCompare.comp1, g_gxState.alphaCompare.ref1);
 }
 
+// A line strip's vertices as a line list's: v0 v1, v1 v2, ... Lines are drawn one instance a segment, its two vertices
+// found from the instance number, so strips can only share a draw command as the list they are together. (Fox's, Falco's
+// and Wolf's Landmaster ends as a wireframe of 3,256 strips of 3 to 15 vertices, each a draw command of its own before.)
+static const u8* line_strip_as_list(const u8* vertices, u32 count, u32 vtxSize) {
+  static thread_local std::vector<u8> list;
+  const size_t segment = size_t(vtxSize) * 2;
+  list.resize(segment * (count - 1));
+  for (u32 i = 0; i + 1 < count; ++i)
+    std::memcpy(list.data() + i * segment, vertices + size_t(i) * vtxSize, segment);
+  return list.data();
+}
+
 static bool admit_draw(GXPrimitive prim, GXVtxFmt fmt, u16 count, uint32_t vertexBytes, bool merged = false,
                        const CachedIndexTemplate* knownTemplate = nullptr, u32 outlineNormalCount = 0) {
   const auto& indexTemplate = knownTemplate != nullptr ? *knownTemplate : cached_index_template(prim, count);
@@ -3382,6 +3394,18 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
     if (fullScreenQuad) g_gxState.stateDirty = true;  // its projection differs from its neighbours': never merge
   }
 
+  const u8* vertices = data + pos;
+  u32 drawVtxBytes = totalVtxBytes;  // what is staged: the list a line strip becomes, a line list without an odd last vertex
+  if (prim == GX_LINESTRIP && vtxCount <= 0x8000) {
+    vertices = line_strip_as_list(vertices, vtxCount, vtxSize);
+    prim = GX_LINES;
+    vtxCount = static_cast<u16>((vtxCount - 1) * 2);
+    drawVtxBytes = u32(vtxCount) * vtxSize;
+  } else if (prim == GX_LINES) {
+    vtxCount &= ~1;
+    drawVtxBytes = u32(vtxCount) * vtxSize;
+  }
+
   DrawData* mergeTarget = nullptr;
   // NSMBW debugging: NSMBW_NO_MERGE turns draw merging off.
   static const int noMergeMode = [] {
@@ -3411,6 +3435,9 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
           !lastDraw->expandedPrimitive && lastDraw->instanceCount == 1 &&
           uint64_t(lastDraw->vtxCount) + vtxCount <= 65536u)
         LIKELY { mergeTarget = lastDraw; }
+      // Lines join a line list as more instances of it. They have no outline shell, so they need no normals in one.
+      else if (lastDraw != nullptr && prim == GX_LINES && lastDraw->lineList)
+        mergeTarget = lastDraw;
     }
   if (MergeSuspectsOn()) {
     if (mergeTarget != nullptr && !g_mergeSuspects.empty()) {
@@ -3433,15 +3460,31 @@ static bool handle_draw(u8 cmd, const u8* data, u32& pos, u32 size, bool bigEndi
   OutlineNormalSpan outlineRunNormals;
   if (mergeTarget == nullptr) {
     s_outlineRun = {};
-    if (outline_geometry_active())
+    if (outline_geometry_active() && prim != GX_LINES)
       outlineRunNormals = outline_run_normals(fmt, vtxSize, vtxCount, data, pos, size, bigEndian);
   }
-  if (!admit_draw(prim, fmt, vtxCount, totalVtxBytes, mergeTarget != nullptr, mergeTemplate,
+  if (!admit_draw(prim, fmt, vtxCount, drawVtxBytes, mergeTarget != nullptr, mergeTemplate,
                   outlineRunNormals.size))
     throw gfx::StagingBatchFull{};
-  const uint8_t* vertices = data + pos;
-  gfx::Range vertRange = gfx::push_verts(vertices, totalVtxBytes);
+  gfx::Range vertRange = gfx::push_verts(vertices, drawVtxBytes);
   pos += totalVtxBytes;
+  if (mergeTarget != nullptr && mergeTarget->lineList) {
+    CHECK(mergeTarget->vertRange.offset + mergeTarget->vertRange.size == vertRange.offset,
+          "Non-consecutive vertex ranges ({} < {})", mergeTarget->vertRange.offset + mergeTarget->vertRange.size,
+          vertRange.offset);
+    mergeTarget->vertRange.size += vertRange.size;
+    mergeTarget->vtxCount += vtxCount;
+    mergeTarget->instanceCount += vtxCount / 2;
+    if (draw_dump_active()) UNLIKELY {
+      dump_draw('M', prim, fmt, vtxCount, vertRange, nullptr, nullptr, nullptr);
+    }
+    ++gfx::g_mergedDrawCallCount;
+    AURORA_HZ_ADD(kAuroraHzMergedDraws, 1);
+    if (s_lastDrawRecordedInterpolation) UNLIKELY {
+      extend_interpolation_draw(pn_mtx_mask(vertices, vtxCount, vtxSize));
+    }
+    return true;
+  }
   if (auto* lastDraw = mergeTarget) {
       const auto& indexTemplate = *mergeTemplate;
       const u32 numIndices = indexTemplate.indexCount;
@@ -3896,6 +3939,7 @@ static void handle_draw_unmerged(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, g
       .indexCount = numIndices,
       .instanceCount = instanceCount,
       .expandedPrimitive = prim == GX_LINES || prim == GX_LINESTRIP || prim == GX_POINTS,
+      .lineList = prim == GX_LINES && vtxCount % 2 == 0,
       .bindGroups = bindGroups,
       .dstAlpha = pipelineState.dstAlpha,
       .hullPipeline = hullPipeline,
