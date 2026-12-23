@@ -73,7 +73,8 @@ std::shared_ptr<const Overlay> Overlay::Load(const std::string& path, uint64_t c
                static_cast<uint32_t>(data[at + 2]) << 16 | static_cast<uint32_t>(data[at + 3]) << 24;
     };
     const auto u64 = [&](uint64_t at) { return static_cast<uint64_t>(u32(at)) | static_cast<uint64_t>(u32(at + 4)) << 32; };
-    const bool v2 = std::memcmp(data.data(), "BOSDOVL2", 8) == 0;
+    const bool v3 = std::memcmp(data.data(), "BOSDOVL3", 8) == 0;
+    const bool v2 = v3 || std::memcmp(data.data(), "BOSDOVL2", 8) == 0;
     if (!v2 && std::memcmp(data.data(), "BOSDOVL1", 8) != 0) return fail("the overlay file is not one");
     auto overlay = std::make_shared<Overlay>();
     overlay->hash_ = 0xcbf29ce484222325ull;
@@ -81,6 +82,15 @@ std::shared_ptr<const Overlay> Overlay::Load(const std::string& path, uint64_t c
     const uint32_t count = u32(8), files = u32(12);
     if (count > kMaxRanges || (v2 ? files > kMaxFiles : files != 0)) return fail("the overlay file is damaged");
     uint64_t at = 16;
+    if (v3) {
+        // (At most the largest FAT32 volume of 512-byte sectors.)
+        if (size < 24) return fail("the overlay file is cut short");
+        const uint64_t larger = u64(16);
+        if (larger < cardSize || larger > 0xFFFFFFFFull * 512 || larger % 512 != 0) return fail("the overlay file is damaged");
+        cardSize = larger;
+        at = 24;
+    }
+    overlay->cardSize_ = cardSize;
     for (uint32_t i = 0; i < files; ++i) {
         if (size - at < 2) return fail("the overlay file is cut short");
         const uint32_t length = static_cast<uint32_t>(data[at]) | static_cast<uint32_t>(data[at + 1]) << 8;
@@ -96,7 +106,7 @@ std::shared_ptr<const Overlay> Overlay::Load(const std::string& path, uint64_t c
         const uint32_t length = u32(at + 8), file = u32(at + 12);
         at += 16;
         if (length == 0 || offset < last || offset > cardSize || cardSize - offset < length ||
-            (v2 ? file != kLiteral && file >= overlay->files_.size() : file != 0)) {
+            (v2 ? file != kLiteral && !(v3 && file == kZeros) && file >= overlay->files_.size() : file != 0)) {
             return fail("the overlay file is damaged");
         }
         Range range;
@@ -106,6 +116,8 @@ std::shared_ptr<const Overlay> Overlay::Load(const std::string& path, uint64_t c
             range.bytes.assign(data.begin() + static_cast<std::ptrdiff_t>(at),
                                data.begin() + static_cast<std::ptrdiff_t>(at + length));
             at += length;
+        } else if (file == kZeros) {
+            range.file = kZeros;
         } else {
             if (size - at < 8) return fail("the overlay file is cut short");
             range.file = file;
@@ -139,6 +151,7 @@ void Overlay::Apply(uint64_t offset, void* out, size_t length) const {
             continue;
         }
         std::memset(to_bytes, 0, n);
+        if (range.file == kZeros) continue;
         if (open != range.file) {
             file.close();
             file.clear();

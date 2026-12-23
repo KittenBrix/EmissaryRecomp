@@ -22,6 +22,10 @@ public:
     // An overlay file for a card of `cardSize` bytes; null (and `error`) when it is not one.
     static std::shared_ptr<const Overlay> Load(const std::string& path, uint64_t cardSize, std::string* error);
 
+    // The card's size: larger than its image's when the overlay makes room on a full card (version 3). What is past
+    // the image's end, and in no range, is zeros.
+    uint64_t CardSize() const { return cardSize_; }
+
     // Lays the overlay's bytes over [offset, offset + length) of the card, already read into `out`.
     void Apply(uint64_t offset, void* out, size_t length) const;
 
@@ -31,15 +35,17 @@ public:
 
 private:
     static constexpr uint32_t kLiteral = 0xFFFFFFFFu;
+    static constexpr uint32_t kZeros = 0xFFFFFFFEu;
     struct Range {
         uint64_t length = 0;
-        uint32_t file = kLiteral;  // index into files_, or kLiteral: `bytes`
+        uint32_t file = kLiteral;  // index into files_, or kLiteral: `bytes`, or kZeros
         uint64_t fileOffset = 0;
         std::vector<unsigned char> bytes;
     };
     std::map<uint64_t, Range> ranges_;  // by offset; never overlapping
     std::vector<std::string> files_;    // read when the game reads their range: a missing one reads as zeros
     uint64_t hash_ = 0;
+    uint64_t cardSize_ = 0;
 };
 
 // The overlay the list at `list` has for `card` (its path in the list), when the image at `image` (the same file; the

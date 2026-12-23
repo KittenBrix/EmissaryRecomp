@@ -66,6 +66,25 @@ int main() {
     const auto first = SdOverlay::Overlay::Load(Text(dir / "b.overlay"), card.size(), &error);
     assert(first && Read(*first, card, 0, 4) == "hi.." && first->Hash() != overlay->Hash());
 
+    // Version 3, a card larger than its image: 512 zeros on it, and "XY" in the room past its end.
+    const auto larger = [](uint64_t size) {
+        std::string v3 = "BOSDOVL3";
+        Le(v3, 2, 4); Le(v3, 0, 4); Le(v3, size, 8);
+        Le(v3, 1024, 8); Le(v3, 512, 4); Le(v3, 0xFFFFFFFE, 4);
+        Le(v3, 6000, 8); Le(v3, 2, 4); Le(v3, 0xFFFFFFFF, 4);
+        return v3 + "XY";
+    };
+    Write(dir / "c.overlay", larger(8192));
+    const auto grown = SdOverlay::Overlay::Load(Text(dir / "c.overlay"), card.size(), &error);
+    assert(grown && grown->CardSize() == 8192 && overlay->CardSize() == card.size());
+    const std::string room = card + std::string(4096, '\0');
+    assert(Read(*grown, room, 1023, 514) == "." + std::string(512, '\0') + ".");
+    assert(Read(*grown, room, 5999, 4) == std::string("\0XY\0", 4));
+    Write(dir / "c.overlay", larger(3584));
+    assert(!SdOverlay::Overlay::Load(Text(dir / "c.overlay"), card.size(), &error));
+    Write(dir / "c.overlay", larger(5632));
+    assert(!SdOverlay::Overlay::Load(Text(dir / "c.overlay"), card.size(), &error));
+
     // The launcher's list: by the card's path, only for the card it was made for; `writes` appears.
 #ifdef _WIN32
     struct _stat64 st;

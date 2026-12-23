@@ -62,7 +62,8 @@ constexpr uint64_t kCluster = 32 * 1024;
 
 std::mutex g_mutex;
 FILE* g_image = nullptr;
-uint64_t g_size = 0;
+uint64_t g_size = 0;       // the card's
+uint64_t g_imageSize = 0;  // its image's: smaller when the skins' overlay makes the card larger
 bool g_tried = false;
 bool g_volatileWrites = false;
 std::map<uint64_t, std::array<unsigned char, kSector>> g_writeOverlay;
@@ -581,7 +582,10 @@ std::shared_ptr<const SdOverlay::Overlay> OverlayFor(const std::string& card, co
 
 // The card as the game sees it before its own writes: the image, with the overlay's bytes.
 bool ReadBase(uint64_t offset, void* destination, size_t length) {
-    if (!ReadCard(g_image, offset, destination, length)) return false;
+    // (Past the image's end a card its overlay makes larger is zeros.)
+    const uint64_t there = offset < g_imageSize ? std::min<uint64_t>(length, g_imageSize - offset) : 0;
+    if (there && !ReadCard(g_image, offset, destination, there)) return false;
+    std::memset(static_cast<unsigned char*>(destination) + there, 0, length - there);
     if (g_overlay) g_overlay->Apply(offset, destination, length);
     return true;
 }
@@ -630,9 +634,10 @@ bool OpenLocked() {
         RT_LOGF(RT_TAG_NAND, "[sd] cannot open '%s'\n", Utf8(g_imagePath).c_str());
         return false;
     }
-    g_size = fs::file_size(g_imagePath, ec) / kSector * kSector;
+    g_size = g_imageSize = fs::file_size(g_imagePath, ec) / kSector * kSector;
     // (UserData/sd.raw is the launcher's link to the card: BRAWL_SD_CARD is the card's own path.)
     if (g_folder.empty()) g_overlay = OverlayFor(EnvUtf8::Get("BRAWL_SD_CARD"), Utf8(g_imagePath));
+    if (g_overlay) g_size = g_overlay->CardSize();
     RT_LOGF(RT_TAG_NAND, "[sd] SD card inserted: '%s' (%llu MiB)\n", Utf8(g_imagePath).c_str(),
             static_cast<unsigned long long>(g_size / kMiB));
     return true;
@@ -740,8 +745,9 @@ bool SwitchImage(const std::string& path, const std::vector<std::pair<uint64_t, 
     if (g_image) std::fclose(g_image);
     g_image = image;
     g_imagePath = next;
-    g_size = size;
+    g_size = g_imageSize = size;
     g_overlay = OverlayFor(path, path);
+    if (g_overlay) g_size = g_overlay->CardSize();
     g_tried = true;
     g_writeOverlay.clear();
     for (const auto& [sector, bytes] : written) {
