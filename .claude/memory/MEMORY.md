@@ -1,0 +1,7 @@
+- [emissaryrecomp iOS port status](emissaryrecomp_ios_port.md) — solo play, touch, background, portrait work on iPad; SideStore/AppUpdate/CI written (CI untested); Project+ card+codes now load (was plain Brawl until 12-13); left: see Project+ on screen, online NAND swap, multiplayer
+- [emissaryrecomp iOS build/test gotchas](emissaryrecomp_ios_build_notes.md) — Simulator dead end, devicectl, codesigning, build-dir staleness, container UUID churn
+- [Don't chase test-tooling bugs](feedback_dont_chase_test_tooling_bugs.md) — bypass harness-only obstacles via config/env switches, move on to parity items
+- [Tauri iOS migration](tauri_ios_migration.md) — iOS launcher on upstream Tauri (ios-tauri worktrees); PRs brawlonline.net#3 + EmissaryRecomp#4 open for Tom; build steps, test hook; release queue = the `<version>x` branch (0.2.64x)
+- [ui-tweak controller mode](ui_tweak_controller_mode.md) — Dakota's controller UI merged on ui-tweak; iOS controllers via Emissary PADRead; iPad mock-pad test hooks
+- [Shading texture packs](shading_texture_packs.md) — Anime/Minimal via offline packs on shading-texture-packs; #49 merged 12-23 but Sarah hid Anime/Minimal (load freeze); packs = follow-up PR, rebase on master first
+- [macOS match test recipe](emissary_macos_match_test.md) — Intel-Mac build flags + pad script that reaches a Battlefield match for screenshots
