@@ -11,8 +11,10 @@
 
 #include "sd_card.h"
 #include "game_switch_state.h"
+#include "sd_overlay.h"
 
 #include "det_clock.h"
+#include "env_utf8.h"
 #include "hle/gecko.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
@@ -65,6 +67,8 @@ bool g_tried = false;
 bool g_volatileWrites = false;
 std::map<uint64_t, std::array<unsigned char, kSector>> g_writeOverlay;
 fs::path g_imagePath;
+// The player's skins on the card in the slot (sd_overlay.h), and what was read for the others a switch may go to.
+std::shared_ptr<const SdOverlay::Overlay> g_overlay;
 fs::path g_folder;  // empty: a plain image, nothing to sync back
 
 SdCard::ProgressHandler g_progress = nullptr;
@@ -569,6 +573,19 @@ void SyncBack(const fs::path& relative, const Manifest& built, int& copied) {
     f_closedir(&dir);
 }
 
+// The skins the launcher has for the card at `card` (its path in BRAWL_SD_CARD_LIST), whose image is `image`. Only with
+// volatile writes: the game would write the overlay's file tables on the card otherwise.
+std::shared_ptr<const SdOverlay::Overlay> OverlayFor(const std::string& card, const std::string& image) {
+    return g_volatileWrites ? SdOverlay::ForCard(EnvUtf8::Get("BRAWL_SD_CARD_LIST"), card, image) : nullptr;
+}
+
+// The card as the game sees it before its own writes: the image, with the overlay's bytes.
+bool ReadBase(uint64_t offset, void* destination, size_t length) {
+    if (!ReadCard(g_image, offset, destination, length)) return false;
+    if (g_overlay) g_overlay->Apply(offset, destination, length);
+    return true;
+}
+
 bool OpenLocked() {
     if (g_tried) return g_image != nullptr;
     g_tried = true;
@@ -614,6 +631,8 @@ bool OpenLocked() {
         return false;
     }
     g_size = fs::file_size(g_imagePath, ec) / kSector * kSector;
+    // (UserData/sd.raw is the launcher's link to the card: BRAWL_SD_CARD is the card's own path.)
+    if (g_folder.empty()) g_overlay = OverlayFor(EnvUtf8::Get("BRAWL_SD_CARD"), Utf8(g_imagePath));
     RT_LOGF(RT_TAG_NAND, "[sd] SD card inserted: '%s' (%llu MiB)\n", Utf8(g_imagePath).c_str(),
             static_cast<unsigned long long>(g_size / kMiB));
     return true;
@@ -668,7 +687,7 @@ uint64_t SizeBytes() {
 bool Read(uint64_t offset, void* destination, size_t length) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!OpenLocked() || offset > g_size || length > g_size - offset ||
-        !ReadCard(g_image, offset, destination, length)) return false;
+        !ReadBase(offset, destination, length)) return false;
     if (g_volatileWrites && length) {
         const uint64_t end = offset + length;
         for (auto it = g_writeOverlay.lower_bound(offset / kSector);
@@ -692,7 +711,7 @@ bool Write(uint64_t offset, const void* source, size_t length) {
         auto it = g_writeOverlay.find(sector);
         if (it == g_writeOverlay.end()) {
             std::array<unsigned char, kSector> block;
-            if (!ReadCard(g_image, sector * kSector, block.data(), block.size())) return false;
+            if (!ReadBase(sector * kSector, block.data(), block.size())) return false;
             it = g_writeOverlay.emplace(sector, block).first;
         }
         const size_t count = std::min(length, static_cast<size_t>(kSector - offset % kSector));
@@ -722,6 +741,7 @@ bool SwitchImage(const std::string& path, const std::vector<std::pair<uint64_t, 
     g_image = image;
     g_imagePath = next;
     g_size = size;
+    g_overlay = OverlayFor(path, path);
     g_tried = true;
     g_writeOverlay.clear();
     for (const auto& [sector, bytes] : written) {
@@ -742,6 +762,27 @@ std::vector<std::pair<uint64_t, std::vector<uint8_t>>> WrittenSectors() {
     return out;
 }
 
+std::string OverlayStamp(const std::string& card) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::shared_ptr<const SdOverlay::Overlay> overlay;
+    if (g_tried && g_image && Utf8(g_imagePath) == Utf8(FromUtf8(card))) {
+        overlay = g_overlay;  // what the game in the slot reads, whatever the list says by now
+    } else {
+        // Asked every 200 ms while a snapshot is made: read again only when the list changed.
+        static std::map<std::string, std::pair<fs::file_time_type, std::shared_ptr<const SdOverlay::Overlay>>> read;
+        std::error_code ec;
+        const auto time = fs::last_write_time(FromUtf8(EnvUtf8::Get("BRAWL_SD_CARD_LIST")), ec);
+        if (ec) return {};
+        const auto it = read.find(card);
+        overlay = it != read.end() && it->second.first == time ? it->second.second : OverlayFor(card, card);
+        read[card] = {time, overlay};
+    }
+    if (!overlay) return {};
+    char text[32];
+    std::snprintf(text, sizeof(text), "overlay %016llx", static_cast<unsigned long long>(overlay->Hash()));
+    return text;
+}
+
 std::string PlainImagePath() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_tried) return g_image && g_folder.empty() ? Utf8(g_imagePath) : std::string();
@@ -756,6 +797,7 @@ void Shutdown() {
     if (!g_image) return;
     std::fclose(g_image);
     g_image = nullptr;
+    g_overlay.reset();
     g_writeOverlay.clear();
     if (g_folder.empty()) return;
     g_fatfsDisk = OpenFile(g_imagePath, "r+b");

@@ -82,6 +82,8 @@ bool SceneName(char* out, size_t size);
 // The SD card image the game plays from (SdCard::PlainImagePath; "" for none), into `out` (NUL-terminated): the
 // core reads P+'s Special Versus box from it (Online/SpecialAssets.h). False when there is none or it is too long.
 bool SdCardImage(char* out, size_t size);
+// SdCard::OverlayStamp of the card at `card`, into `out` ("" without skins).
+void SdCardStamp(const char* card, char* out, size_t size);
 // The folder of the Brawl save the game plays with (the NAND's title/00010000/52534245/data), into `out`: a game
 // switch's snapshot holds the save the game read at its boot, so one made before the save changed is not used.
 bool BrawlSaveDir(char* out, size_t size);

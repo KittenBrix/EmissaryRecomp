@@ -879,6 +879,14 @@ target_include_directories(mkw_nand_save_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR
 target_compile_features(mkw_nand_save_tests PRIVATE cxx_std_17)
 add_test(NAME mkw_nand_save_tests COMMAND mkw_nand_save_tests)
 
+add_executable(mkw_sd_overlay_tests "${CMAKE_CURRENT_LIST_DIR}/tests/sd_overlay_tests.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/src/hle/storage/sd_overlay.cpp")
+target_include_directories(mkw_sd_overlay_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include"
+    "${CMAKE_CURRENT_LIST_DIR}/src")
+target_compile_features(mkw_sd_overlay_tests PRIVATE cxx_std_20)
+target_compile_options(mkw_sd_overlay_tests PRIVATE -UNDEBUG)
+add_test(NAME mkw_sd_overlay_tests COMMAND mkw_sd_overlay_tests)
+
 add_executable(mkw_save_key_tests "${CMAKE_CURRENT_LIST_DIR}/tests/save_key_tests.cpp")
 target_include_directories(mkw_save_key_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
 target_compile_features(mkw_save_key_tests PRIVATE cxx_std_17)

@@ -94,6 +94,14 @@ std::string SaveDir() {
     return B::BrawlSaveDir(dir.data(), dir.size()) ? std::string(dir.data()) : std::string();
 }
 
+// What a snapshot of build `key` on `card` must have been made from: GameSwitchKept's, and the player's skins on the
+// card (as Dolphin's Online/GameSwitch.cpp).
+std::string Fingerprint(const std::string& key, const std::string& card) {
+    std::array<char, 64> skins{};
+    B::SdCardStamp(card.c_str(), skins.data(), skins.size());
+    return Online::GameSwitchKept::Fingerprint(skins[0] ? key + " " + skins.data() : key, card, SaveDir());
+}
+
 // The build `key` has sat at its menus for 2 s: a snapshot of it unless the one kept is current. The game's thread, at
 // the frame's end; the save is made at the next loop top, which this thread must reach first, so another waits for it.
 void AtMenus(const std::string& key) {
@@ -105,7 +113,7 @@ void AtMenus(const std::string& key) {
     }
     if (!Online::GameSwitchKept::LongAtMenus(key)) return;
     const std::string fingerprint =
-        Online::GameSwitchKept::Fingerprint(key, File::GetUserPath(F_WIISDCARDIMAGE_IDX), SaveDir());
+        Fingerprint(key, File::GetUserPath(F_WIISDCARDIMAGE_IDX));
     if (Online::GameSwitchKept::Current(key, fingerprint) || s_saving.exchange(true)) return;
     std::thread([key, fingerprint] {
         const std::string sav = Online::GameSwitchKept::Path(key, ".sav");
@@ -127,7 +135,7 @@ void AtMenus(const std::string& key) {
 // (nothing changed): none that is current, or it did not load. mm's thread.
 bool SwitchTo(const std::string& key, const std::string& name, const std::string& card, const std::string& boot) {
     if (!B::SwitchSupported()) return false;
-    if (!Online::GameSwitchKept::Current(key, Online::GameSwitchKept::Fingerprint(key, card, SaveDir()))) {
+    if (!Online::GameSwitchKept::Current(key, Fingerprint(key, card))) {
         INFO_LOG_FMT(BRAWLBACK, "game switch: no current snapshot of {}", key);
         return false;
     }
@@ -177,7 +185,7 @@ bool MadeThenSwitch(const std::string& key, const std::string& name, const std::
     INFO_LOG_FMT(BRAWLBACK, "game switch: no snapshot of {}: the launcher makes one", key);
     bool made = false;
     while (std::chrono::steady_clock::now() - start < kMakeWait) {
-        if (Online::GameSwitchKept::Current(key, Online::GameSwitchKept::Fingerprint(key, card, SaveDir()))) {
+        if (Online::GameSwitchKept::Current(key, Fingerprint(key, card))) {
             made = true;
             break;
         }
