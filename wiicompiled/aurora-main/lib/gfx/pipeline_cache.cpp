@@ -10,11 +10,13 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -23,6 +25,14 @@
 #include <fmt/format.h>
 #include <aurora/profiling.hpp>
 #include <SDL3/SDL_thread.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace aurora::gfx {
 static Module Log("aurora::gfx::pipeline_cache");
@@ -592,6 +602,25 @@ static void compile_pending_pipeline(PendingPipeline pending) {
   }
 }
 
+// A pipeline first drawn in a match is built while the game runs: a stage or a fighter's effects queue dozens at once,
+// and on Direct3D 12 each is 20-150 ms of HLSL compiler. At the game threads' own priority the workers held every
+// logical processor but two, and the game's own threads (the frame worker most, which waits for each of its
+// interpolation helpers) waited their turn behind them: render frames of 17-44 ms (Brawl Online bug report #985).
+// One step down, any thread of
+// the game that wakes takes a processor from them at once; they stay above the background workers.
+// AURORA_PIPELINE_PRIORITY=normal: as before, to compare.
+static void yield_to_game_threads() {
+#ifdef _WIN32
+  static const bool keepNormal = [] {
+    const char* v = std::getenv("AURORA_PIPELINE_PRIORITY");
+    return v != nullptr && std::string_view{v} == "normal";
+  }();
+  if (!keepNormal) {
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  }
+#endif
+}
+
 // A priority worker builds only what a frame is waiting for; a background worker (low thread priority) only the
 // background queue.
 static void pipeline_worker(bool background) {
@@ -603,6 +632,8 @@ static void pipeline_worker(bool background) {
     // below the game's threads (10); background mode (4) would leave a driver or glslang lock with a thread a busy PC
     // never runs, which a frame's pipeline may be waiting for. Linux: nice 19; macOS: the lowest pthread priority.
     SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+  } else {
+    yield_to_game_threads();
   }
   auto& source = background ? g_backgroundPipelines : g_priorityPipelines;
 
@@ -642,6 +673,10 @@ static size_t pipeline_worker_count() {
   const size_t logicalProcessors = std::thread::hardware_concurrency();
   if (logicalProcessors == 0) {
     return 1;
+  }
+  // AURORA_PIPELINE_WORKERS=<count>: that many, to compare.
+  if (const char* v = std::getenv("AURORA_PIPELINE_WORKERS")) {
+    return std::clamp(static_cast<size_t>(std::strtoul(v, nullptr, 10)), size_t{1}, MaxPipelineWorkers);
   }
   const size_t availableWorkers =
       logicalProcessors > ReservedLogicalProcessors ? logicalProcessors - ReservedLogicalProcessors : 1;
