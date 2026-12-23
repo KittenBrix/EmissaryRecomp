@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string_view>
 
@@ -70,7 +71,22 @@ struct ReplacementIndexEntry {
   uint8_t marker = 0;  // button_icons/<style>/marker<N>: where these are drawn is reported (the Controls screen)
 };
 
-absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry> s_replacementIndex;
+using ReplacementIndex = absl::flat_hash_map<RuntimeTextureKey, ReplacementIndexEntry>;
+ReplacementIndex s_replacementIndex;
+// A frontend's folders of textures per game (aurora_set_texture_sets), looked up after the user's own: the set of the
+// game that runs (aurora_select_texture_set), then the one every game shows (an empty key). All are indexed at start,
+// so a game switch only picks another.
+struct TextureSet {
+  std::string key;
+  ReplacementIndex index;
+};
+std::string s_textureSetList;
+std::vector<TextureSet> s_textureSets;
+int s_sharedTextureSet = -1;
+int s_appliedTextureSet = -1;
+std::mutex s_textureSetMutex;  // s_wantedTextureSet
+std::string s_wantedTextureSet;
+std::atomic<bool> s_textureSetChanged{false};
 // <UserData>/button_icons/<style>: per-controller button prompts, looked up before everything else.
 // The last, "common", applies whatever the style (also with none): looked up after the style's own set.
 constexpr const char* kButtonIconStyles[] = {"xbox", "playstation", "nintendo", "common"};
@@ -547,6 +563,85 @@ void evict_replacement_cache_if_needed() noexcept {
   }
 }
 
+void index_folder(const std::filesystem::path& root, ReplacementIndex& index) noexcept {
+  std::error_code ec;
+  for (std::filesystem::recursive_directory_iterator it(
+           root,
+           std::filesystem::directory_options::skip_permission_denied |
+               std::filesystem::directory_options::follow_directory_symlink,
+           ec);
+       it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+    if (ec) {
+      break;
+    }
+
+    if (!it->is_regular_file()) {
+      continue;
+    }
+
+    const auto& path = it->path();
+
+    if (is_relative_to(path, s_dumpRoot)) {
+      continue;
+    }
+
+    if (!iequals_ascii(fs_path_to_string(path.extension()), ".dds") && !iequals_ascii(fs_path_to_string(path.extension()), ".png")) {
+      continue;
+    }
+
+    if (is_sidecar_mip(fs_path_to_string(path.stem()))) {
+      continue;
+    }
+
+    const auto parsed = parse_replacement_filename(fs_path_to_string(path.filename()));
+    if (!parsed.has_value()) {
+      continue;
+    }
+
+    index.try_emplace(*parsed, path);
+  }
+}
+
+// A set's key (a file's path) as compared: '/' for '\\', and no case.
+std::string texture_set_key(std::string_view text) {
+  std::string key(text);
+  for (char& c : key) {
+    c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return key;
+}
+
+int find_texture_set(const std::string& key) noexcept {
+  for (size_t i = 0; i < s_textureSets.size(); ++i) {
+    if (s_textureSets[i].key == key) return static_cast<int>(i);
+  }
+  return -1;
+}
+
+void index_texture_sets() noexcept {
+  std::string_view rest = s_textureSetList;
+  while (!rest.empty()) {
+    const size_t end = std::min(rest.find('\n'), rest.size());
+    std::string_view line = rest.substr(0, end);
+    rest.remove_prefix(std::min(end + 1, rest.size()));
+    if (line.ends_with('\r')) line.remove_suffix(1);
+    const size_t tab = line.find('\t');
+    if (tab == std::string_view::npos || tab + 1 == line.size()) continue;
+    const std::string key = texture_set_key(line.substr(0, tab));
+    int at = find_texture_set(key);
+    if (at < 0) {
+      at = static_cast<int>(s_textureSets.size());
+      s_textureSets.push_back({key, {}});
+    }
+    index_folder(fs_path_from_string(std::string(line.substr(tab + 1))), s_textureSets[at].index);
+    if (key.empty()) s_sharedTextureSet = at;
+    Log.info("Textures for '{}': {}", key.empty() ? "every game" : key, s_textureSets[at].index.size());
+  }
+  std::lock_guard lock(s_textureSetMutex);
+  s_appliedTextureSet = s_wantedTextureSet.empty() ? -1 : find_texture_set(s_wantedTextureSet);
+  s_textureSetChanged.store(false);
+}
+
 void build_index() noexcept {
   if (!g_config.allowTextureReplacements) {
     return;
@@ -585,44 +680,10 @@ void build_index() noexcept {
   std::sort(mods.begin(), mods.end(), std::greater<>());
   roots.insert(roots.end(), mods.begin(), mods.end());
   ec.clear();
-  for (const auto& root : roots)
-  for (std::filesystem::recursive_directory_iterator it(
-           root,
-           std::filesystem::directory_options::skip_permission_denied |
-               std::filesystem::directory_options::follow_directory_symlink,
-           ec);
-       it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
-    if (ec) {
-      break;
-    }
-
-    if (!it->is_regular_file()) {
-      continue;
-    }
-
-    const auto& path = it->path();
-
-    if (is_relative_to(path, s_dumpRoot)) {
-      continue;
-    }
-
-    if (!iequals_ascii(fs_path_to_string(path.extension()), ".dds") && !iequals_ascii(fs_path_to_string(path.extension()), ".png")) {
-      continue;
-    }
-
-    if (is_sidecar_mip(fs_path_to_string(path.stem()))) {
-      continue;
-    }
-
-    const auto parsed = parse_replacement_filename(fs_path_to_string(path.filename()));
-    if (!parsed.has_value()) {
-      continue;
-    }
-
-    s_replacementIndex.try_emplace(*parsed, path);
-  }
+  for (const auto& root : roots) index_folder(root, s_replacementIndex);
 
   Log.info("Indexed {} texture replacements from {} folder(s) (texture_replacements + mods)", s_replacementIndex.size(), roots.size());
+  index_texture_sets();
 
   for (size_t style = 0; style < s_buttonIconIndex.size(); ++style) {
     for (uint8_t marker = 0; marker < 8; ++marker) {
@@ -644,8 +705,33 @@ void build_index() noexcept {
   }
   // The palette mirrors (register_tlut, load_tlut) serve only replacement lookups of palette textures and CI dumps.
   s_tlutMirrorNeeded = g_config.allowTextureDumps || !s_replacementIndex.empty() ||
+                       std::any_of(s_textureSets.begin(), s_textureSets.end(),
+                                   [](const auto& set) { return !set.index.empty(); }) ||
                        std::any_of(s_buttonIconIndex.begin(), s_buttonIconIndex.end(),
                                    [](const auto& icons) { return !icons.empty(); });
+}
+
+// The texture of exactly these names, or of one with a wildcard palette, or a wildcard texture.
+const ReplacementIndexEntry* find_in_index(const ReplacementIndex& index, const RuntimeTextureKey& key) noexcept {
+  if (index.empty()) return nullptr;
+  if (const auto it = index.find(key); it != index.end()) {
+    return &it->second;
+  }
+
+  if (key.hasTlut) {
+    RuntimeTextureKey tlutWildcardKey = key;
+    tlutWildcardKey.tlutHash = kReplacementWildcardTlutHash;
+    if (const auto it = index.find(tlutWildcardKey); it != index.end()) {
+      return &it->second;
+    }
+  }
+
+  RuntimeTextureKey textureWildcardKey = key;
+  textureWildcardKey.textureHash = kReplacementWildcardTextureHash;
+  if (const auto it = index.find(textureWildcardKey); it != index.end()) {
+    return &it->second;
+  }
+  return nullptr;
 }
 
 const ReplacementIndexEntry* find_replacement_path(const RuntimeTextureKey& key) noexcept {
@@ -654,24 +740,11 @@ const ReplacementIndexEntry* find_replacement_path(const RuntimeTextureKey& key)
     if (const auto it = icons.find(key); it != icons.end()) return &it->second;
   }
   if (const auto it = s_buttonIconIndex[kCommonIcons].find(key); it != s_buttonIconIndex[kCommonIcons].end()) return &it->second;
-  if (const auto it = s_replacementIndex.find(key); it != s_replacementIndex.end()) {
-    return &it->second;
+  if (const auto* own = find_in_index(s_replacementIndex, key)) return own;
+  for (const int set : {s_appliedTextureSet, s_sharedTextureSet}) {
+    if (set < 0) continue;
+    if (const auto* entry = find_in_index(s_textureSets[set].index, key)) return entry;
   }
-
-  if (key.hasTlut) {
-    RuntimeTextureKey tlutWildcardKey = key;
-    tlutWildcardKey.tlutHash = kReplacementWildcardTlutHash;
-    if (const auto it = s_replacementIndex.find(tlutWildcardKey); it != s_replacementIndex.end()) {
-      return &it->second;
-    }
-  }
-
-  RuntimeTextureKey textureWildcardKey = key;
-  textureWildcardKey.textureHash = kReplacementWildcardTextureHash;
-  if (const auto it = s_replacementIndex.find(textureWildcardKey); it != s_replacementIndex.end()) {
-    return &it->second;
-  }
-
   return nullptr;
 }
 
@@ -765,6 +838,9 @@ void initialize() noexcept { build_index(); }
 
 void shutdown() noexcept {
   s_replacementIndex.clear();
+  s_textureSets.clear();
+  s_sharedTextureSet = -1;
+  s_appliedTextureSet = -1;
   for (auto& icons : s_buttonIconIndex) icons.clear();
   s_replacementCache.clear();
   s_failedKeys.clear();
@@ -921,6 +997,32 @@ bool take_button_icon_style_change() noexcept {
       s_failedKeys.erase(key);
     }
   }
+  return true;
+}
+
+void set_texture_sets(const char* list) noexcept { s_textureSetList = list != nullptr ? list : ""; }
+
+void select_texture_set(const char* key) noexcept {
+  std::lock_guard lock(s_textureSetMutex);
+  s_wantedTextureSet = texture_set_key(key != nullptr ? key : "");
+  s_textureSetChanged.store(true);
+}
+
+bool take_texture_set_change() noexcept {
+  if (!s_textureSetChanged.load(std::memory_order_relaxed) || !s_textureSetChanged.exchange(false)) return false;
+  int wanted = -1;
+  {
+    std::lock_guard lock(s_textureSetMutex);
+    if (!s_wantedTextureSet.empty()) wanted = find_texture_set(s_wantedTextureSet);
+  }
+  if (wanted == s_appliedTextureSet) return false;
+  s_appliedTextureSet = wanted;
+  // The same name may be another picture now (or none).
+  s_replacementCache.clear();
+  s_replacementLru.clear();
+  s_replacementCacheBytes = 0;
+  s_failedKeys.clear();
+  s_reportedMisses.clear();
   return true;
 }
 

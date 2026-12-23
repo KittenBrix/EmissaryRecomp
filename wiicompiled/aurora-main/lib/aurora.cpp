@@ -2839,6 +2839,16 @@ void aurora_set_button_icon_style(int style) {
   aurora::gfx::texture_replacement::set_button_icon_style(style);
 #endif
 }
+void aurora_set_texture_sets(const char* list) {
+#ifdef AURORA_ENABLE_GX
+  aurora::gfx::texture_replacement::set_texture_sets(list);
+#endif
+}
+void aurora_select_texture_set(const char* key) {
+#ifdef AURORA_ENABLE_GX
+  aurora::gfx::texture_replacement::select_texture_set(key);
+#endif
+}
 int aurora_button_icon_style() {
 #ifdef AURORA_ENABLE_GX
   return aurora::gfx::texture_replacement::button_icon_style();

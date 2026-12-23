@@ -186,6 +186,11 @@ bool aurora_flush_efb_copy_to_ram(void* dest);
 bool aurora_read_display_copy(uint8_t* rgba, uint32_t width, uint32_t height);
 // Button prompt textures for the controller in use: 0 xbox, 1 playstation, 2 nintendo, -1 the game's own.
 void aurora_set_button_icon_style(int style);
+// Folders of custom textures (Dolphin's names) per game: UTF-8 lines "<key>\t<folder>", a line with an empty key for
+// every game. Before aurora_initialize, which indexes them all. The user's own folders come first.
+void aurora_set_texture_sets(const char* list);
+// The key of the game that runs now, at any time (none has it: only the folders for every game).
+void aurora_select_texture_set(const char* key);
 // The icon set in use (-1 = the game's own), and whether a texture from button_icons/<style>/marker<id> was drawn
 // in the last couple of frames.
 int aurora_button_icon_style();

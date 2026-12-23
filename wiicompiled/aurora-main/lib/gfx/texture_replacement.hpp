@@ -19,4 +19,10 @@ std::string build_texture_replacement_name(const GXTexObj_& obj) noexcept;
 void set_button_icon_style(int style) noexcept;
 bool take_button_icon_style_change() noexcept;
 int button_icon_style() noexcept;
+// aurora_set_texture_sets, aurora_select_texture_set.
+void set_texture_sets(const char* list) noexcept;
+void select_texture_set(const char* key) noexcept;
+// On the renderer's thread, before textures are resolved: true once after another set was selected, so every texture
+// has to be looked up again.
+bool take_texture_set_change() noexcept;
 } // namespace aurora::gfx::texture_replacement

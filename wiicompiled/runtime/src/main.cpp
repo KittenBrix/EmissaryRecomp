@@ -93,6 +93,7 @@ extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint
 #include "ppc_runtime.h"
 #include "aurora_events.h"
 #include "display_settings.h"
+#include "env_utf8.h"
 #include "display_refresh.h"
 #include "graphics_info.h"
 #include "wii_remote_input.h"
@@ -1731,6 +1732,14 @@ int RuntimeMain(int argc, char** argv) {
         auroraConfig.allowTextureReplacements = RuntimeConfigFile::TextureReplacements(true);
         auroraConfig.allowTextureDumps = auroraConfig.allowTextureReplacements &&
                                          RuntimeConfigFile::TextureDumps(false);
+        // The Brawl Online launcher's texture packs, one set per SD card (docs/design/skins.md of brawlonline.net):
+        // the list's file, and the card the game starts on. A game switch selects its card's (game_switch.cpp).
+        if (const std::string list = EnvUtf8::Get("BRAWL_TEXTURE_FOLDERS"); !list.empty()) {
+            std::ifstream in(std::filesystem::path(std::u8string(list.begin(), list.end())), std::ios::binary);
+            const std::string text{std::istreambuf_iterator<char>(in), {}};
+            aurora_set_texture_sets(text.c_str());
+            aurora_select_texture_set(EnvUtf8::Get("BRAWL_TEXTURE_CARD").c_str());
+        }
         // Anti-aliasing and texture filtering as last chosen (the first start's preset changes them before the first
         // frame: settings_video.inc).
         auroraConfig.msaa = RuntimeConfigFile::Msaa(1);

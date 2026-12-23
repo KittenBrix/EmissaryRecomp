@@ -1183,6 +1183,22 @@ static void prune_idle_texture_caches() noexcept {
   }
 }
 
+static void clear_static_texture_cache_entries() noexcept {
+  s_textureObjectCaches.clear();
+  s_tlutObjectCaches.clear();
+  s_staticTextureSourceCache.clear();
+  s_staticPaletteTextureSourceCache.clear();
+  s_texObjSourceKeys.clear();
+  s_texObjPaletteSourceKeys.clear();
+  s_texObjSourceKeyMemo.reset();
+  s_texObjPaletteSourceKeyMemo.reset();
+  clear_static_source_front_cache();
+  for (auto& entry : s_textureResolveIdentityCache) {
+    entry.valid = false;
+    entry.binding.reset();
+  }
+}
+
 void invalidate_static_texture_cache() noexcept {
   // Nothing has been marked reusable since the last bump, so every entry in every tier is already stale at the current revision.
   if (s_textureCacheStamps == 0) {
@@ -1194,19 +1210,7 @@ void invalidate_static_texture_cache() noexcept {
   if (s_staticTextureCacheValidationRevision == 0) {
     // Unreachable with a 64-bit counter, but if it ever wraps, no stamped revision may survive into the reused revision.
     s_staticTextureCacheValidationRevision = 1;
-    s_textureObjectCaches.clear();
-    s_tlutObjectCaches.clear();
-    s_staticTextureSourceCache.clear();
-    s_staticPaletteTextureSourceCache.clear();
-    s_texObjSourceKeys.clear();
-    s_texObjPaletteSourceKeys.clear();
-    s_texObjSourceKeyMemo.reset();
-    s_texObjPaletteSourceKeyMemo.reset();
-    clear_static_source_front_cache();
-    for (auto& entry : s_textureResolveIdentityCache) {
-      entry.valid = false;
-      entry.binding.reset();
-    }
+    clear_static_texture_cache_entries();
   }
 
   // Everything else is revision-gated: the texture object memo, the TLUT textures (re-proved by palette digest), the static source front cache and the resolve identity cache all miss on the new revision without being torn down, so the bump costs one increment instead of dropping GPU textures and rebuilding hash tables.
@@ -1399,6 +1403,11 @@ std::atomic<u32> g_spmMarkerFrames[8];
 void resolve_sampled_textures(const ShaderInfo& info) noexcept {
   ZoneScoped;
   if (gfx::texture_replacement::take_button_icon_style_change()) invalidate_static_texture_cache();
+  if (gfx::texture_replacement::take_texture_set_change()) {
+    // Another game's textures: a picture whose bytes stayed the same would keep the one it was given.
+    clear_static_texture_cache_entries();
+    invalidate_static_texture_cache();
+  }
   struct MarkerCheck {
     const ShaderInfo& info;
     ~MarkerCheck() {
