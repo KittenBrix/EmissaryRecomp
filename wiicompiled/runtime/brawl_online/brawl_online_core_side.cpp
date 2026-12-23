@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include <aurora/aurora.h>
+
 #include "BrawlOnline/Compat.h"
 #include "BrawlOnline/Config/OnlineSettings.h"
 #include "BrawlOnline/Engine.h"
@@ -214,6 +216,11 @@ public:
     // Who this player runs, in mm's hello and tickets and the game reports (Brawl Online's
     // `engine` / `engineVersion`; docs/design/brawl-online-core.md §10, "Which engine").
     BrawlOnline::EngineIdentity Identity() const override { return {"emissary", MKW_RELEASE_VERSION}; }
+#ifdef BRAWL_ONLINE_ENGINE_WINDOW_FOCUS
+    // game-status.json `focused`: the launcher's match-found and room-joined sounds play only while
+    // the game isn't in front (Brawl Online bug report #950).
+    std::optional<bool> WindowFocused() const override { return aurora_window_focused(); }
+#endif
     // A search of several games (KeptSwitch above).
     void AtMenus(const std::string& key) override { KeptSwitch::AtMenus(key); }
     bool SwitchGame(const std::string& key, const std::string& name, const std::string& card,
