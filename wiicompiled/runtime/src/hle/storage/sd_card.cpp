@@ -70,6 +70,7 @@ std::map<uint64_t, std::array<unsigned char, kSector>> g_writeOverlay;
 fs::path g_imagePath;
 // The player's skins on the card in the slot (sd_overlay.h), and what was read for the others a switch may go to.
 std::shared_ptr<const SdOverlay::Overlay> g_overlay;
+SdOverlay::Journal g_journal;  // the game's writes for the launcher (BRAWL_SD_KEEP_WRITES)
 fs::path g_folder;  // empty: a plain image, nothing to sync back
 
 SdCard::ProgressHandler g_progress = nullptr;
@@ -643,6 +644,18 @@ bool OpenLocked() {
     } else {
         return false;
     }
+    // (UserData/sd.raw is the launcher's link to the card: BRAWL_SD_CARD is the card's own path.)
+    const std::string card = g_folder.empty() ? EnvUtf8::Get("BRAWL_SD_CARD") : std::string();
+    if (!g_volatileWrites && !card.empty() && EnvUtf8::Get("BRAWL_SD_KEEP_WRITES") == "1") {
+        std::string writes;
+        auto overlay = SdOverlay::ForCard(EnvUtf8::Get("BRAWL_SD_CARD_LIST"), card, Utf8(g_imagePath), &writes);
+        // Only with a place for the writes: the card gets them otherwise, and the game no skins.
+        if (overlay && g_journal.Open(writes)) {
+            g_overlay = overlay;
+            g_volatileWrites = true;
+            RT_LOGF(RT_TAG_NAND, "[sd] the game's writes are kept in '%s'\n", writes.c_str());
+        }
+    }
     g_image = OpenFile(g_imagePath, g_volatileWrites ? "rb" : "r+b");
     if (g_volatileWrites) RT_LOGF(RT_TAG_NAND, "[sd] per-client volatile writes; base image is read-only\n");
     if (!g_image) {
@@ -650,8 +663,7 @@ bool OpenLocked() {
         return false;
     }
     g_size = g_imageSize = fs::file_size(g_imagePath, ec) / kSector * kSector;
-    // (UserData/sd.raw is the launcher's link to the card: BRAWL_SD_CARD is the card's own path.)
-    if (g_folder.empty()) g_overlay = OverlayFor(EnvUtf8::Get("BRAWL_SD_CARD"), Utf8(g_imagePath));
+    if (!card.empty() && !g_journal.IsOpen()) g_overlay = OverlayFor(card, Utf8(g_imagePath));
     if (g_overlay) g_size = g_overlay->CardSize();
     RT_LOGF(RT_TAG_NAND, "[sd] SD card inserted: '%s' (%llu MiB)\n", Utf8(g_imagePath).c_str(),
             static_cast<unsigned long long>(g_size / kMiB));
@@ -725,6 +737,9 @@ bool Write(uint64_t offset, const void* source, size_t length) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!OpenLocked() || offset > g_size || length > g_size - offset) return false;
     if (!g_volatileWrites) return WriteCard(g_image, offset, source, length);
+    if (g_journal.IsOpen() && length && !g_journal.Append(offset, source, length)) {
+        RT_LOGF(RT_TAG_NAND, "[sd] the game's writes are no longer kept (the disk is full?)\n");
+    }
     const auto* bytes = static_cast<const unsigned char*>(source);
     while (length) {
         const uint64_t sector = offset / kSector;
@@ -758,6 +773,7 @@ bool SwitchImage(const std::string& path, const std::vector<std::pair<uint64_t, 
     std::error_code ec;
     const uint64_t size = fs::file_size(next, ec) / kSector * kSector;
     if (g_image) std::fclose(g_image);
+    g_journal.Close();  // (another card's: its overlay is the list's, and what is written there is dropped)
     g_image = image;
     g_imagePath = next;
     g_size = g_imageSize = size;
@@ -819,6 +835,7 @@ static void ShutdownImpl() {
     if (!g_image) return;
     std::fclose(g_image);
     g_image = nullptr;
+    g_journal.Close();
     g_overlay.reset();
     g_writeOverlay.clear();
     if (g_folder.empty()) return;

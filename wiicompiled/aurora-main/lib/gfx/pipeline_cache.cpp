@@ -4,6 +4,7 @@
 #include "../gx/pipeline.hpp"
 #include "../fs_helper.hpp"
 #include "../gpu/gpu.hpp"
+#include "../gpu/spirv_cache.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -79,6 +80,9 @@ constexpr size_t MaxPipelineWorkers = 22;
 // them to finish. Now the game's own threads come first, other programs get their share, and a frame's pipeline
 // (promoted out of the background queue when drawn) has the priority workers to itself.
 constexpr size_t MaxBackgroundPipelineWorkers = MaxPipelineWorkers / 2;
+// More of them would help little: with the shaders read from their file (gpu/spirv_cache.hpp) a prewarm of 9,900
+// pipelines takes about 0.2 s, and on the first start without that file 14 instead of 8 at this priority saved a second
+// but made a normal program's timer over 5 ms late 125 times instead of 3.
 // For synchronous pipeline fallback (OpenGL)
 #ifdef NDEBUG
 constexpr size_t BuildPipelinesPerFrame = 5;
@@ -547,7 +551,10 @@ static void note_pipeline_queue_drained() {
   }
   const auto elapsed =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - g_prewarmStart);
-  Log.info("Pipeline prewarm finished: {} pipelines in {:.1f} s", g_prewarmCount, elapsed.count() / 1000.0);
+  const auto shaders = gpu::shader::spirv_cache::stats();
+  Log.info("Pipeline prewarm finished: {} pipelines in {:.1f} s ({} shaders from the shader cache, {} compiled)",
+           g_prewarmCount, elapsed.count() / 1000.0, shaders.found, shaders.made);
+  gpu::shader::spirv_cache::prewarm_finished();
 }
 
 // First-use cost per backend (Direct3D 12 compiles HLSL before the driver does): a line every 200 pipelines built on

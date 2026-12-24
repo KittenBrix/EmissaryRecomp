@@ -945,6 +945,19 @@ target_compile_definitions(mkw_b0xx_keyboard_tests PRIVATE TARGET_PC)
 target_compile_features(mkw_b0xx_keyboard_tests PRIVATE cxx_std_17)
 add_test(NAME mkw_b0xx_keyboard_tests COMMAND mkw_b0xx_keyboard_tests)
 
+# aurora's compiled shaders kept between starts (gpu/spirv_cache.cpp), against a folder in the temporary directory.
+if(TARGET glslang AND TARGET xxhash AND TARGET fmt::fmt AND TARGET ZLIB::ZLIB)
+    add_executable(mkw_spirv_cache_tests
+        "${CMAKE_CURRENT_LIST_DIR}/tests/spirv_cache_tests.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/lib/gpu/spirv_cache.cpp")
+    target_include_directories(mkw_spirv_cache_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/include"
+        "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/lib")
+    target_link_libraries(mkw_spirv_cache_tests PRIVATE fmt::fmt xxhash glslang ZLIB::ZLIB)
+    target_compile_features(mkw_spirv_cache_tests PRIVATE cxx_std_20)
+    target_compile_options(mkw_spirv_cache_tests PRIVATE -UNDEBUG)
+    add_test(NAME mkw_spirv_cache_tests COMMAND mkw_spirv_cache_tests)
+endif()
+
 # Test the same context backend linked into the runtime on each target.
 add_executable(mkw_host_context_tests
     "${CMAKE_CURRENT_LIST_DIR}/tests/host_context_tests.cpp"
