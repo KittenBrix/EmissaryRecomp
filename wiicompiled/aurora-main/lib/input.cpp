@@ -12,8 +12,6 @@
 #include <absl/container/flat_hash_map.h>
 #include <algorithm>
 #include <array>
-#include <atomic>
-#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -640,24 +638,6 @@ void set_mouse_scroll(const float scrollX, const float scrollY) noexcept {
 void get_mouse_scroll(float* scrollX, float* scrollY) noexcept {
   *scrollX = g_MouseStatus.scrollX;
   *scrollY = g_MouseStatus.scrollY;
-}
-
-static std::atomic<std::chrono::steady_clock::rep> g_lastPlayerInput{0};
-
-void note_player_input(const PADStatus& status) noexcept {
-  // Far past a worn stick's rest position or a resting finger.
-  constexpr int kStick = 40;
-  constexpr int kTrigger = 80;
-  if (status.button != 0 || std::abs(status.stickX) >= kStick || std::abs(status.stickY) >= kStick ||
-      std::abs(status.substickX) >= kStick || std::abs(status.substickY) >= kStick ||
-      status.triggerLeft >= kTrigger || status.triggerRight >= kTrigger) {
-    g_lastPlayerInput.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
-  }
-}
-
-std::chrono::steady_clock::time_point last_player_input() noexcept {
-  return std::chrono::steady_clock::time_point{
-      std::chrono::steady_clock::duration{g_lastPlayerInput.load(std::memory_order_relaxed)}};
 }
 
 void shutdown() noexcept {
