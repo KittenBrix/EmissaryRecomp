@@ -1190,6 +1190,7 @@ static u32 read_pads(PADStatus* status, const bool peek) {
       status[i].triggerRight = static_cast<int8_t>(tr);
       // A GameCube controller on the adapter: its own sticks and triggers instead (see read_gamecube_raw).
       read_gamecube_raw(controller, i, status[i]);
+      aurora::input::note_player_input(status[i]);
 
       if (controller->m_hasRumble) {
         rumbleSupport |= PAD_CHAN0_BIT >> i;

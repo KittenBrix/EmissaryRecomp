@@ -13,6 +13,7 @@
 #include "gx/shader_info.hpp"
 #include "imgui.hpp"
 #include "gpu/gpu.hpp"
+#include "present_stall_hold.hpp"
 #endif
 
 #include "input.hpp"
@@ -1159,6 +1160,20 @@ std::atomic<int64_t> g_lastAcquireNanos{0};
 // When the presenter last called present (presenter thread only).
 PresentClock::time_point g_lastPresentCall{};
 
+// See PresentStallHold: only X11 has such presents.
+bool present_stall_hold_wanted() {
+#if defined(__linux__) && !defined(__ANDROID__)
+  static const bool wanted = [] {
+    const char* driver = SDL_GetCurrentVideoDriver();
+    return driver != nullptr && std::strcmp(driver, "x11") == 0;
+  }();
+  return wanted;
+#else
+  return false;
+#endif
+}
+PresentStallHold g_presentStallHold;
+
 bool present_presentation_job(const PresentationJob& job) {
   ZoneScoped;
   const auto submissionStarted = PresentClock::now();
@@ -1175,6 +1190,10 @@ bool present_presentation_job(const PresentationJob& job) {
   bool presented = false;
   if (g_surfaceReconfigurePending.load(std::memory_order_acquire) ||
       window::native_resize_pending() || !window::is_presentable()) {
+    return false;
+  }
+  if (present_stall_hold_wanted() &&
+      g_presentStallHold.holding(PresentClock::now(), window::window_focused(), input::last_player_input())) {
     return false;
   }
   std::chrono::nanoseconds lateBy{};
@@ -1333,6 +1352,15 @@ bool present_presentation_job(const PresentationJob& job) {
              std::chrono::duration<double, std::milli>(scheduleWaitDuration).count(),
              std::chrono::duration<double, std::milli>(presentDuration).count(),
              rebuildRequested ? "; rebuilding the surface" : "");
+    if (present_stall_hold_wanted()) {
+      const auto hold = g_presentStallHold.note_present(PresentClock::now(), presentDuration, window::window_focused(),
+                                                        input::last_player_input());
+      if (hold > std::chrono::nanoseconds::zero()) {
+        Log.warn("The graphics driver held that present, and maybe the desktop with it: no frames shown for {} s, or "
+                 "until the game has the focus or a controller input",
+                 std::chrono::duration_cast<std::chrono::seconds>(hold).count());
+      }
+    }
     if (rebuildRequested) {
       request_surface_reconfigure();
     }

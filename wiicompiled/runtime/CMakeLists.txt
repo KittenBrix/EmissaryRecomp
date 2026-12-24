@@ -936,6 +936,12 @@ if(TARGET glslang AND TARGET xxhash AND TARGET fmt::fmt AND TARGET ZLIB::ZLIB)
     add_test(NAME mkw_spirv_cache_tests COMMAND mkw_spirv_cache_tests)
 endif()
 
+add_executable(mkw_present_stall_hold_tests "${CMAKE_CURRENT_LIST_DIR}/tests/present_stall_hold_tests.cpp")
+target_include_directories(mkw_present_stall_hold_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../aurora-main/lib")
+target_compile_features(mkw_present_stall_hold_tests PRIVATE cxx_std_20)
+target_compile_options(mkw_present_stall_hold_tests PRIVATE -UNDEBUG)
+add_test(NAME mkw_present_stall_hold_tests COMMAND mkw_present_stall_hold_tests)
+
 # Test the same context backend linked into the runtime on each target.
 add_executable(mkw_host_context_tests
     "${CMAKE_CURRENT_LIST_DIR}/tests/host_context_tests.cpp"

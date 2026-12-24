@@ -2,6 +2,7 @@
 
 #include <string>
 #include <array>
+#include <chrono>
 #include "dolphin/pad.h" // For PADDeaZones and PADButtonMapping
 #include "SDL3/SDL_gamepad.h"
 #include "SDL3/SDL_keyboard.h"
@@ -80,6 +81,10 @@ extern absl::flat_hash_map<Uint32, GameController> g_GameControllers;
 
 void set_mouse_scroll(float scrollX, float scrollY) noexcept;
 void get_mouse_scroll(float* scrollX, float* scrollY) noexcept;
+
+// When a controller last had a button, stick or trigger held (never: the epoch). Any thread.
+void note_player_input(const PADStatus& status) noexcept;
+std::chrono::steady_clock::time_point last_player_input() noexcept;
 
 void shutdown() noexcept;
 } // namespace aurora::input
