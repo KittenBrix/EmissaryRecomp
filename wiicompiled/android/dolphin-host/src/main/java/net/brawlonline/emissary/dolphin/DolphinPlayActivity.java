@@ -36,6 +36,8 @@ public class DolphinPlayActivity extends FragmentActivity {
     private static final String EXTRA_BOOT = "net.brawlonline.emissary.dolphin.BOOT";
     private static final String EXTRA_DISC = "net.brawlonline.emissary.dolphin.DISC";
     private static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
+    /** What goes on the card with the player's skins, or none (the app's SkinsNative.playCards). */
+    private static final String EXTRA_CARD_LIST = "net.brawlonline.emissary.dolphin.CARD_LIST";
     private static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
     private static final String EXTRA_REPLAY_COMM = "net.brawlonline.emissary.dolphin.REPLAY_COMM";
     /** A game added on the launcher's Games page (Brawl Online test build): its disc image, booted as it is. */
@@ -62,6 +64,7 @@ public class DolphinPlayActivity extends FragmentActivity {
             }
             new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
                 NativeConfig.setBoolean(BASE, DOLPHIN, "Core", "WiiSDCard", false);
+                setCardList(null);
                 NativeConfig.setBoolean(BASE, DOLPHIN, "Analytics", "PermissionAsked", true);
                 NativeConfig.save(BASE);
                 DolphinGamepad.askAdapterPermission(this, () -> {
@@ -114,6 +117,7 @@ public class DolphinPlayActivity extends FragmentActivity {
         }
         new AfterDirectoryInitializationRunner().runWithLifecycle(this, () -> {
             applySettings(disc, card);
+            setCardList(getIntent().getStringExtra(EXTRA_CARD_LIST));
             // A GameCube adapter: Android's question to use it now, over the launcher, not over the starting game (a
             // playback has nobody playing: nothing to ask).
             final Runnable start = () -> {
@@ -182,6 +186,12 @@ public class DolphinPlayActivity extends FragmentActivity {
             default:
                 return true;
         }
+    }
+
+    /** Dolphin's own setting for it stays between games, so every start sets it: "" for none. */
+    private static void setCardList(String list) {
+        NativeConfig.setString(BASE, DOLPHIN, "Core", "WiiSDCardList", list == null ? "" : list);
+        NativeConfig.save(BASE);
     }
 
     /** What the desktop launcher passes its netplay Dolphin, as settings (Android's Dolphin has no command line). */

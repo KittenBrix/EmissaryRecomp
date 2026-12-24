@@ -32,6 +32,8 @@ it). You need, once:
    `PPOnline.rel` is built from that repository's `game-code` (`python tools/gamecode/setup_toolchain.py`, then
    `sh game-code/build.sh`, on Linux or WSL), or taken from an installed Brawl Online's `resources\plugins`. Elsewhere:
    `-LauncherBundle` / `-Plugins` (or `BRAWL_LAUNCHER_ANDROID` / `BRAWL_ONLINE_PLUGINS`).
+   `-SkinsLibrary` (`BRAWL_ONLINE_SKINS`) adds the Skins page's `libbrawlskins.so` (brawlonline.net
+   `launcher/src-tauri/android/build.sh`).
 
 Then:
 

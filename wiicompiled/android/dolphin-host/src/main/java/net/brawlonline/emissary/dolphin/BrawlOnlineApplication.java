@@ -78,6 +78,7 @@ public class BrawlOnlineApplication extends DolphinApplication {
                 MatchRefreshRate.apply(a);
                 AppCalls.call("NetworkWatch", "start", new Class<?>[] {Context.class}, a);
                 if (b == null) GamePerformance.warnIfHot(a);
+                a.getWindow().getDecorView().post(() -> PlaybackMenu.add((EmulationActivity) a));
             }
         }
         @Override public void onActivityStarted(Activity a) {}

@@ -34,25 +34,32 @@ import java.util.Map;
 public final class LauncherActivity extends Activity {
     /** Request code of pickFile's picker. */
     private static final int PICK_FILE = 0x51C;
-    private java.util.concurrent.CompletableFuture<Uri> pendingPick;
+    private java.util.concurrent.CompletableFuture<java.util.List<Uri>> pendingPick;
 
     /**
      * Android's file picker, for the page's showOpenDialog (LauncherEndpoints): the document chosen, or null when the
      * player backed out. Blocks the calling (bridge) thread until then.
      */
     Uri pickFile() throws Exception {
-        final java.util.concurrent.CompletableFuture<Uri> pick = new java.util.concurrent.CompletableFuture<>();
+        final java.util.List<Uri> picked = pickFiles("*/*", false);
+        return picked.isEmpty() ? null : picked.get(0);
+    }
+
+    /** The same picker for files of a type, `many` at once too: those chosen, or none. */
+    java.util.List<Uri> pickFiles(String type, boolean many) throws Exception {
+        final java.util.concurrent.CompletableFuture<java.util.List<Uri>> pick = new java.util.concurrent.CompletableFuture<>();
         synchronized (this) {
-            if (pendingPick != null) pendingPick.complete(null);
+            if (pendingPick != null) pendingPick.complete(java.util.Collections.emptyList());
             pendingPick = pick;
         }
         runOnUiThread(() -> {
-            final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type)
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many);
             try {
                 startActivityForResult(intent, PICK_FILE);
             } catch (RuntimeException e) {
                 Log.w(TAG, "file picker", e);
-                pick.complete(null);
+                pick.complete(java.util.Collections.emptyList());
             }
         });
         return pick.get();
@@ -62,12 +69,20 @@ public final class LauncherActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != PICK_FILE) return;
-        final java.util.concurrent.CompletableFuture<Uri> pick;
+        final java.util.concurrent.CompletableFuture<java.util.List<Uri>> pick;
         synchronized (this) {
             pick = pendingPick;
             pendingPick = null;
         }
-        if (pick != null) pick.complete(result == RESULT_OK && data != null ? data.getData() : null);
+        if (pick == null) return;
+        final java.util.List<Uri> picked = new java.util.ArrayList<>();
+        if (result == RESULT_OK && data != null) {
+            // Several are in the clip data, one is the intent's own.
+            final android.content.ClipData clip = data.getClipData();
+            if (clip == null && data.getData() != null) picked.add(data.getData());
+            for (int i = 0; clip != null && i < clip.getItemCount(); i++) picked.add(clip.getItemAt(i).getUri());
+        }
+        pick.complete(picked);
     }
 
     static final String TAG = "BrawlOnlineLauncher";

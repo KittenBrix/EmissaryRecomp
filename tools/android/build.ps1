@@ -38,6 +38,9 @@ param(
     # makes (launcher/release/plugins) or an installed launcher has (resources/plugins). Default: BRAWL_ONLINE_PLUGINS,
     # else ..\bo-android-platform's staged one. Without it that button is not shown.
     [string]$Plugins = $env:BRAWL_ONLINE_PLUGINS,
+    # The launcher's Skins page's library (app/SkinsNative.java): libbrawlskins.so for -Abi, built from a brawlonline.net
+    # launcher/src-tauri/android. Default: BRAWL_ONLINE_SKINS. Without it the page says the build has no skins.
+    [string]$SkinsLibrary = $env:BRAWL_ONLINE_SKINS,
     # arm64-v8a (phones), or x86_64 (the emulator, natively: no ARM translation; SSE4.2 baseline, as
     # emulators hide AVX). Each ABI has its own build directory and jniLibs folder; the APK carries
     # every ABI built so far, and a device runs its preferred one.
@@ -243,6 +246,11 @@ Get-ChildItem -LiteralPath $androidBuild -Recurse -Filter '*.so' | Where-Object 
         "bundled $($_.Name)"
     }
 $assets = Join-Path $native 'assets\runtime'
+if ($SkinsLibrary) {
+    & $strip --strip-unneeded -o (Join-Path $libDir 'libbrawlskins.so') $SkinsLibrary
+    if ($LASTEXITCODE -ne 0) { throw "llvm-strip failed: $SkinsLibrary" }
+    "skins: $SkinsLibrary"
+}
 if (Test-Path $assets) { Remove-Item -Recurse -Force $assets }
 New-Item -ItemType Directory -Force $assets | Out-Null
 foreach ($file in 'dsp_coef.bin', 'cacert.pem', 'initial_pipeline_cache.db') {

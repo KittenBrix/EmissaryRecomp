@@ -49,6 +49,8 @@ public final class GameActivity extends SDLActivity {
     private static final String TAG = "Emissary";
     /** A playback (the launcher's spectate or replays): the comm file the core plays (BRAWL_ONLINE_REPLAY_COMM). */
     static final String EXTRA_REPLAY_COMM = "replayComm";
+    /** What goes on Project+'s card with the player's skins (BRAWL_SD_CARD_LIST, SkinsNative.playCards). */
+    static final String EXTRA_CARD_LIST = "cardList";
     /** A mod of Project+ played online (LauncherGame android:playMod): its card, boot file, folder and name. */
     static final String EXTRA_MOD_CARD = "modCard", EXTRA_MOD_BOOT = "modBoot", EXTRA_MOD_FOLDER = "modFolder",
             EXTRA_MOD_NAME = "modName";
@@ -74,7 +76,8 @@ public final class GameActivity extends SDLActivity {
             Os.setenv("WIICOMPILED_RUNTIME_DIR", runtimeDir(this).getAbsolutePath(), true);
             Os.setenv("WIICOMPILED_DATA_DIR", dataDir(this).getAbsolutePath(), true);
             // Brawl Online: the online card's codes, the netplay save, the core's User folder (or none, offline).
-            Online.prepareLaunch(this, getIntent().getStringExtra(EXTRA_REPLAY_COMM), mod);
+            Online.prepareLaunch(this, getIntent().getStringExtra(EXTRA_REPLAY_COMM), mod,
+                    getIntent().getStringExtra(EXTRA_CARD_LIST));
         } catch (Exception e) {
             Log.e(TAG, "could not prepare the game's files", e);
             Toast.makeText(this, "Could not prepare the game's files: " + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -104,6 +107,7 @@ public final class GameActivity extends SDLActivity {
             mLayout.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
                     fitSurface(right - left, bottom - top));
         }
+        if (playback && !mBrokenLibraries) MenuButton.add(this, GameActivity::openMenu);
         // The system Back (button or gesture) opens and works the game's options menu (settings_overlay.cpp takes SDL's
         // AC_BACK as Escape). From Android 13, with predictive back, the system hands Back to a callback instead of
         // sending the activity a key (Android 17 calls it a key gesture), so SDL never saw it: the callback sends one.
@@ -112,10 +116,15 @@ public final class GameActivity extends SDLActivity {
                 // As Escape: a KEYCODE_BACK sent this way never reached the game (Galaxy S24 Ultra, Android 16), and
                 // Escape is the same thing to the menu (open, back, cancel the mapping wizard).
                 Log.i(TAG, "system Back: sent to the game as Escape");
-                SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_ESCAPE);
-                SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_ESCAPE);
+                openMenu();
             });
         }
+    }
+
+    /** Opens the game's options menu, or goes back in it. */
+    private static void openMenu() {
+        SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_ESCAPE);
+        SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_ESCAPE);
     }
 
     /**

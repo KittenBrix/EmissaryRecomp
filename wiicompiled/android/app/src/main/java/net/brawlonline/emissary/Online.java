@@ -154,15 +154,16 @@ final class Online {
     }
 
     static void prepareLaunch(Context c, String replayComm) throws IOException {
-        prepareLaunch(c, replayComm, null);
+        prepareLaunch(c, replayComm, null, null);
     }
 
     /**
      * Sets up files/ for this start, online or not, and the launch environment (Os.setenv, and launch.env for
      * a runtime under a native bridge, which Os.setenv does not reach: runtime/src/main.cpp). `mod`: a mod of
      * Project+ played online, on its own card (BRAWL_SD_IMAGE) with its folder's codes and its boot file.
+     * `cardList`: what goes on P+'s card with the player's skins, or null (runtime/src/hle/storage/sd_overlay.h).
      */
-    static void prepareLaunch(Context c, String replayComm, Mod mod) throws IOException {
+    static void prepareLaunch(Context c, String replayComm, Mod mod, String cardList) throws IOException {
         // A mod plays online only (the launcher checked the account): its card is not P+'s, which `active` asks for.
         final boolean online = mod != null ? enabled(c) && hasNetplaySave(c) && signedIn(c) : active(c);
         if (mod != null && !online) {
@@ -192,6 +193,10 @@ final class Online {
             // The mod's card in place of files/sd.raw (runtime/src/hle/storage/sd_card.cpp): the desktop links it as
             // UserData/sd.raw, which Android's shared storage can't.
             if (mod != null) env.append("BRAWL_SD_IMAGE=").append(mod.card.getAbsolutePath()).append('\n');
+            if (cardList != null) {
+                env.append("BRAWL_SD_CARD=").append(card(c).getAbsolutePath()).append('\n');
+                env.append("BRAWL_SD_CARD_LIST=").append(cardList).append('\n');
+            }
         }
         // A test build's performance log (PerfMonitor): the runtime's fps log too, a `pacing:` line every 2 s.
         if (BuildConfig.PERF_LOG) env.append("NSMBW_LOG_FPS=1\n");
@@ -233,6 +238,13 @@ final class Online {
                 Os.unsetenv("BRAWL_ONLINE_SYS_DIR");
                 Os.unsetenv("BRAWL_ONLINE_BOOT_FILE");
                 Os.unsetenv("BRAWL_SD_IMAGE");
+            }
+            if (online && cardList != null) {
+                Os.setenv("BRAWL_SD_CARD", card(c).getAbsolutePath(), true);
+                Os.setenv("BRAWL_SD_CARD_LIST", cardList, true);
+            } else {
+                Os.unsetenv("BRAWL_SD_CARD");
+                Os.unsetenv("BRAWL_SD_CARD_LIST");
             }
             if (BuildConfig.PERF_LOG) Os.setenv("NSMBW_LOG_FPS", "1", true);
             // debug.env's values win over the app's own (above): a developer's BRAWL_ONLINE_CORE, say (the
