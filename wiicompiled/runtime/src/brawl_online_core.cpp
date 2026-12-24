@@ -456,6 +456,10 @@ bool SdCardImage(char* out, size_t size) {
     return true;
 }
 
+void SdCardStamp(const char* card, char* out, size_t size) {
+    if (size != 0) std::snprintf(out, size, "%s", SdCard::OverlayStamp(card).c_str());
+}
+
 bool BrawlSaveDir(char* out, size_t size) {
     const std::filesystem::path dir = RuntimeNandPath::DiscoverNandRootPath() / "title" / "00010000" / "52534245" / "data";
     const std::u8string text = dir.generic_u8string();

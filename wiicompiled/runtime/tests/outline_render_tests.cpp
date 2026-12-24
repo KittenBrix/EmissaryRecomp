@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <stdexcept>
 
@@ -46,6 +47,8 @@ struct ModelFixture {
     bool flatMaterial = false;
     bool foregroundBlocker = false;
     bool teamBattle = false;
+    // An orthographic projection covering the perspective one's picture of the quad (Brawl's off-screen bubble).
+    bool orthographic = false;
 };
 enum class MaterialFixture {
     Flat,
@@ -238,7 +241,8 @@ Pixels render(unsigned splits, bool laterForeground = false, unsigned listMode =
     GXSetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
     GXSetFog(GX_FOG_NONE, 0, 1, 1, 10, GXColor{0, 0, 0, 0});
     const float projection[]{0, 1, 0, 1, 0, -1.f / 9.f, -10.f / 9.f};
-    GXSetProjectionv(projection);
+    const float orthographic[]{1, .5f, 0, .5f, 0, -1.f / 9.f, -10.f / 9.f};
+    GXSetProjectionv(model.orthographic ? orthographic : projection);
     float identity[3][4]{{std::cos(depth.angle), 0, std::sin(depth.angle) * depth.scale, 0},
                          {0, 1, 0, 0},
                          {-std::sin(depth.angle), 0, std::cos(depth.angle) * depth.scale, 0}};
@@ -601,6 +605,27 @@ int main(int argc, char** argv) {
             color_near(bodyOnly, {128, 179, 128}, "non-fighter or XLU draw received an outline shell");
             require(bodyOnly == renderModel(model, 4), "staging continuation outlined an excluded model pass");
             require(bodyOnly != opaqueBlend, "model-pass fixture did not distinguish an admitted shell");
+        }
+        {
+            // The shell's push is a share of the picture's height. Under perspective the distance in it is divided
+            // out again; an orthographic projection divides by nothing, and with the distance kept (20 here) the
+            // shell was twice the perspective one (bug report #924: an off-screen fighter's bubble filled with it).
+            const ModelFixture ortho{true, 1, false, false, false, false, true};
+            const auto perspectiveShell = renderModel({}), orthoShell = renderModel(ortho);
+            gfx::outline::set_3ds_style(0.f);
+            const auto perspectiveBody = renderModel({}), orthoBody = renderModel(ortho);
+            gfx::outline::set_3ds_style(1.f);
+            const auto changed = [](const Pixels& a, const Pixels& b) {
+                size_t n = 0;
+                for (size_t i = 0; i < a.size(); i += 4)
+                    n += std::memcmp(&a[i], &b[i], 3) != 0;
+                return n;
+            };
+            const size_t perspectiveEdge = changed(perspectiveShell, perspectiveBody),
+                         orthoEdge = changed(orthoShell, orthoBody);
+            std::fprintf(stderr, "edge pixels: perspective %zu, orthographic %zu\n", perspectiveEdge, orthoEdge);
+            require(perspectiveEdge > 0, "perspective fixture lost its shell");
+            require(orthoEdge * 2 < perspectiveEdge, "orthographic shell kept the model distance in its width");
         }
         const auto noBodyDepthWrite = render(0, false, 0, 0.f, false, MaterialFixture::Flat, false, {}, false);
         color_near(noBodyDepthWrite, {128, 0, 0}, "opaque material without body depth writes lost its edge pass");

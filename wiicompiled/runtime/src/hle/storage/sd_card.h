@@ -26,5 +26,8 @@ void Shutdown();
 // Special Versus box); empty when there is no card or it is built from UserData/SD (its files' bytes stay in the
 // folder). Does not open the card.
 std::string PlainImagePath();
+// The skins (sd_overlay.h) a game on the card at `card` reads its files through, as text ("" for none): what a
+// snapshot of it must have been made with, since the game in it has read the card's file tables.
+std::string OverlayStamp(const std::string& card);
 
 } // namespace SdCard

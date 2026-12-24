@@ -9,6 +9,7 @@
 #include "brawl_online_bridge.h"
 #include "det_clock.h"
 #include "env_utf8.h"
+#include <aurora/aurora.h>
 #include "fiber_manager.h"
 #include "guest_code_patch.h"
 #include "guest_memory_map.h"
@@ -878,6 +879,7 @@ bool Serve(Request& r, CpuContext& ctx, const char* mainSp) {
     Apply(*snapshot, ctx);
     const std::string boot = r.boot.empty() ? snapshot->boot : r.boot;
     BrawlOnlineBridge::CoreGameSwitched(card.c_str(), boot.c_str());
+    aurora_select_texture_set(card.c_str());
     const auto loaded = Clock::now();
     r.timings.load_ms = Ms(checked, loaded);
     r.timings.total_ms = Ms(r.asked, loaded);

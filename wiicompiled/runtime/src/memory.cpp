@@ -588,10 +588,29 @@ Region* TryResolveRegion(uint32_t address, size_t length) {
     return nullptr;
 }
 
+// Whether an access to unmapped memory gets the full report below: the first one of each guest call site, for at most
+// kMaxReports sites. The report is over a hundred flushed lines (tens of ms and more), and most callers catch the
+// exception and go on, so a site that misses every frame froze the game for seconds at a time.
+bool FirstUnmappedAccessAt(uint32_t function, uint32_t lr) {
+    constexpr size_t kMaxReports = 32;
+    static std::mutex mutex;
+    static std::array<uint64_t, kMaxReports> seen{};
+    static size_t count = 0;
+    const uint64_t site = (uint64_t{function} << 32) | lr;
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto end = seen.begin() + static_cast<std::ptrdiff_t>(count);
+    if (count == kMaxReports || std::find(seen.begin(), end, site) != end) return false;
+    seen[count++] = site;
+    return true;
+}
+
 Region& ResolveRegion(uint32_t address, size_t length) {
     if (Region* region = TryResolveRegion(address, length)) {
         return *region;
     }
+    const CpuContext* const guest = TryGetCpuContext();
+    if (!FirstUnmappedAccessAt(RecompMod::CurrentTranslatedExecutionAddress(), guest ? guest->lr : 0u))
+        throw Memory::AccessViolation(address, length, "no mapped region");
     // Emit extra context to help diagnose early-boot accesses that miss the map.
     if (auto* cpu = TryGetCpuContext()) {
         const uint32_t active = RecompMod::CurrentTranslatedExecutionAddress();

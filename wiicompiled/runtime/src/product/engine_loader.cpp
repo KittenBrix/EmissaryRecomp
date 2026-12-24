@@ -19,6 +19,17 @@ fs::path ExeDirectory() {
     return fs::path(exe).parent_path();
 }
 
+// Whether the copy Brawl Online's launcher installed (<netplay>/emissary-recomp/program) was started by hand: from
+// its file or a taskbar pin. The launcher always names the core's folder in BRAWL_ONLINE_CORE. Without it there is no
+// online play, and Brawl's own Wi-Fi menus lead to a practice room that waits for Nintendo's servers for ever
+// (Brawl Online bug report #979: "In queue an absurd amount of time"). Wide names: the launcher tells what an engine can do by the narrow ones in its
+// files.
+bool LaunchersCopyStartedByHand(int argc, const fs::path& exeDir) {
+    return argc <= 1 && _wgetenv(L"BRAWL_ONLINE_CORE") == nullptr && _wgetenv(L"AURORA_HIDDEN_WINDOW") == nullptr &&
+           _wcsicmp(exeDir.filename().c_str(), L"program") == 0 &&
+           _wcsicmp(exeDir.parent_path().filename().c_str(), L"emissary-recomp") == 0;
+}
+
 } // namespace
 
 // The usual engine needs x86-64-v3 (AVX2, FMA, BMI2...): exactly the check that engine makes of the processor itself
@@ -62,6 +73,10 @@ int main(int argc, char** argv) {
             L"yourself, unzip EmissaryRecomp-<version>-Windows-OldCPU.zip from the same release into this folder too.";
         MessageBoxW(nullptr, message.c_str(), L"Emissary", MB_OK | MB_ICONERROR);
         return 1;
+    }
+    if (LaunchersCopyStartedByHand(argc, exeDir)) {
+        MessageBoxW(nullptr, L"Start Emissary from the Brawl Online launcher to play online.", L"Emissary",
+                    MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
     HMODULE engine = LoadLibraryExW(module.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     auto entry = engine ? reinterpret_cast<int (*)(int, char**)>(GetProcAddress(engine, "SDL_main")) : nullptr;

@@ -2,7 +2,7 @@
 
 A native PC port of **Super Smash Bros. Brawl** (Wii, 2008), made by statically recompiling the game's PowerPC code
 (main.dol and all 126 `.rel` modules) to C++ with [WiiCompiled](https://github.com/patchzyy/Wiicompiled). No
-emulator: the game runs as a Windows program.
+emulator: the game runs as a native Windows, Linux or macOS (Apple silicon) program.
 
 ![Donkey Kong vs the Ice Climbers on Castle Siege, rendered at 4K](screenshots/05_castle_siege.jpg)
 
@@ -45,7 +45,7 @@ Rendered at 4K (shown here at 1080p).
 - A virtual SD card (`UserData\SD`), so the game's own SD features and SD-based mods work
 - Gecko codes and Project+-style mods (see below)
 - Online play between Brawl Recompiled players (see below)
-- Windows (with a build for processors without AVX2) and Linux / Steam Deck
+- Windows (with a build for processors without AVX2), Linux / Steam Deck, and macOS 12+ on Apple silicon
 
 **No game data is included**: the game's files are read from your own copy of the game.
 
@@ -126,7 +126,14 @@ sudo apt install cmake python3 git clang lld ninja-build build-essential pkg-con
   libdrm-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libusb-1.0-0-dev libibus-1.0-dev
 ```
 
-Then, on Linux or Windows:
+On macOS (Apple silicon), install Xcode's command line tools and, with [Homebrew](https://brew.sh), the build tools:
+
+```sh
+xcode-select --install
+brew install cmake ninja python@3.12
+```
+
+Then, on Linux, Windows or macOS:
 
 ```sh
 cmake -DDISC=/absolute/path/to/brawl.iso -P build.cmake
@@ -137,18 +144,16 @@ The build takes only the game's code from the image (`sys/main.dol` and `files/m
 `build/`, and produces `build/native/WiiCompiled` (`WiiCompiled.exe` on Windows), set up to play the image itself,
 with its settings and saves in `build/native/UserData`. The game reads the image every time it runs: keep it where it
 is (if you move it, build again with the new path or change `dvd_root` in `build/native/UserData/Config.toml`).
-Rerun the build to resume. ISO, CISO and split WBFS images work for building; keep `.wbf1`, `.wbf2`, etc. beside the
-`.wbfs`.
+Rerun the build to resume. Keep `.wbf1`, `.wbf2`, etc. beside a split `.wbfs`.
 
-The game also plays `.gcz`, `.wia` and `.rvz` images (WIA/RVZ compressed with bzip2 or LZMA are not supported:
-convert those to RVZ with zstd, or to ISO), but the build can't take the code out of them: convert such an image to
-ISO with Dolphin (right-click the game, Convert File) to build, or build from an extracted disc (below) and then set
-`dvd_root` under `[paths]` in `Config.toml` to the image. `WiiCompiled --probe-disc <image>` prints whether an
-image can be read.
+It builds from ISO, CISO, WBFS, RVZ and WIA images. The game also plays `.gcz` images, but the build can't take the
+code out of them, and neither reads WIA/RVZ compressed with bzip2 or LZMA: convert such an image to RVZ (with zstd) or
+ISO in Dolphin (right-click the game, Convert File). `WiiCompiled --probe-disc <image>` prints whether the game can
+read an image.
 
 An extracted disc (Dolphin's Extract Entire Disc: a folder holding `sys` and `files`) works as before: put it in
 `Disc/DATA` and run `cmake -P build.cmake`, or pass `-DGAME=<folder>`. `cmake -DDISC=<image> -P extract.cmake`
-still extracts a whole image (about 7 GB) to `Disc/DATA` for that.
+still extracts a whole ISO, CISO or WBFS image (about 7 GB) to `Disc/DATA` for that.
 
 Saves follow the game, not its form: an image and any extraction of it (with or without the `ticket.bin`, `tmd.bin`,
 `cert.bin`, `h3.bin` and `disc/` that Dolphin's extraction adds) share one save folder, so switching from a folder to
@@ -220,9 +225,10 @@ hidden `engine\` folder) is made by `tools\build-launcher.ps1` (the launcher, Wi
 With `-DBRAWL_ONLINE=lock`, `build.cmake` links Brawl Online's online core at the commit `brawl_online.lock` pins
 (`off`, the default, builds the game on its own; a path uses a brawlonline.net checkout), and `tools\build-brawl.ps1`
 builds that way by default (`-BrawlOnline off` for the standalone game). The releases Brawl Online's launcher installs
-(`EmissaryRecomp-<tag>-Windows.zip`, `EmissaryRecomp-<tag>-Linux.tar.gz` and `manifest.json`, versioned by
-`VERSION`) are made by `tools/release.py`, locally or by the Release workflow on a maintainer's tag; their layout,
-the manifest, the Linux build machine and the CI runner are in [`docs/releases.md`](docs/releases.md).
+(`EmissaryRecomp-<tag>-Windows.zip`, `EmissaryRecomp-<tag>-Linux.tar.gz`, `EmissaryRecomp-<tag>-macOS.tar.gz` and
+`manifest.json`, versioned by `VERSION`) are made by `tools/release.py`, locally or by the Release workflow on a
+maintainer's tag (the macOS program, `Emissary.app`, by `tools/release-macos.sh` on an Apple silicon Mac); their
+layout, the manifest, the build machines and the CI runner are in [`docs/releases.md`](docs/releases.md).
 
 ### Android
 

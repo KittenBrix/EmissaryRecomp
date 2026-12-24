@@ -1320,10 +1320,14 @@ extern "C" void DVDInit_HLE()
         haveId = static_cast<bool>(boot.read(reinterpret_cast<char*>(id), sizeof(id)));
     }
     if (haveId) {
-        // Brawl revision 2 differs from revision 1 only in this byte and the matching operand of main.dol's
-        // revision check (0x8001BC9F). This build runs revision 1's main.dol, so it gets revision 1's disc ID:
-        // its RAM is then the same as on a revision 1 disc.
-        if (std::memcmp(id, "RSBE01", 6) == 0 && id[7] == 2) id[7] = 1;
+        // Brawl revision 2 is revision 1 with this byte and the operand of main.dol's revision check (li r7 at
+        // 0x8001BC9C) changed, and the game shows "Please insert the ... Game Disc." unless they agree. The code is
+        // the build's, translated from either revision (releases: revision 1), whatever disc is played: the ID gets
+        // the revision that code asks for, so any build plays either disc.
+        if (std::memcmp(id, "RSBE01", 6) == 0 && (id[7] == 1 || id[7] == 2)) {
+            const uint8_t built = Memory::Read8(0x8001BC9Fu);
+            if (built == 1 || built == 2) id[7] = built;
+        }
         for (uint32_t i = 0; i < sizeof(id); ++i) Memory::Write8(diskHeader + i, id[i]);
     }
     Memory::Write32(diskHeader + 0x00, CurrentDiscGameCode());
@@ -1587,7 +1591,7 @@ extern "C" int32_t DVDLowRead_HLE(uint32_t buffer, uint32_t length, uint32_t off
             return finish(false);
         }
         Memory::Write32(buffer + 0x00, CurrentDiscGameCode());
-        Memory::Write16(buffer + 0x04, 0x3031);     // 01
+        Memory::Write32(buffer + 0x04, Memory::Read32(0x80000004));  // maker, disc number, revision
         GxNotifyGuestRamDmaWrite(buffer, length);
         return finish(true);
     }

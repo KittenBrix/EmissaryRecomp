@@ -1183,6 +1183,22 @@ static void prune_idle_texture_caches() noexcept {
   }
 }
 
+static void clear_static_texture_cache_entries() noexcept {
+  s_textureObjectCaches.clear();
+  s_tlutObjectCaches.clear();
+  s_staticTextureSourceCache.clear();
+  s_staticPaletteTextureSourceCache.clear();
+  s_texObjSourceKeys.clear();
+  s_texObjPaletteSourceKeys.clear();
+  s_texObjSourceKeyMemo.reset();
+  s_texObjPaletteSourceKeyMemo.reset();
+  clear_static_source_front_cache();
+  for (auto& entry : s_textureResolveIdentityCache) {
+    entry.valid = false;
+    entry.binding.reset();
+  }
+}
+
 void invalidate_static_texture_cache() noexcept {
   // Nothing has been marked reusable since the last bump, so every entry in every tier is already stale at the current revision.
   if (s_textureCacheStamps == 0) {
@@ -1194,19 +1210,7 @@ void invalidate_static_texture_cache() noexcept {
   if (s_staticTextureCacheValidationRevision == 0) {
     // Unreachable with a 64-bit counter, but if it ever wraps, no stamped revision may survive into the reused revision.
     s_staticTextureCacheValidationRevision = 1;
-    s_textureObjectCaches.clear();
-    s_tlutObjectCaches.clear();
-    s_staticTextureSourceCache.clear();
-    s_staticPaletteTextureSourceCache.clear();
-    s_texObjSourceKeys.clear();
-    s_texObjPaletteSourceKeys.clear();
-    s_texObjSourceKeyMemo.reset();
-    s_texObjPaletteSourceKeyMemo.reset();
-    clear_static_source_front_cache();
-    for (auto& entry : s_textureResolveIdentityCache) {
-      entry.valid = false;
-      entry.binding.reset();
-    }
+    clear_static_texture_cache_entries();
   }
 
   // Everything else is revision-gated: the texture object memo, the TLUT textures (re-proved by palette digest), the static source front cache and the resolve identity cache all miss on the new revision without being torn down, so the bump costs one increment instead of dropping GPU textures and rebuilding hash tables.
@@ -1399,6 +1403,11 @@ std::atomic<u32> g_spmMarkerFrames[8];
 void resolve_sampled_textures(const ShaderInfo& info) noexcept {
   ZoneScoped;
   if (gfx::texture_replacement::take_button_icon_style_change()) invalidate_static_texture_cache();
+  if (gfx::texture_replacement::take_texture_set_change()) {
+    // Another game's textures: a picture whose bytes stayed the same would keep the one it was given.
+    clear_static_texture_cache_entries();
+    invalidate_static_texture_cache();
+  }
   struct MarkerCheck {
     const ShaderInfo& info;
     ~MarkerCheck() {
@@ -1957,6 +1966,11 @@ std::atomic<u8> g_shadingMode{static_cast<u8>(ShadingMode::Normal)};
 // know: the draw picks its invisible pipeline (command_processor's settle_invisible_pipelines).
 ShadingMode shading_for_draw(const ShaderConfig& config) noexcept {
   const auto mode = static_cast<ShadingMode>(g_shadingMode.load(std::memory_order_relaxed));
+  // Every mode is the characters' alone, Wireframe too: stages, backgrounds and items keep the game's own lighting and
+  // textures (Minimal's unlit flat colours washed a stage out). A character's draws are marked: fighter_outline.cpp
+  // marks them under any mode but Normal, outlines on or off.
+  if (mode != ShadingMode::Normal && !g_gxState.outline.character)
+    return ShadingMode::Normal;
   if (mode == ShadingMode::Wireframe)
     return config.lineMode == 0 && config.attrs[GX_VA_NRM].attrType != GX_NONE &&
                    g_gxState.projType == GX_PERSPECTIVE
@@ -2101,6 +2115,12 @@ void populate_pipeline_config(PipelineConfig& config, GXPrimitive primitive, GXV
   config.depthUpdate = g_gxState.depthCompare && g_gxState.depthUpdate;  // GX never writes Z with the test off (Dolphin agrees)
   config.alphaUpdate = effective_alpha_update(g_gxState.pixelFmt, g_gxState.alphaUpdate);
   config.colorUpdate = g_gxState.colorUpdate;
+  // With the depth test before texturing, GX writes a pixel's depth whatever its alpha test says: the alpha test only
+  // decides the colour. A shader discard drops the depth too, so a draw that writes only depth goes without the alpha
+  // test. Brawl's depth reset between the 3D scene and a menu over it (fn_80010598) is one: a full-screen quad of
+  // alpha 0 that leaves the alpha test as the last material had it.
+  if (g_gxState.zCompLocBeforeTex && !config.colorUpdate && !config.alphaUpdate)
+    config.shaderConfig.alphaCompare = {};
 }
 
 static TextureBindGroupCacheKey make_texture_bind_group_cache_key(const ShaderInfo& info) noexcept {
