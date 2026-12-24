@@ -35,8 +35,8 @@ endif ()
 
 if (AURORA_ENABLE_GX)
     target_compile_definitions(aurora_core PUBLIC AURORA_ENABLE_GX)
-    target_sources(aurora_core PRIVATE lib/gpu/gpu.cpp lib/gpu/shader.cpp)
-    target_link_libraries(aurora_core PRIVATE glslang glslang-default-resource-limits)
+    target_sources(aurora_core PRIVATE lib/gpu/gpu.cpp lib/gpu/shader.cpp lib/gpu/spirv_cache.cpp)
+    target_link_libraries(aurora_core PRIVATE glslang glslang-default-resource-limits ZLIB::ZLIB)
     if (CMAKE_SYSTEM_NAME STREQUAL Windows)
         # Direct3D 12: SPIR-V -> HLSL (SPIRV-Cross) -> DXBC (d3dcompiler_47.dll, loaded when first needed).
         target_sources(aurora_core PRIVATE lib/gpu/shader_d3d12.cpp)
