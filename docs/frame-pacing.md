@@ -213,7 +213,7 @@ input in the boundary's last ms waits for the next frame's wait, so its correcti
 | Precise sleeps (1 ms slices, the last few ms precise) | has it (DetClock::PacedSleepUntil, wait_until_precise); macOS spins a wait's last 2 ms (below) |
 | Audio waits for re-runs | has it (card 783) |
 | Input suggestions, fresh pad reads at the loop top | has it (e4259e6b7, 2f8cad8) |
-| Shaders compiled before use / cached across updates | its own: the pipeline recipe cache in UserData (survives updates), boot prewarm on its own low-priority workers (half the logical processors; about 9 s for 10,400 P+ pipelines on a 9800X3D, bug report #850), unready pipelines skipped, a match's new ones built one priority step below the game's threads (bug report #985) |
+| Shaders compiled before use / cached across updates | its own: the pipeline recipe cache in UserData (survives updates), boot prewarm on its own low-priority workers (half the logical processors; bug report #850; about 0.3 s for 9,900 P+ pipelines on a 9800X3D once the shaders are in UserData/Cache/shader_cache_spirv.bin, 7 s without that file), unready pipelines skipped, a match's new ones built one priority step below the game's threads (bug report #985) |
 | Whole-machine sessions: a remote input in the last 5.5-8 ms before the boundary waits for the next frame's sleep (MachineSession BoundarySleep, hold_rx) | **not in either Brawl session** (the core's GameplaySession has no such rule, so Dolphin's Brawl doesn't either) |
 
 The last row is the one that would shrink the hold: it is exactly the late 15% (a rollback that starts after the
