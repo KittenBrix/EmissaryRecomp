@@ -1,6 +1,7 @@
 #include "shader.hpp"
 
 #include "../internal.hpp"
+#include "spirv_cache.hpp"
 #if defined(AURORA_GPU_D3D12_SHADERS)
 #include "shader_d3d12.hpp"
 #endif
@@ -335,7 +336,8 @@ void log_source(const char* label, const std::string& source) {
 } // namespace
 
 namespace {
-// Vulkan GLSL -> SPIR-V words with glslang (entry point `main`). Logs the source and returns empty on failure.
+// Vulkan GLSL -> SPIR-V words with glslang (entry point `main`), or from the file of an earlier start
+// (spirv_cache.hpp). Logs the source and returns empty on failure.
 std::vector<uint32_t> compile_spirv(glslang_stage_t stage, const std::string& source, const char* label) {
   static const bool initialized = glslang_initialize_process() != 0;
   if (!initialized) {
@@ -358,6 +360,10 @@ std::vector<uint32_t> compile_spirv(glslang_stage_t stage, const std::string& so
       .resource = glslang_default_resource(),
   };
   std::vector<uint32_t> words;
+  const auto cacheKey = spirv_cache::key(stage, source);
+  if (spirv_cache::find(cacheKey, words)) {
+    return words;
+  }
   glslang_shader_t* shader = glslang_shader_create(&input);
   glslang_program_t* program = nullptr;
   if (!glslang_shader_preprocess(shader, &input) || !glslang_shader_parse(shader, &input)) {
@@ -373,6 +379,7 @@ std::vector<uint32_t> compile_spirv(glslang_stage_t stage, const std::string& so
       glslang_program_SPIRV_generate(program, stage);
       words.resize(glslang_program_SPIRV_get_size(program));
       glslang_program_SPIRV_get(program, words.data());
+      spirv_cache::remember(cacheKey, words);
     }
   }
   if (program != nullptr) {

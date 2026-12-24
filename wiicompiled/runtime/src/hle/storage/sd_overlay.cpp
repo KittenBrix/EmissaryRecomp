@@ -166,7 +166,9 @@ void Overlay::Apply(uint64_t offset, void* out, size_t length) const {
     }
 }
 
-std::shared_ptr<const Overlay> ForCard(const std::string& list, const std::string& card, const std::string& image) {
+std::shared_ptr<const Overlay> ForCard(const std::string& list, const std::string& card, const std::string& image,
+                                       std::string* writes) {
+    if (writes) writes->clear();
     if (list.empty() || card.empty()) return nullptr;
     std::ifstream in(FromUtf8(list), std::ios::binary);
     const std::string key = CardKey(card);
@@ -195,10 +197,33 @@ std::shared_ptr<const Overlay> ForCard(const std::string& list, const std::strin
         if (part.size() > 4 && !part[4].empty() && !fs::exists(FromUtf8(part[4]), ec)) {
             std::ofstream(FromUtf8(part[4]), std::ios::binary).write("BOSDWRT1", 8);
         }
+        if (writes && part.size() > 4) *writes = part[4];
         RT_LOGF(RT_TAG_NAND, "[sd] '%s' with %zu range(s) from '%s'\n", card.c_str(), overlay->RangeCount(), part[3].c_str());
         return overlay;
     }
     return nullptr;
+}
+
+bool Journal::Open(const std::string& path) {
+    file_.close();
+    file_.clear();
+    if (path.empty()) return false;
+    file_.open(FromUtf8(path), std::ios::binary | std::ios::trunc);
+    if (file_ && file_.write("BOSDWRT1", 8).flush()) return true;
+    file_.close();
+    return false;
+}
+
+bool Journal::Append(uint64_t offset, const void* bytes, size_t length) {
+    if (!file_.is_open()) return false;
+    char head[12];
+    for (int i = 0; i < 8; ++i) head[i] = static_cast<char>(offset >> (8 * i));
+    for (int i = 0; i < 4; ++i) head[8 + i] = static_cast<char>(length >> (8 * i));
+    file_.write(head, sizeof(head));
+    file_.write(static_cast<const char*>(bytes), static_cast<std::streamsize>(length));
+    if (file_.flush()) return true;
+    file_.close();
+    return false;
 }
 
 }  // namespace SdOverlay

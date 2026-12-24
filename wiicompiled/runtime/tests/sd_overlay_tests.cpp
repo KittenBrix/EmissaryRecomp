@@ -109,6 +109,21 @@ int main() {
 #ifdef _WIN32
     assert(SdOverlay::ForCard(list, "x:\\Games\\P+\\sd.raw", image));
 #endif
+    // The game's writes, as the launcher (ppo-skins card_writes.rs) reads them. A new run's file starts empty.
+    std::string writes;
+    assert(SdOverlay::ForCard(list, "X:/games/P+/sd.raw", image, &writes) && writes == Text(dir / "pplus.writes"));
+    for (int run = 0; run < 2; ++run) {
+        SdOverlay::Journal journal;
+        assert(!journal.Append(0, "x", 1) && !journal.Open("") && journal.Open(writes) && journal.IsOpen());
+        assert(journal.Append(0x1234567890, "abc", 3) && journal.Append(512, "z", 1));
+        std::string want = "BOSDWRT1";
+        Le(want, 0x1234567890, 8); Le(want, 3, 4); want += "abc";
+        Le(want, 512, 8); Le(want, 1, 4); want += "z";
+        std::ifstream in(dir / "pplus.writes", std::ios::binary);
+        assert(std::string(std::istreambuf_iterator<char>(in), {}) == want);
+    }
+    assert(!SdOverlay::ForCard(list, "X:/games/Cobalt/sd.raw", image, &writes) && writes.empty());
+
     fs::remove_all(dir);
     std::puts("sd_overlay tests passed");
 }

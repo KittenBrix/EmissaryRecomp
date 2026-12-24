@@ -6,10 +6,15 @@
 // builds in place, each with its own card), a line per card that has an overlay:
 //   <card>\t<its size>\t<its time, seconds since 1970>\t<overlay>\t<writes>
 // all UTF-8. `writes` may be empty.
+//
+// BRAWL_SD_KEEP_WRITES=1, for a card the game saves on (Training Mode's): with an overlay, what the game writes goes in
+// the `writes` file (Journal), and the launcher puts it on the card when the game has closed. Without an overlay the
+// game writes on the card itself.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <string>
@@ -52,6 +57,24 @@ private:
 // launcher links the first card into UserData) is still the card the list was made for: an overlay holds the card's
 // file tables. Null without one. The list's `writes` file is made when it is not there: it tells the launcher that a
 // game has read this card through this overlay, so neither changes until the game has closed (ppo-skins card_list.rs).
-std::shared_ptr<const Overlay> ForCard(const std::string& list, const std::string& card, const std::string& image);
+// `writes`, when asked for, is that file's path ("" for none).
+std::shared_ptr<const Overlay> ForCard(const std::string& list, const std::string& card, const std::string& image,
+                                       std::string* writes = nullptr);
+
+// The game's writes in a list's `writes` file, in order, as Dolphin's SDCardOverlayStorage::KeepWritesIn writes them:
+// "BOSDWRT1", then for each its offset (u64), length (u32) and bytes, little endian.
+class Journal {
+public:
+    // A new file at `path`. (The launcher has taken what an earlier run left there before it starts this one.)
+    bool Open(const std::string& path);
+    bool IsOpen() const { return file_.is_open(); }
+    // On disk when it returns. False when it could not be kept; no later one is then (a file with a gap would give
+    // the launcher a card of two times).
+    bool Append(uint64_t offset, const void* bytes, size_t length);
+    void Close() { file_.close(); }
+
+private:
+    std::ofstream file_;
+};
 
 }  // namespace SdOverlay
