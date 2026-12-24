@@ -90,8 +90,8 @@ int main() {
         if (!Require(config.shading == std::optional<int32_t>{mode}, "shading choice was not loaded")) return 1;
     }
     for (const int mode : {-1, 0, 1, 2, 3, 4, 5, 6}) {
-        const int offered = mode == 1 || mode == 3 || mode == 4 ? mode : 0;
-        if (!Require(RuntimeConfigFile::OfferedShading(mode) == offered, "a shading mode that is off was offered")) return 1;
+        const int offered = mode >= 0 && mode <= 5 ? mode : 0;
+        if (!Require(RuntimeConfigFile::OfferedShading(mode) == offered, "an unknown shading mode was offered")) return 1;
     }
     for (const char* value : {"true", "1.5", "\"anime\""}) {
         std::istringstream input(std::string("[video]\nshading = ") + value + "\n");

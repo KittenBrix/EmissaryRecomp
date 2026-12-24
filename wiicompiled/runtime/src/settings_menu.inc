@@ -246,7 +246,8 @@ void FunRows(std::vector<MenuRow>& rows) {
     if (outlines != 0) {
         const int profile = RuntimeConfigFile::Outline3dsProfile();
         rows.push_back({"3DS Outline Profile", aurora_get_outline_3ds_profile_name(profile),
-                        "Color, blending and distance response from the selected 3DS stage profile.",
+                        "Color, blending and distance response from the selected 3DS stage profile. Minimal (made for Minimal and "
+                        "Anime shading) draws each edge in a darker shade of the color under it.",
                         [profile](int step) {
                             const int next = Cycle(profile, step, aurora_get_outline_3ds_profile_count());
                             RuntimeConfigFile::SetOutline3dsProfile(next);
@@ -258,14 +259,17 @@ void FunRows(std::vector<MenuRow>& rows) {
     static constexpr ShadingChoice kShading[] = {
         {0, "NORMAL", "How the characters are shaded."},
         {1, "WIREFRAME", "Shows the characters' triangles as lines."},
+        {2, "ANIME", "Cel shading with lines where colors meet; pairs well with 3DS Outlines. Choose it before a match: it takes a few seconds."},
         {3, "POLYGONAL", "Faceted flat color."},
         {4, "INVISIBLE", "Hides the characters but for their 3DS Outlines."},
+        {5, "MINIMAL", "Flat vector art. Choose it before a match: it takes a few seconds."},
     };
+    constexpr int kShadingCount = static_cast<int>(std::size(kShading));
     int choice = 0;
-    while (choice < 3 && kShading[choice].mode != RuntimeConfigFile::Shading()) ++choice;
+    while (choice < kShadingCount - 1 && kShading[choice].mode != RuntimeConfigFile::Shading()) ++choice;
     if (kShading[choice].mode != RuntimeConfigFile::Shading()) choice = 0;
     rows.push_back({"Shading", kShading[choice].name, kShading[choice].hint, [choice](int step) {
-                        const int next = kShading[Cycle(choice, step, 4)].mode;
+                        const int next = kShading[Cycle(choice, step, kShadingCount)].mode;
                         RuntimeConfigFile::SetShading(next);
                         aurora_set_shading(static_cast<uint32_t>(next));
                     }});

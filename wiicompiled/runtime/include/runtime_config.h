@@ -1308,10 +1308,9 @@ inline int32_t Outline3dsProfile() { return std::clamp<int32_t>(Get().outline3ds
 inline int32_t Outlines(int32_t fallback = 0) { return std::clamp<int32_t>(Get().outlines.value_or(fallback), 0, 3); }
 
 // Normal, Wireframe, Polygonal or Invisible. Normal by default; changing the choice takes effect immediately.
-// Anime (2) and Minimal (5) are off, and one saved reads as Normal: choosing one simplifies every loaded texture on the
-// game's thread (4 to 6 s on an RTX 4070, in a match too, where the other player leaves after 10 s), and their palettes
-// change costume colours.
-inline int32_t OfferedShading(int32_t value) { return value == 1 || value == 3 || value == 4 ? value : 0; }
+// Every mode is offered in this fork. (kalomaze's has Anime (2) and Minimal (5) off: choosing one simplifies every loaded
+// texture on the game's thread, 4 to 6 s on an RTX 4070, in a match too, and their palettes change costume colours.)
+inline int32_t OfferedShading(int32_t value) { return value >= 0 && value <= 5 ? value : 0; }
 inline int32_t Shading() { return OfferedShading(Get().shading.value_or(0)); }
 
 inline bool DisableCopyFilter(bool fallback = true) {
