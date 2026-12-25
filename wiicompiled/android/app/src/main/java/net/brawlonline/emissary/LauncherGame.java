@@ -48,6 +48,12 @@ final class LauncherGame {
     private static void markStarted() {
         gameStartedAt = System.currentTimeMillis();
         gameStarted = true;
+        PreviewEngine.close();
+    }
+
+    /** A game is on, or was started a moment ago and has no process yet. */
+    static boolean startingOrRunning(Context c) {
+        return gameStarted && System.currentTimeMillis() - gameStartedAt < 15000 || gameRunning(c);
     }
     /** Configure Dolphin opened Dolphin's own screens: the launcher back in front means they closed. */
     private static volatile boolean configuring;
@@ -688,6 +694,7 @@ final class LauncherGame {
 
     private static void requireDolphin(Context c) throws IOException {
         if (!DolphinEngine.available(c)) throw new IOException("This build of the app has no Dolphin.");
+        PreviewEngine.close();
     }
 
     /** EmissaryRecomp's game process (":game") is up. */
@@ -882,6 +889,8 @@ final class LauncherGame {
             if (ini.isFile()) add(zip, "emissary-recomp/Config/Dolphin.ini", redactIni(readText(ini)).getBytes(StandardCharsets.UTF_8));
             // Dolphin's graphics settings (Compile Shaders Before Starting, the shader mode): a slow boot or a stutter.
             final File gfx = new File(Online.userDir(c), "Config/GFX.ini");
+            final File preview = new File(PreviewEngine.userDir(c), "Logs/dolphin.log");
+            if (preview.isFile()) add(zip, "preview/dolphin.log", tail(preview));
             if (gfx.isFile()) add(zip, "emissary-recomp/Config/GFX.ini", redactIni(readText(gfx)).getBytes(StandardCharsets.UTF_8));
             final File config = new File(GameActivity.dataDir(c), "Config.toml");
             if (config.isFile()) add(zip, "emissary-recomp/Config.toml", tail(config));

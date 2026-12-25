@@ -113,6 +113,7 @@ final class DolphinEngine {
     }
 
     static Intent configureIntent(Context c) {
+        PreviewEngine.close();
         answerAnalytics(c);
         return new Intent().setClassName(c, MAIN_ACTIVITY);
     }
@@ -142,6 +143,8 @@ final class DolphinEngine {
         final File user = Online.userDir(c);
         final String[] names = hard ? new String[] {"Cache", "Config", "GameSettings", "Logs"} : new String[] {"Cache"};
         for (String name : names) Online.deleteRecursively(new File(user, name));
+        PreviewEngine.close();
+        Online.deleteRecursively(PreviewEngine.userDir(c));
     }
 
     /** Ends Dolphin's process (the launcher's Close, as for EmissaryRecomp's). */

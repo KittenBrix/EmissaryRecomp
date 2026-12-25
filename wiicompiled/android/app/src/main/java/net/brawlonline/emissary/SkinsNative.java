@@ -32,6 +32,10 @@ final class SkinsNative {
     interface Listener {
         void onEvent(String name, String payloadJson);
         void onLog(String level, String line);
+        /** The live preview ({@link PreviewEngine}): null, or why it can't start. */
+        String previewOpen(String comm, String overlay, boolean otherDriver);
+        int previewState();
+        void previewClose();
     }
 
     private static native String start(String pathsJson, Listener listener) throws IOException;
@@ -98,6 +102,21 @@ final class SkinsNative {
             public void onLog(String level, String line) {
                 Log.i(LauncherActivity.TAG, "skins " + level + ": " + line);
                 if (level.equals("error") || level.equals("warn")) LauncherLog.add(c, 'W', "skins: " + line);
+            }
+
+            @Override
+            public String previewOpen(String comm, String overlay, boolean otherDriver) {
+                return PreviewEngine.open(c, comm, overlay, otherDriver);
+            }
+
+            @Override
+            public int previewState() {
+                return PreviewEngine.state();
+            }
+
+            @Override
+            public void previewClose() {
+                PreviewEngine.close();
             }
         });
         started = true;

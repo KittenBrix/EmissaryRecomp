@@ -30,6 +30,12 @@
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- The Skins page's live preview: a Dolphin without a screen, in a process of its own (DolphinPreviewService). -->
+        <service
+            android:name="net.brawlonline.emissary.dolphin.DolphinPreviewService"
+            android:process=":preview"
+            android:exported="false" />
+
         <!-- A GameCube controller adapter plugged in: Android offers to open the app for it, and "Always" gives the app
              the adapter without asking again (UsbAttachActivity). In the app's own process: it starts no Dolphin. -->
         <activity

@@ -26,9 +26,15 @@ public class BrawlOnlineApplication extends DolphinApplication {
         return name != null && name.endsWith(":dolphin");
     }
 
+    /** The Skins page's live preview (DolphinPreviewService). */
+    private static boolean isPreviewProcess() {
+        final String name = Application.getProcessName();
+        return name != null && name.endsWith(":preview");
+    }
+
     @Override
     protected boolean startsDolphin() {
-        return isDolphinProcess();
+        return isDolphinProcess() || isPreviewProcess();
     }
 
     @Override
@@ -36,6 +42,8 @@ public class BrawlOnlineApplication extends DolphinApplication {
         if (isDolphinProcess()) {
             DirectoryInitialization.setUserDirectoryOverride(userDir(this));
             registerActivityLifecycleCallbacks(new GameEnd());
+        } else if (isPreviewProcess()) {
+            DirectoryInitialization.setUserDirectoryOverride(previewUserDir(this));
         }
         super.onCreate();
     }
@@ -49,6 +57,11 @@ public class BrawlOnlineApplication extends DolphinApplication {
 
     static File userDir(Context context) {
         return new File(dataDir(context), "User");
+    }
+
+    /** The live preview's own (the app's PreviewEngine.userDir). */
+    static File previewUserDir(Context context) {
+        return new File(context.getFilesDir(), "launcher/preview/User");
     }
 
     static File runningMarker(Context context) {

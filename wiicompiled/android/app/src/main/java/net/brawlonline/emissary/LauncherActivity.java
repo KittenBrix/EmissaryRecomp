@@ -220,6 +220,7 @@ public final class LauncherActivity extends Activity {
         if (path == null || path.isEmpty() || path.equals("/")) path = "/index.html";
         final String ext = path.contains(".") ? path.substring(path.lastIndexOf('.') + 1).toLowerCase() : "";
         final String type = TYPES.containsKey(ext) ? TYPES.get(ext) : "application/octet-stream";
+        if (path.startsWith(LiveStream.PATH)) return LiveStream.open(path);
         // The stock icons taken off the player's disc (StockIcons), where the Android build's GAME_ASSET_BASE_URL
         // (game_assets/types.ts) points.
         if (path.startsWith(GAME_ASSET_PATH)) {

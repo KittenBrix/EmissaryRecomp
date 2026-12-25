@@ -203,7 +203,7 @@ public class DolphinPlayActivity extends FragmentActivity {
     }
 
     /** What the desktop launcher passes its netplay Dolphin, as settings (Android's Dolphin has no command line). */
-    private static void applySettings(String disc, String card) {
+    static void applySettings(String disc, String card) {
         // The disc Project+'s launcher boots; the online card (P+ with Brawl Online's plugin), image only.
         NativeConfig.setString(BASE, DOLPHIN, "Core", "DefaultISO", disc);
         NativeConfig.setString(BASE, DOLPHIN, "General", "WiiSDCardPath", card);
