@@ -566,11 +566,14 @@ void ApplyMusicOff() {
 // Boot fast-forward, as Brawl Online's Dolphin does it (Online/LoadFastForward.cpp): the boot runs unpaced until the
 // first scene that takes input. Most of the boot is the game counting frames, not work, and nothing the game computes
 // changes, only when it happens. Its audio is dropped meanwhile (the boot plays none). Only the boot: dropping the
-// audio of a later load cut short the sound still playing from the scene before. Not for a session, a replay or a
-// spectated game; `[Online] LoadFastForward = False` turns it off.
+// audio of a later load cut short the sound still playing from the scene before. Not for a running session. A replay or
+// a spectated game has it too: its match starts at the menus, after the boot (Brawl Online bug report #1050: spectating
+// showed about 30 s of Brawl Minus's opening screen). `[Online] LoadFastForward = False` turns it off.
 namespace LoadFastForward {
 
-constexpr u64 kCapTicks = 20 * 60'750'000ull;  // 20 s of game: past it, normal speed (a prompt waiting for a press)
+// 60 s of game: past it, normal speed (a prompt waiting for a press). P+'s boot is ~6 s, Brawl Minus's ~38 s: its opening
+// screen stays up until it times out or a button is pressed, and a playback takes no buttons.
+constexpr u64 kCapTicks = 60 * 60'750'000ull;
 constexpr u64 kMakerCapTicks = 120 * 60'750'000ull;  // a snapshot maker: on to its menus and the 2 s there
 
 struct Boot {
@@ -582,8 +585,7 @@ struct Boot {
 Boot s_boot;
 
 bool Allowed() {
-    return Config::Get(Config::ONLINE_LOAD_FAST_FORWARD) && !Gprb::Session::IsRunning() &&
-           !Gprb::Session::IsPlayback();
+    return Config::Get(Config::ONLINE_LOAD_FAST_FORWARD) && !Gprb::Session::IsRunning();
 }
 
 // P+'s strap and save check, the memory swaps between scenes, and no scene (or anything that isn't a scene's name).
