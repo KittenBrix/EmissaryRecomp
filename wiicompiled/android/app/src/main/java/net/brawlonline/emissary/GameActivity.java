@@ -51,6 +51,8 @@ public final class GameActivity extends SDLActivity {
     static final String EXTRA_REPLAY_COMM = "replayComm";
     /** What goes on Project+'s card with the player's skins (BRAWL_SD_CARD_LIST, SkinsNative.playCards). */
     static final String EXTRA_CARD_LIST = "cardList";
+    /** The folders of the player's texture packs (BRAWL_TEXTURE_FOLDERS, SkinsNative.playCards). */
+    static final String EXTRA_TEXTURES = "textures";
     /** A mod of Project+ played online (LauncherGame android:playMod): its card, boot file, folder and name. */
     static final String EXTRA_MOD_CARD = "modCard", EXTRA_MOD_BOOT = "modBoot", EXTRA_MOD_FOLDER = "modFolder",
             EXTRA_MOD_NAME = "modName";
@@ -77,7 +79,7 @@ public final class GameActivity extends SDLActivity {
             Os.setenv("WIICOMPILED_DATA_DIR", dataDir(this).getAbsolutePath(), true);
             // Brawl Online: the online card's codes, the netplay save, the core's User folder (or none, offline).
             Online.prepareLaunch(this, getIntent().getStringExtra(EXTRA_REPLAY_COMM), mod,
-                    getIntent().getStringExtra(EXTRA_CARD_LIST));
+                    getIntent().getStringExtra(EXTRA_CARD_LIST), getIntent().getStringExtra(EXTRA_TEXTURES));
         } catch (Exception e) {
             Log.e(TAG, "could not prepare the game's files", e);
             Toast.makeText(this, "Could not prepare the game's files: " + e.getMessage(), Toast.LENGTH_LONG).show();

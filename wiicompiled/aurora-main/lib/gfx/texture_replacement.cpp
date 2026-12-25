@@ -4,6 +4,7 @@
 #include "../gx/gx.hpp"
 #include "../gx/gx_worker.hpp"
 #include "../gpu/gpu.hpp"
+#include "block_decode.hpp"
 #include "dds_io.hpp"
 #include "texture_convert.hpp"
 
@@ -111,7 +112,11 @@ std::list<RuntimeTextureKey> s_replacementLru;
 std::filesystem::path s_replacementRoot;
 std::filesystem::path s_dumpRoot;
 uint64_t s_replacementCacheBytes = 0;
+#if defined(__ANDROID__)
+constexpr uint64_t kReplacementCacheBudgetBytes = 805306368; // 768MB: a phone's GPU shares the system's memory
+#else
 constexpr uint64_t kReplacementCacheBudgetBytes = 4294967296; // 4GB, reasonable for modern hardware?
+#endif
 constexpr uint64_t kReplacementWildcardTextureHash = 0xFFFFFFFFFFFFFFFFull;
 constexpr uint64_t kReplacementWildcardTlutHash = 0xFFFFFFFFFFFFFFFEull;
 
@@ -459,12 +464,69 @@ constexpr bool isUnsupportedTextureFormat(const ConvertedTexture& texture) {
   }
 }
 
+/// A texture the GPU can't read (many phones' have no BC formats) as RGBA8, which takes 4 to 8 times the memory: a large
+/// one at half its size or less, `halvings` times. As it was, when it is of a format that isn't decoded.
+ConvertedTexture decode_unsupported(ConvertedTexture texture, uint32_t halvings) {
+  if (!isUnsupportedTextureFormat(texture)) {
+    return texture;
+  }
+  BlockDecode::Format format;
+  switch (texture.format) {
+  case SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM:
+    format = BlockDecode::Format::BC1;
+    break;
+  case SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM:
+    format = BlockDecode::Format::BC3;
+    break;
+  case SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM:
+    format = BlockDecode::Format::BC7;
+    break;
+  default:
+    return texture;
+  }
+  std::vector<uint8_t> rgba(size_t{texture.width} * texture.height * 4);
+  if (!BlockDecode::Decode(format, texture.data.data(), texture.data.size(), (size_t{texture.width} + 3) / 4, texture.width,
+                           texture.height, rgba.data())) {
+    return texture;
+  }
+  for (; halvings > 0; --halvings) {
+    rgba = BlockDecode::Halved(rgba.data(), texture.width, texture.height);
+    texture.width = std::max(texture.width / 2, 1u);
+    texture.height = std::max(texture.height / 2, 1u);
+  }
+  texture.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+  texture.data = ByteBuffer{rgba.size()};
+  std::memcpy(texture.data.data(), rgba.data(), rgba.size());
+  return texture;
+}
+
+/// A level of a replacement, the first or a file beside it, as the GPU can read it.
+std::optional<ConvertedTexture> load_level(const std::filesystem::path& path, uint32_t halvings) {
+  auto texture = load_texture_file(path);
+  if (texture.has_value()) {
+    texture = decode_unsupported(std::move(*texture), halvings);
+  }
+  return texture;
+}
+
+/// How often a replacement of this size is halved once decoded.
+uint32_t halvings_of(const ConvertedTexture& texture) noexcept {
+  uint32_t n = 0;
+  while (std::max(texture.width, texture.height) >> n > BlockDecode::LARGEST) {
+    ++n;
+  }
+  return n;
+}
+
 std::optional<ConvertedTexture> load_replacement(const ReplacementIndexEntry& entry) noexcept {
   auto base = load_texture_file(entry.path);
   if (!base.has_value()) {
     Log.warn("texture_replacement: failed to load texture {}", fs_path_to_string(entry.path));
     return std::nullopt;
   }
+  // (Every level is halved as often as the first, so each stays half of the one before.)
+  const uint32_t halvings = halvings_of(*base);
+  base = decode_unsupported(std::move(*base), halvings);
   if (isUnsupportedTextureFormat(base.value())) {
     Log.warn(
       "texture_replacement: failed to load texture {} due to unsupported format: {}",
@@ -481,7 +543,7 @@ std::optional<ConvertedTexture> load_replacement(const ReplacementIndexEntry& en
       break;
     }
 
-    auto lvl = load_texture_file(mipPath);
+    auto lvl = load_level(mipPath, halvings);
     const uint32_t ew = std::max(base->width >> mipLevel, 1u);
     const uint32_t eh = std::max(base->height >> mipLevel, 1u);
     const bool ok = lvl.has_value() && lvl->format == base->format && lvl->width == ew && lvl->height == eh;

@@ -154,7 +154,7 @@ final class Online {
     }
 
     static void prepareLaunch(Context c, String replayComm) throws IOException {
-        prepareLaunch(c, replayComm, null, null);
+        prepareLaunch(c, replayComm, null, null, null);
     }
 
     /**
@@ -163,7 +163,7 @@ final class Online {
      * Project+ played online, on its own card (BRAWL_SD_IMAGE) with its folder's codes and its boot file.
      * `cardList`: what goes on P+'s card with the player's skins, or null (runtime/src/hle/storage/sd_overlay.h).
      */
-    static void prepareLaunch(Context c, String replayComm, Mod mod, String cardList) throws IOException {
+    static void prepareLaunch(Context c, String replayComm, Mod mod, String cardList, String textures) throws IOException {
         // A mod plays online only (the launcher checked the account): its card is not P+'s, which `active` asks for.
         final boolean online = mod != null ? enabled(c) && hasNetplaySave(c) && signedIn(c) : active(c);
         if (mod != null && !online) {
@@ -196,6 +196,10 @@ final class Online {
             if (cardList != null) {
                 env.append("BRAWL_SD_CARD=").append(card(c).getAbsolutePath()).append('\n');
                 env.append("BRAWL_SD_CARD_LIST=").append(cardList).append('\n');
+            }
+            if (textures != null) {
+                env.append("BRAWL_TEXTURE_CARD=").append(card(c).getAbsolutePath()).append('\n');
+                env.append("BRAWL_TEXTURE_FOLDERS=").append(textures).append('\n');
             }
         }
         // A test build's performance log (PerfMonitor): the runtime's fps log too, a `pacing:` line every 2 s.
@@ -245,6 +249,13 @@ final class Online {
             } else {
                 Os.unsetenv("BRAWL_SD_CARD");
                 Os.unsetenv("BRAWL_SD_CARD_LIST");
+            }
+            if (online && textures != null) {
+                Os.setenv("BRAWL_TEXTURE_CARD", card(c).getAbsolutePath(), true);
+                Os.setenv("BRAWL_TEXTURE_FOLDERS", textures, true);
+            } else {
+                Os.unsetenv("BRAWL_TEXTURE_CARD");
+                Os.unsetenv("BRAWL_TEXTURE_FOLDERS");
             }
             if (BuildConfig.PERF_LOG) Os.setenv("NSMBW_LOG_FPS", "1", true);
             // debug.env's values win over the app's own (above): a developer's BRAWL_ONLINE_CORE, say (the

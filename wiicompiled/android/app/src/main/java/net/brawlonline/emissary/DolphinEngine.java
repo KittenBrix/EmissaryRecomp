@@ -35,6 +35,8 @@ final class DolphinEngine {
     static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
     /** What goes on the card with the player's skins ([Core] WiiSDCardList, SkinsNative.playCards); without: nothing. */
     static final String EXTRA_CARD_LIST = "net.brawlonline.emissary.dolphin.CARD_LIST";
+    /** Whether a texture pack is on (GFX [Settings] HiresTextures, for that game); without: as the player set it. */
+    static final String EXTRA_TEXTURES = "net.brawlonline.emissary.dolphin.TEXTURES";
     /** A disc image to boot as it is (a game added on the Games page: android:playDisc). */
     static final String EXTRA_GAME = "net.brawlonline.emissary.dolphin.GAME";
     /** An Other Games room to open or join (PPR_MODS_ROOM's JSON, the desktop's --mods-room). */

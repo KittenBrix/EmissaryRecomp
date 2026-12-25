@@ -335,11 +335,12 @@ final class LauncherGame {
                     throw new IOException("This build of the app has no Dolphin: pick EmissaryRecomp in Settings > Game.");
                 }
                 DolphinEngine.prepare(c);
-                final String[] lists = SkinsNative.playCards(c);
+                final SkinsNative.Cards cards = SkinsNative.playCards(c);
                 markStarted();
                 closeChecks = 0;
                 bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(DolphinEngine.playIntent(c)
-                        .putExtra(DolphinEngine.EXTRA_CARD_LIST, lists == null ? null : lists[0])));
+                        .putExtra(DolphinEngine.EXTRA_CARD_LIST, cards.dolphin)
+                        .putExtra(DolphinEngine.EXTRA_TEXTURES, cards.textures != null)));
                 return new JSONObject().put("status", "started");
             }
             // Dolphin's process idle since Configure or its last game: its memory goes back before EmissaryRecomp's.
@@ -350,11 +351,12 @@ final class LauncherGame {
                 throw new IOException("EmissaryRecomp isn't downloaded yet: get it in Settings > Add-ons, or pick Dolphin in "
                         + "Settings > Game.");
             }
-            final String[] lists = SkinsNative.playCards(c);
+            final SkinsNative.Cards cards = SkinsNative.playCards(c);
             markStarted();
             closeChecks = 0;
             bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(new Intent(c, GameActivity.class)
-                    .putExtra(GameActivity.EXTRA_CARD_LIST, lists == null ? null : lists[1])));
+                    .putExtra(GameActivity.EXTRA_CARD_LIST, cards.recomp)
+                    .putExtra(GameActivity.EXTRA_TEXTURES, cards.textures)));
             return new JSONObject().put("status", "started");
         });
         // Project+'s Netplay Launcher, which a mod of P+ without launcher files of its own boots (Cobalt): the page

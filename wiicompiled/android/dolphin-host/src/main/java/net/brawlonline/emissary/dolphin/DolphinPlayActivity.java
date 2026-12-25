@@ -38,12 +38,14 @@ public class DolphinPlayActivity extends FragmentActivity {
     private static final String EXTRA_CARD = "net.brawlonline.emissary.dolphin.CARD";
     /** What goes on the card with the player's skins, or none (the app's SkinsNative.playCards). */
     private static final String EXTRA_CARD_LIST = "net.brawlonline.emissary.dolphin.CARD_LIST";
+    /** Whether a texture pack of the player's is on. */
+    private static final String EXTRA_TEXTURES = "net.brawlonline.emissary.dolphin.TEXTURES";
     private static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
     private static final String EXTRA_REPLAY_COMM = "net.brawlonline.emissary.dolphin.REPLAY_COMM";
     /** A game added on the launcher's Games page (Brawl Online test build): its disc image, booted as it is. */
     private static final String EXTRA_GAME = "net.brawlonline.emissary.dolphin.GAME";
 
-    private static final String DOLPHIN = "Dolphin";
+    private static final String DOLPHIN = "Dolphin", GFX = "GFX";
     private static final int BASE = NativeConfig.LAYER_BASE;
 
     @Override
@@ -136,6 +138,12 @@ public class DolphinPlayActivity extends FragmentActivity {
         // the emulation ends), so the player's own setting stays.
         if (replayComm != null) {
             NativeConfig.setBoolean(NativeConfig.LAYER_CURRENT, DOLPHIN, "Android", "ShowInputOverlay", false);
+        }
+        // A texture pack is on: custom textures for this run, likewise, each read when the game first shows it (all of a
+        // pack read at the start is more memory than a phone has).
+        if (getIntent().getBooleanExtra(EXTRA_TEXTURES, false)) {
+            NativeConfig.setBoolean(NativeConfig.LAYER_CURRENT, GFX, "Settings", "HiresTextures", true);
+            NativeConfig.setBoolean(NativeConfig.LAYER_CURRENT, GFX, "Settings", "CacheHiresTextures", false);
         }
         try {
             if (!BrawlOnlineApplication.runningMarker(this).createNewFile()) Log.i(TAG, "game marker already there");

@@ -19,10 +19,11 @@ import java.util.List;
 
 /**
  * The Skins page's backend: the desktop launcher's own (Rust, brawlonline.net launcher/src-tauri/android), built as
- * libbrawlskins.so into the APK by android.yml. Its endpoints answer here; the game's start asks it for the list of
- * what goes on Project+'s card ({@link #playCards}). A build without the library plays as before it had one.
+ * libbrawlskins.so into the APK by android.yml. Its endpoints answer here, those of the page's stages, music and
+ * texture packs too; the game's start asks it for the list of what goes on Project+'s card ({@link #playCards}). A
+ * build without the library plays as before it had one.
  *
- * A skin shows in offline games alone. The library sees to that (its lib.rs), not this class.
+ * What of this shows online is the library's to decide (its lib.rs), not this class's.
  */
 final class SkinsNative {
     private SkinsNative() {}
@@ -37,7 +38,7 @@ final class SkinsNative {
     private static native String invoke(String name, String payloadJson) throws IOException;
     private static native String playCards(boolean running) throws IOException;
 
-    /** The page's endpoints (launcher/src/skins/ipc.ts). */
+    /** The page's endpoints (launcher/src/skins/ipc.ts, music/ipc.ts, stages/ipc.ts). */
     private static final String[] ENDPOINTS = {
         "skins_slotCount", "skins_preview", "skins_stopPreview", "skins_hdState", "skins_textures", "skins_library",
         "skins_libraryImport", "skins_libraryEnable", "skins_libraryRemove", "skins_builds", "skins_buildOnline",
@@ -45,6 +46,12 @@ final class SkinsNative {
         "skins_pictureSet", "skins_pictureReset", "skins_picturesMake", "skins_picturesCancel", "skins_disk",
         "skins_clearCache", "skins_listing", "skins_listingDownloads", "skins_aboutMod", "skins_listingItem",
         "skins_listingLook", "skins_listingInstall", "skins_listingCancel", "skins_importLink", "skins_thumbs",
+        "skins_hdInstall", "skins_hdCancel", "skins_hdRemove", "skins_textureSet", "skins_textureRemove",
+        "music_state", "music_change", "music_undo", "music_art", "music_import", "music_song", "music_lastStock",
+        "music_remove", "music_playlist", "music_play", "music_listing", "music_install", "music_start",
+        "music_volume", "music_stop",
+        "stages_library", "stages_turn", "stages_remove", "stages_listing", "stages_item", "stages_look",
+        "stages_install", "stages_cancel", "stages_preview",
     };
 
     private static final String WEBSITE = "https://brawlonline.net";
@@ -78,6 +85,7 @@ final class SkinsNative {
                 .put("card", Online.card(c).getAbsolutePath())
                 .put("disc", GameActivity.gameDir(c).getAbsolutePath())
                 .put("onlineDir", new File(Online.userDir(c), "Online").getAbsolutePath())
+                .put("assets", StockIcons.dir(c).getAbsolutePath())
                 .put("website", WEBSITE);
         start(paths.toString(), new Listener() {
             @Override
@@ -96,23 +104,42 @@ final class SkinsNative {
         Log.i(LauncherActivity.TAG, "skins: the library started");
     }
 
-    /**
-     * The lists Project+ starts with, Dolphin's then EmissaryRecomp's, or null: no skin is on, or they can't be made,
-     * and the game starts without. Never stops a game from starting.
-     */
-    static String[] playCards(Context c) {
-        // No library file: no skin was ever brought in, and nothing of this runs.
-        if (!new File(c.getFilesDir(), "launcher/skins/library.json").isFile()) return null;
+    /** What Project+ starts with ({@link #playCards}): files, each null for none. */
+    static final class Cards {
+        /** Dolphin's list ([Core] WiiSDCardList) and EmissaryRecomp's (BRAWL_SD_CARD_LIST) of what goes on the card. */
+        String dolphin, recomp;
+        /** EmissaryRecomp's list of the texture packs' folders (BRAWL_TEXTURE_FOLDERS); Dolphin finds them itself. */
+        String textures;
+    }
+
+    /** Whether anything was ever brought in: a skin, a stage, a song or a change to the music, or textures. */
+    private static boolean used(Context c) {
+        final File launcher = new File(c.getFilesDir(), "launcher");
+        for (String kept : new String[] {"skins/library.json", "stages/library.json", "music"}) {
+            if (new File(launcher, kept).exists()) return true;
+        }
+        final String[] textures = new File(Online.userDir(c), "Load/Textures").list();
+        return textures != null && textures.length > 0;
+    }
+
+    /** With nothing in it: nothing is on, or it can't be made and the game starts without. Never stops a game's start. */
+    static Cards playCards(Context c) {
+        final Cards cards = new Cards();
+        if (!used(c)) return cards;
         try {
             final Context app = c.getApplicationContext();
             ready(app);
             final String lists = playCards(LauncherGame.gameRunning(c));
-            return lists == null ? null : lists.split("\n");
+            if (lists == null) return cards;
+            final String[] files = lists.split("\n", -1);
+            cards.dolphin = files[0].isEmpty() ? null : files[0];
+            cards.recomp = files[1].isEmpty() ? null : files[1];
+            cards.textures = files[2].isEmpty() ? null : files[2];
         } catch (Exception | LinkageError e) {
             Log.w(LauncherActivity.TAG, "the game starts without skins", e);
             LauncherLog.add(c, 'W', "the game starts without skins: " + e.getMessage());
-            return null;
         }
+        return cards;
     }
 
     private static JSONArray pick(LauncherBridge b, boolean pictures) throws Exception {
