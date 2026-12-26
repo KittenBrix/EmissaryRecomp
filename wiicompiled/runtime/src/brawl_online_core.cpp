@@ -562,6 +562,9 @@ void Start() {
     });
     DetClock::Enable();
     DetClock::SetWaitHook(&SampleForSuggestions);
+    // The core's loop top, frame end and loop end are pcs of the main loop. Project+'s codes and its mods' patch that
+    // function, so it ran in the interpreter there; Brawl Minus's do not, and the core never ran.
+    GuestCodePatch::InterpretForHooks(0x80016F8Cu, "Brawl Online's main loop hooks");
     // The sound hooks act at pcs inside these two (SoundHook): they run in the interpreter, as a mod's patched code does.
     GuestCodePatch::InterpretForHooks(0x801C9950u, "Brawl Online's sound hooks: SoundArchivePlayer::detail_SetupSound");
     GuestCodePatch::InterpretForHooks(0x801BC684u, "Brawl Online's sound hooks: BasicSound::Stop");
