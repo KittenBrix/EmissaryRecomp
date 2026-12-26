@@ -196,6 +196,12 @@ constexpr u32 PADAxisButtonIdentity(u32 binding) {
   return PADIsAxisButton(binding) ? (binding & ~0xff00u) : binding;
 }
 
+// A joystick button that SDL's gamepad mapping gives no name (Linux's BTN_C on a DIY controller), by its joystick
+// number: "Button 2" in Dolphin. Shares the nativeButton field like the axis bindings.
+constexpr u32 PADEncodeJoystickButton(u32 button) { return 0x20000u | button; }
+constexpr bool PADIsJoystickButton(u32 binding) { return (binding & 0xffff0000u) == 0x20000u; }
+constexpr u32 PADJoystickButtonIndex(u32 binding) { return binding & 0xffffu; }
+
 typedef struct PADAxisMapping {
   PADSignedNativeAxis nativeAxis;
   s32 nativeButton;
@@ -248,6 +254,11 @@ BOOL PADIsGCAdapter(u32 port);
  * Returns the SDL gamepad for the index into the controller map.
  */
 struct SDL_Gamepad* PADGetSDLGamepadForIndex(u32 index);
+/* Whether the input a nativeButton value stands for (a gamepad button, an axis past its threshold, a joystick button)
+ * is held. */
+bool PADIsNativeBindingHeld(struct SDL_Gamepad* gamepad, u32 binding);
+/* Whether the gamepad has this joystick button and SDL's mapping uses it for nothing. */
+bool PADIsJoystickButtonUnmapped(struct SDL_Gamepad* gamepad, u32 button);
 /* Returns the first native button which is currently pressed */
 s32 PADGetNativeButtonPressed(u32 port);
 /* Returns the first native axis which is currently pulled halfway or more */

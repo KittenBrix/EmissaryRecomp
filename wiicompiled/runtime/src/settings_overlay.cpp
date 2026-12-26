@@ -421,8 +421,15 @@ void ApplyConfiguredMappings() {
                 continue;
             }
             const ControllerBindingPair binding = SplitControllerBinding(*configured);
+            // A joystick button (button_N) means something only on a controller whose mapping leaves it out; on
+            // another one (these lines are shared) it would be one of its named buttons, so that keeps its own.
+            const auto fits = [controllerIndex](const NativeButtonItem& native) {
+                return !PADIsJoystickButton(native.nativeButton) ||
+                       PADIsJoystickButtonUnmapped(PADGetSDLGamepadForIndex(static_cast<uint32_t>(controllerIndex)),
+                                                   PADJoystickButtonIndex(native.nativeButton));
+            };
             if (const NativeButtonItem* native = FindNativeButton(binding.primary)) {
-                PADSetButtonMapping(port, PADButtonMapping{ConfiguredNativeButton(*native, binding.primary), kControllerButtons[i].padButton});
+                if (fits(*native)) PADSetButtonMapping(port, PADButtonMapping{ConfiguredNativeButton(*native, binding.primary), kControllerButtons[i].padButton});
             } else {
                 RT_LOG(RT_TAG_CONFIG) << "Unknown controller." << kControllerButtons[i].configKey
                           << " button '" << binding.primary << "'" << std::endl;
@@ -430,7 +437,7 @@ void ApplyConfiguredMappings() {
             uint32_t altNative = PAD_NATIVE_BUTTON_INVALID;
             if (!binding.secondary.empty()) {
                 if (const NativeButtonItem* native = FindNativeButton(binding.secondary)) {
-                    altNative = ConfiguredNativeButton(*native, binding.secondary);
+                    if (fits(*native)) altNative = ConfiguredNativeButton(*native, binding.secondary);
                 } else {
                     RT_LOG(RT_TAG_CONFIG) << "Unknown controller." << kControllerButtons[i].configKey
                               << " secondary button '" << binding.secondary << "'" << std::endl;
@@ -622,6 +629,13 @@ struct RebindState {
     std::array<bool, SDL_SCANCODE_COUNT> keys{};
     uint32_t mouse = 0;
     std::array<bool, SDL_GAMEPAD_BUTTON_COUNT> buttons{};
+    // The joystick buttons SDL's gamepad mapping leaves out (joystickOffered) and whether each was held.
+    std::array<bool, ControllerNames::kJoystickButtonCount> joystickOffered{};
+    std::array<bool, ControllerNames::kJoystickButtonCount> joystickButtons{};
+    // One of them went down: the binding once let go, unless a trigger moved (from triggerStart) meanwhile. A
+    // PlayStation pad's L2 on Linux is such a button too, down at the first touch, and has to stay analog.
+    uint32_t pendingJoystickButton = PAD_NATIVE_BUTTON_INVALID;
+    std::array<int, 2> triggerStart{};
     std::array<bool, SDL_GAMEPAD_AXIS_COUNT> axesReady{};
     // A GameCube controller's trigger pulled past half (PollRebind): its click is the binding when it comes, the
     // analog trigger only if it is let go without one (a plugged trigger has no click).
@@ -648,6 +662,12 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secon
             g_rebind.instance = SDL_GetGamepadID(pad);
             for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; ++i)
                 g_rebind.buttons[i] = SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(i));
+            for (uint32_t i = 0; i < g_rebind.joystickButtons.size(); ++i) {
+                g_rebind.joystickOffered[i] = PADIsJoystickButtonUnmapped(pad, i);
+                g_rebind.joystickButtons[i] = PADIsNativeBindingHeld(pad, PADEncodeJoystickButton(i));
+            }
+            g_rebind.triggerStart = {SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER),
+                                     SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)};
             for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; ++i)
                 g_rebind.axesReady[i] = std::abs(static_cast<int>(SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(i)))) < 8000;
         }
@@ -747,6 +767,20 @@ void PollRebind(bool overControl, bool clear = false) {
                     if (!gameCube || !trigger) CompleteRebind(binding);
                     else if (g_rebind.pendingTrigger == PAD_NATIVE_BUTTON_INVALID && value > 0) g_rebind.pendingTrigger = binding;
                 }
+            }
+            // The buttons SDL's mapping has no name for, as Dolphin offers them (bug report #1073: a DIY controller's
+            // "Button 2", Linux's BTN_C, did nothing here).
+            const bool triggerMoved =
+                std::abs(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) - g_rebind.triggerStart[0]) >= 2000 ||
+                std::abs(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) - g_rebind.triggerStart[1]) >= 2000;
+            if (triggerMoved) g_rebind.pendingJoystickButton = PAD_NATIVE_BUTTON_INVALID;
+            for (uint32_t i = 0; i < g_rebind.joystickButtons.size() && g_rebind.active; ++i) {
+                if (!g_rebind.joystickOffered[i]) continue;
+                const uint32_t binding = PADEncodeJoystickButton(i);
+                const bool pressed = PADIsNativeBindingHeld(pad, binding);
+                if (pressed && !g_rebind.joystickButtons[i] && !triggerMoved) g_rebind.pendingJoystickButton = binding;
+                g_rebind.joystickButtons[i] = pressed;
+                if (!pressed && g_rebind.pendingJoystickButton == binding) CompleteRebind(binding);
             }
         }
     }

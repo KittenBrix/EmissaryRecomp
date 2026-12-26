@@ -333,6 +333,10 @@ bool is_native_binding_pressed(SDL_Gamepad* gamepad, u32 binding) {
     if (PADAxisButtonNegative(binding)) value = -value;
     return value > 0 && value * 100 >= static_cast<int>(threshold) * 32767;
   }
+  if (PADIsJoystickButton(binding)) {
+    // Out of range reads false.
+    return SDL_GetJoystickButton(SDL_GetGamepadJoystick(gamepad), static_cast<int>(PADJoystickButtonIndex(binding)));
+  }
   return binding < SDL_GAMEPAD_BUTTON_COUNT &&
          SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(binding));
 }
@@ -1919,6 +1923,27 @@ SDL_Gamepad* PADGetSDLGamepadForIndex(const u32 index) {
   }
 
   return ctrl->m_controller;
+}
+
+bool PADIsNativeBindingHeld(SDL_Gamepad* gamepad, const u32 binding) {
+  return gamepad != nullptr && is_native_binding_pressed(gamepad, binding);
+}
+
+bool PADIsJoystickButtonUnmapped(SDL_Gamepad* gamepad, const u32 button) {
+  SDL_Joystick* joystick = gamepad != nullptr ? SDL_GetGamepadJoystick(gamepad) : nullptr;
+  if (joystick == nullptr || static_cast<int>(button) >= SDL_GetNumJoystickButtons(joystick)) {
+    return false;
+  }
+  int count = 0;
+  SDL_GamepadBinding** bindings = SDL_GetGamepadBindings(gamepad, &count);
+  if (bindings == nullptr) {
+    return false;
+  }
+  const bool mapped = std::any_of(bindings, bindings + count, [button](const SDL_GamepadBinding* binding) {
+    return binding->input_type == SDL_GAMEPAD_BINDTYPE_BUTTON && binding->input.button == static_cast<int>(button);
+  });
+  SDL_free(bindings);
+  return !mapped;
 }
 
 void PADSetDefaultMapping(const PADDefaultMapping* mapping, const PADControllerType type) {

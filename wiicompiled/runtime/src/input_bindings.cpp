@@ -99,10 +99,7 @@ double ReadInput(SDL_Gamepad* gamepad, const std::string& name) {
             const double sign = PADAxisButtonNegative(native->nativeButton) ? -1.0 : 1.0;
             return std::clamp(SDL_GetGamepadAxis(gamepad, axis) / 32767.0 * sign, 0.0, 1.0);
         }
-        if (native->nativeButton < SDL_GAMEPAD_BUTTON_COUNT) {
-            return SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(native->nativeButton)) ? 1.0
-                                                                                                      : 0.0;
-        }
+        return PADIsNativeBindingHeld(gamepad, native->nativeButton) ? 1.0 : 0.0;
     }
     return 0.0;
 }
