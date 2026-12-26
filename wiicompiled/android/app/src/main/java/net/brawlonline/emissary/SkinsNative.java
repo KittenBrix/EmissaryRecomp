@@ -42,21 +42,11 @@ final class SkinsNative {
     private static native String invoke(String name, String payloadJson) throws IOException;
     private static native String playCards(boolean running) throws IOException;
 
-    /** The page's endpoints (launcher/src/skins/ipc.ts, music/ipc.ts, stages/ipc.ts). */
-    private static final String[] ENDPOINTS = {
-        "skins_slotCount", "skins_preview", "skins_stopPreview", "skins_hdState", "skins_textures", "skins_library",
-        "skins_libraryImport", "skins_libraryEnable", "skins_libraryRemove", "skins_builds", "skins_buildOnline",
-        "skins_replaceSlots", "skins_replace", "skins_turn", "skins_libraryClear", "skins_libraryPictures",
-        "skins_pictureSet", "skins_pictureReset", "skins_picturesMake", "skins_picturesCancel", "skins_disk",
-        "skins_clearCache", "skins_listing", "skins_listingDownloads", "skins_aboutMod", "skins_listingItem",
-        "skins_listingLook", "skins_listingInstall", "skins_listingCancel", "skins_importLink", "skins_thumbs",
-        "skins_hdInstall", "skins_hdCancel", "skins_hdRemove", "skins_textureSet", "skins_textureRemove",
-        "music_state", "music_change", "music_undo", "music_art", "music_import", "music_song", "music_lastStock",
-        "music_remove", "music_playlist", "music_play", "music_listing", "music_install", "music_start",
-        "music_volume", "music_stop",
-        "stages_library", "stages_turn", "stages_remove", "stages_listing", "stages_item", "stages_look",
-        "stages_install", "stages_cancel", "stages_preview",
-    };
+    /**
+     * The page's calls the library answers (launcher/src/skins/ipc.ts, music/ipc.ts, stages/ipc.ts), by how their names
+     * begin: one the desktop adds needs nothing here. The library says so itself when it does not know one.
+     */
+    private static final String[] CALLS = {"skins_", "music_", "stages_"};
 
     private static final String WEBSITE = "https://brawlonline.net";
     private static boolean started;
@@ -65,8 +55,8 @@ final class SkinsNative {
 
     static void register(LauncherBridge b) {
         bridge = b;
-        for (String name : ENDPOINTS) {
-            b.handle(name, p -> {
+        for (String prefix : CALLS) {
+            b.handleAll(prefix, (name, p) -> {
                 ready(b.context());
                 return new JSONTokener(invoke(name, p.toString())).nextValue();
             });

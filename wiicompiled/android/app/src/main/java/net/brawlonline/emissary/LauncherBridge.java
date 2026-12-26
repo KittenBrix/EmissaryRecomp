@@ -31,6 +31,10 @@ final class LauncherBridge {
         /** The endpoint's result (a JSONObject, JSONArray, String, Number, Boolean or JSONObject.NULL). */
         Object handle(JSONObject payload) throws Exception;
     }
+    /** The same for a family of endpoints ({@link #handleAll}), told which one is asked. */
+    interface FamilyHandler {
+        Object handle(String name, JSONObject payload) throws Exception;
+    }
 
     private final LauncherActivity activity;
     private final WebView webView;
@@ -39,6 +43,7 @@ final class LauncherBridge {
     // the order the page made them, as a file's writes must be.
     private final ExecutorService fsPool = Executors.newSingleThreadExecutor(r -> new Thread(r, "launcher-fs"));
     private final Map<String, Handler> handlers = new HashMap<>();
+    private final Map<String, FamilyHandler> families = new HashMap<>();
     final LauncherSettings settings;
 
     LauncherBridge(LauncherActivity activity, WebView webView) {
@@ -59,6 +64,18 @@ final class LauncherBridge {
 
     void handle(String name, Handler handler) { handlers.put(name, handler); }
 
+    /** Answers every endpoint whose name begins with prefix and that has no handler of its own. */
+    void handleAll(String prefix, FamilyHandler handler) { families.put(prefix, handler); }
+
+    private Handler handlerOf(String name) {
+        final Handler own = handlers.get(name);
+        if (own != null) return own;
+        for (Map.Entry<String, FamilyHandler> family : families.entrySet()) {
+            if (name.startsWith(family.getKey())) return payload -> family.getValue().handle(name, payload);
+        }
+        return null;
+    }
+
     /** The launcher came to the front (started, or back from the game). */
     void onLauncherShown() {
         LauncherGame.onLauncherShown(this);
@@ -69,7 +86,7 @@ final class LauncherBridge {
     @JavascriptInterface
     public void invoke(final int callId, final String name, final String payloadJson) {
         (FS_ASYNC.equals(name) ? fsPool : pool).execute(() -> {
-            final Handler handler = handlers.get(name);
+            final Handler handler = handlerOf(name);
             if (handler == null) {
                 unhandled(name, payloadJson);
                 reject(callId, "Not available on Android yet (" + name + ")");
@@ -90,7 +107,7 @@ final class LauncherBridge {
 
     @JavascriptInterface
     public void send(String name, String payloadJson) {
-        final Handler handler = handlers.get(name);
+        final Handler handler = handlerOf(name);
         if (handler == null) {
             unhandled(name, payloadJson);
             return;
