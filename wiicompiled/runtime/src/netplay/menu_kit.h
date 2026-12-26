@@ -62,8 +62,9 @@ inline bool& LastInputController() {
 // The buttons that are the game's A and B on a controller, so the menus confirm and go back with the same buttons the
 // game does: a GameCube controller's B is SDL's west button (east is its X), a Wii U Pro Controller's A is east and its
 // B south. A controller on a port uses that port's mapping (a player's remap too); one on no port, its kind's default.
+// Bindings as PADButtonMapping holds them (a joystick button too).
 struct FaceButtons {
-    SDL_GamepadButton a = SDL_GAMEPAD_BUTTON_SOUTH, b = SDL_GAMEPAD_BUTTON_EAST;
+    uint32_t a = SDL_GAMEPAD_BUTTON_SOUTH, b = SDL_GAMEPAD_BUTTON_EAST;
 };
 
 inline FaceButtons FaceButtonsFor(u32 index, SDL_Gamepad* pad) {
@@ -82,8 +83,8 @@ inline FaceButtons FaceButtonsFor(u32 index, SDL_Gamepad* pad) {
         u32 count = 0;
         const PADButtonMapping* mapping = PADGetButtonMappings(port, &count);
         for (u32 j = 0; mapping != nullptr && j < count; ++j) {
-            if (mapping[j].nativeButton >= SDL_GAMEPAD_BUTTON_COUNT) continue;
-            const auto native = static_cast<SDL_GamepadButton>(mapping[j].nativeButton);
+            const uint32_t native = mapping[j].nativeButton;
+            if (native >= SDL_GAMEPAD_BUTTON_COUNT && !PADIsJoystickButton(native)) continue;
             if (mapping[j].padButton == PAD_BUTTON_A) face.a = native;
             if (mapping[j].padButton == PAD_BUTTON_B) face.b = native;
         }
@@ -108,8 +109,8 @@ inline Nav ReadNav(bool typing = false) {
         if (b(SDL_GAMEPAD_BUTTON_DPAD_LEFT) || lx < -20000) held |= kLeft;
         if (b(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || lx > 20000) held |= kRight;
         const FaceButtons face = FaceButtonsFor(i, pad);
-        if (b(face.a)) held |= kA;
-        if (b(face.b)) held |= kB;
+        if (PADIsNativeBindingHeld(pad, face.a)) held |= kA;
+        if (PADIsNativeBindingHeld(pad, face.b)) held |= kB;
         if (b(SDL_GAMEPAD_BUTTON_START)) held |= kStart;
         // L and R: the shoulders, or the triggers pressed past half (a GameCube controller's L and R are triggers, and
         // its Z is SDL's right shoulder).

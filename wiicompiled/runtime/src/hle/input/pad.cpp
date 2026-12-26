@@ -44,11 +44,8 @@ namespace {
 std::atomic<bool> g_rumbleEnabled{true};
 
 bool NativeButtonHeld(SDL_Gamepad* gamepad, uint32_t nativeButton) {
-    if (gamepad == nullptr || nativeButton == PAD_NATIVE_BUTTON_INVALID ||
-        nativeButton >= SDL_GAMEPAD_BUTTON_COUNT) {
-        return false;
-    }
-    return SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(nativeButton));
+    // An axis binding has a travel of its own (aurora's binding_trigger_travel).
+    return !PADIsAxisButton(nativeButton) && PADIsNativeBindingHeld(gamepad, nativeButton);
 }
 
 // A digital button bound to L or R has no analog travel of its own. On real
