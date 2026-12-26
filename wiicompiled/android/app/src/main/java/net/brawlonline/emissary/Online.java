@@ -293,12 +293,12 @@ final class Online {
         final File codes = new File(GameActivity.dataDir(c), "Codes");
         final byte[] gct, gc;
         try (Fat32Image card = new Fat32Image(image)) {
-            gct = card.readFile(codeset);
+            gct = mod != null ? modCodeset(card, folder) : card.readFile(codeset);
             gc = online ? geckoConfigOf(card, folder, boot) : card.readFile(GECKO_CONFIG);
         }
         if (gct == null) {
             // P+'s card without that codeset: leave what is there. A mod's can't play without its codes.
-            if (mod != null) throw new IOException(mod.name + "'s card has no " + codeset);
+            if (mod != null) throw new IOException(mod.name + "'s card has no codes in /" + folder);
             return;
         }
         if (mod != null && gc == null) {
@@ -312,6 +312,21 @@ final class Online {
         if (gc != null) write(gcTxt, gc);
         else //noinspection ResultOfMethodCallIgnored
             gcTxt.delete();
+    }
+
+    /**
+     * A mod's codeset for online play: NETPLAY.GCT of its folder, else of a folder above it (Combo Mode's files are in
+     * ComboMode+/rsbe, its codesets one up); a mod with no netplay codeset plays its one, RSBE01.GCT, online too (Brawl
+     * Minus). Null when it has neither. The desktop's crates/emissary/src/launch.rs read_netplay_codeset.
+     */
+    static byte[] modCodeset(Fat32Image card, String folder) throws IOException {
+        for (String name : new String[] {"NETPLAY.GCT", "RSBE01.GCT"}) {
+            for (String codes = folder; codes != null; codes = codes.contains("/") ? codes.substring(0, codes.lastIndexOf('/')) : null) {
+                final byte[] gct = card.readFile("/" + codes + "/" + name);
+                if (gct != null) return gct;
+            }
+        }
+        return null;
     }
 
     /** The card-wide Gecko loader settings a loader reads when its folder has none (vBrawl's). */
