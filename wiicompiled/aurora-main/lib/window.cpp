@@ -600,13 +600,16 @@ bool initialize() {
   TRY_WARN(SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0"), "Error setting {}: {}",
       SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, SDL_GetError());
 #endif
-#if defined(__linux__) && !defined(__ANDROID__)
-  // Display EXCLUSIVE stays up when another window takes the focus. SDL's "auto" minimizes an exclusive window on
-  // focus loss, and minimizing puts the desktop's mode back: on X11 that is an XRandR mode switch at every focus
-  // change (click on the launcher on the other screen, and again back on the game), and on NVIDIA each one stalled
-  // the whole X server for about 2 s: mouse frozen, the launcher stuttering, the game's presents blocked 2 s (Brawl
-  // Online bug report #885, Ubuntu 24.04 with i3 on X11, RTX A5000 Laptop on driver 580, two screens, Exclusive at
-  // the desktop's 2560x1440 120 Hz). Wayland only emulates mode switches, where this was already off.
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+  // Display EXCLUSIVE stays up when another window takes the focus, as BORDERLESS does. SDL's "auto" minimizes an
+  // exclusive window on focus loss.
+  // Windows: any program that took the focus for a moment threw the game off the screen ("my game is randomly alt
+  // tabbing", a player on Discord, 2026-12-25), as did a click on another screen (Brawl Online bug report #760).
+  // Linux: minimizing puts the desktop's mode back: on X11 that is an XRandR mode switch at every focus change (click
+  // on the launcher on the other screen, and again back on the game), and on NVIDIA each one stalled the whole X server
+  // for about 2 s: mouse frozen, the launcher stuttering, the game's presents blocked 2 s (Brawl Online bug report
+  // #885, Ubuntu 24.04 with i3 on X11, RTX A5000 Laptop on driver 580, two screens, Exclusive at the desktop's
+  // 2560x1440 120 Hz). Wayland only emulates mode switches, where this was already off.
   TRY_WARN(SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0"), "Error setting {}: {}",
       SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, SDL_GetError());
 #endif
