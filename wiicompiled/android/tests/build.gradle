@@ -4,8 +4,11 @@ plugins {
     id 'java'
 }
 
+// Google's copy of Maven Central: Maven Central itself often turns GitHub's shared runners away (HTTP 429).
+def central = 'https://maven-central.storage-download.googleapis.com/maven2'
+
 repositories {
-    mavenCentral()
+    maven { url = central }
     google()
 }
 
@@ -36,8 +39,8 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 test {
-    // Robolectric's own Android, from the same place as the rest (CI: Maven Central).
-    systemProperty 'robolectric.dependency.repo.url', System.getProperty('robolectric.dependency.repo.url', 'https://repo1.maven.org/maven2')
+    // Robolectric gets its Android at the first run.
+    systemProperty 'robolectric.dependency.repo.url', central
     // brawlonline.net's desktop backend built for this computer (BackendTest); without it that test is skipped.
     inputs.property('backend', providers.environmentVariable('BRAWL_BACKEND').orElse(''))
     maxHeapSize = '2g'
