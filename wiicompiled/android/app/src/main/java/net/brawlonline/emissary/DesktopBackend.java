@@ -268,6 +268,16 @@ final class DesktopBackend {
         if (name.equals("launchNetplayDolphin")) {
             // What the player has to do first: the disc's import and Project+'s download are the app's.
             LauncherGame.requireReady(b);
+        } else if (name.equals("sendBugReport")) {
+            // The phone's own part of a report, where the desktop's code picks up the game's logs.
+            final File log = new File(Online.userDir(b.context()), "Logs/phone.txt");
+            //noinspection ResultOfMethodCallIgnored
+            log.getParentFile().mkdirs();
+            Files.write(log.toPath(), LauncherGame.phoneLog(b.context()));
+            // (The desktop's code takes a phone for Linux: the list of reports would too.)
+            final JSONObject report = new JSONObject(payloadJson);
+            payloadJson = report.put("description", report.optString("description") + "\n\n[Android " + LauncherGame.appVersionName(b.context())
+                    + ", desktop's backend]").toString();
         }
         return library.invoke(name, payloadJson == null || payloadJson.isEmpty() ? "null" : payloadJson);
     }

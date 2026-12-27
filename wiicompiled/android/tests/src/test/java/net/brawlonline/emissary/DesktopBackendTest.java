@@ -287,6 +287,14 @@ public class DesktopBackendTest {
     }
 
     @Test
+    public void aBugReportHasThePhonesOwnLog() throws Exception {
+        opens(true);
+        phone.call("sendBugReport", Phone.json("description", "x"));
+        assertTrue(phone.file("User/Logs/phone.txt").isFile());
+        assertTrue(backend.calls.get(0), backend.calls.get(0).startsWith("sendBugReport {\"description\":\"x\\n\\n[Android "));
+    }
+
+    @Test
     public void aFinishedVideoIsTheAppsOwnFile() throws Exception {
         opens(true);
         try {
