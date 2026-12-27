@@ -1,6 +1,6 @@
 # EmissaryRecomp releases with Brawl Online's online core (docs/releases.md): both Windows engines, the Linux program
-# and the macOS one (Apple silicon), built on GitHub's own runners (macOS: Sarah's Mac when it is there, see mac-runner); the downloads EmissaryRecomp-<tag>-Windows.zip /
-# -Windows-OldCPU.zip (engine_usa_v2.dll alone) / -Linux.tar.gz / -macOS.tar.gz,
+# and the macOS ones (Apple silicon, Intel), built on GitHub's own runners (macOS: Sarah's Mac when it is there, see mac-runner); the downloads EmissaryRecomp-<tag>-Windows.zip /
+# -Windows-OldCPU.zip (engine_usa_v2.dll alone) / -Linux.tar.gz / -macOS.tar.gz / -macOS-x64.tar.gz (Intel),
 # manifest.json and SHA256SUMS, published as the GitHub release <tag>. A tag with a suffix (v0.7.0-rc.1) is a
 # prerelease; a release is published without becoming /releases/latest (what launchers install) until a maintainer
 # makes it so (gh release edit <tag> --latest).
@@ -13,6 +13,8 @@
 #                                 (tools/ci/game_code.py pack)
 #   secret EMISSARY_GAME_KEY      the key game-code.tar.gz.gpg (and the build caches) are encrypted with
 #   secret EMISSARY_GAME_DEPLOY_KEY  the private half of a read-only deploy key of EMISSARY_GAME_REPO (SSH)
+#   variable MAC_X64_RUNNER       optional: the Intel Mac build's runner (JSON labels; default macos-26-intel)
+#   variable DISABLE_MACOS_X64    true: no Intel Mac build
 #   variable EMISSARY_BUILD_CACHE off: build from scratch every time (no cache kept)
 # (Settings > Secrets and variables > Actions. Everyone with write access can start a release, and so read the game's
 # code; to limit that, move the secrets into an environment with deployment rules and add `environment:` below.)
@@ -32,7 +34,7 @@ on:
         type: boolean
         default: false
       macos:
-        description: 'Build and publish the macOS program (off: the release has Windows, Linux and the Android pack)'
+        description: 'Build and publish the macOS programs (off: the release has Windows, Linux and the Android pack)'
         type: boolean
         default: true
       artifacts_from:
@@ -130,13 +132,15 @@ jobs:
       !cancelled() && needs.check.result == 'success' && needs.check.outputs.published != 'true' &&
       inputs.artifacts_from == '' && (needs.mac-runner.result == 'success' || needs.mac-runner.result == 'skipped')
     name: build (${{ matrix.name }})
+    # A failed Intel Mac build never holds back a release: it goes out without that download.
+    continue-on-error: ${{ matrix.name == 'macos-x64' }}
     strategy:
       fail-fast: false
-      # The matrix is one JSON list, the macOS entry left out when macos is off. (Not `exclude`: an exclude entry that
+      # The matrix is one JSON list, the macOS entries left out when macos is off. (Not `exclude`: an exclude entry that
       # matches no include entry, as the placeholder for macos on did, ends the whole run at once with no job started.)
       matrix:
-        include: ${{ fromJSON(inputs.macos == false && '[{"name":"linux","os":"ubuntu-24.04"},{"name":"windows","os":"windows-2025"},{"name":"windows-v2","os":"windows-2025","old-cpu":true}]' || '[{"name":"linux","os":"ubuntu-24.04"},{"name":"windows","os":"windows-2025"},{"name":"windows-v2","os":"windows-2025","old-cpu":true},{"name":"macos","os":"macos-15"}]') }}
-    runs-on: ${{ matrix.name == 'macos' && fromJSON(needs.mac-runner.outputs.runs_on || '["macos-15"]') || matrix.os }}
+        include: ${{ fromJSON(inputs.macos == false && '[{"name":"linux","os":"ubuntu-24.04"},{"name":"windows","os":"windows-2025"},{"name":"windows-v2","os":"windows-2025","old-cpu":true}]' || vars.DISABLE_MACOS_X64 == 'true' && '[{"name":"linux","os":"ubuntu-24.04"},{"name":"windows","os":"windows-2025"},{"name":"windows-v2","os":"windows-2025","old-cpu":true},{"name":"macos","os":"macos-15"}]' || '[{"name":"linux","os":"ubuntu-24.04"},{"name":"windows","os":"windows-2025"},{"name":"windows-v2","os":"windows-2025","old-cpu":true},{"name":"macos","os":"macos-15"},{"name":"macos-x64","os":"macos-26-intel"}]') }}
+    runs-on: ${{ matrix.name == 'macos' && fromJSON(needs.mac-runner.outputs.runs_on || '["macos-15"]') || matrix.name == 'macos-x64' && vars.MAC_X64_RUNNER && fromJSON(vars.MAC_X64_RUNNER) || matrix.os }}
     timeout-minutes: 355
     defaults:
       run:
@@ -345,7 +349,7 @@ jobs:
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: ${{ matrix.name }}
           path: out/macos-native/
           retention-days: 3
       - name: Keep the program (Windows)
@@ -551,6 +555,15 @@ jobs:
           run-id: ${{ inputs.artifacts_from || github.run_id }}
           github-token: ${{ github.token }}
           path: dist/release/macos-native
+      # Not there when its build failed or was turned off.
+      - uses: actions/download-artifact@v4
+        if: inputs.macos != false
+        continue-on-error: true
+        with:
+          name: macos-x64
+          run-id: ${{ inputs.artifacts_from || github.run_id }}
+          github-token: ${{ github.token }}
+          path: dist/release/macos-x64-native
       - uses: actions/download-artifact@v4
         with:
           name: android-pack
@@ -564,6 +577,8 @@ jobs:
           PUBLISH: ${{ github.ref_type == 'tag' || inputs.publish }}
           PLATFORMS: ${{ inputs.macos == false && 'windows,linux' || 'windows,linux,macos' }}
         run: |
+          if [[ -d dist/release/macos-x64-native/Emissary.app ]]; then PLATFORMS+=,macos-x64
+          elif [[ $PLATFORMS == *macos* ]]; then echo "::warning::no Intel Mac program: the release has no macOS-x64 download"; fi
           release=(tools/release.py --skip-build --platforms "$PLATFORMS" --out dist/release)
           # The Android pack (android-pack) goes in the same release and its SHA256SUMS.
           for f in dist/android/*.zip dist/android/manifest-android.json; do release+=(--extra "$f"); done
