@@ -206,7 +206,6 @@ final class DesktopBackend {
     static void place(Context c, boolean desktop) throws IOException {
         final File data = GameActivity.dataDir(c);
         final File old = Online.oldCard(c), there = Online.desktopCard(c), moved = Online.movedMarker(c);
-        final File oldMarker = new File(old.getPath() + ".online"), marker = new File(there.getPath() + ".online");
         final File aside = new File(there.getPath() + ".aside");
         if (desktop) {
             //noinspection ResultOfMethodCallIgnored
@@ -217,7 +216,6 @@ final class DesktopBackend {
                 Online.writeText(moved, "Project+'s card is " + there + "\n");
             }
             if (old.isFile()) rename(old, there);
-            if (oldMarker.isFile() && there.isFile()) rename(oldMarker, marker);
             if (Online.hasOnlineCard(c) && Online.hasNetplaySave(c)) {
                 // Its own store of Project+: what is here already, or it downloads all of it again.
                 final File store = new File(data, "pplus"), save = new File(store, "NetplaySave");
@@ -235,7 +233,6 @@ final class DesktopBackend {
         } else {
             if (moved.isFile()) {
                 if (there.isFile() && !old.isFile()) rename(there, old);
-                if (marker.isFile() && old.isFile()) rename(marker, oldMarker);
                 //noinspection ResultOfMethodCallIgnored
                 moved.delete();
             }
@@ -345,6 +342,8 @@ final class DesktopBackend {
         } else {
             // A phone plays Normal as Smooth (launcher/src/android/game_settings.ts phoneInputDelay says why).
             if (inputDelay(c).equals(NORMAL)) settings.put("Dolphin.Online.InputDelay", SMOOTH);
+            // Our own setting: the desktop's backend keeps it and does not know what it is for.
+            settings.put("Dolphin.Online.MatchMobile", settings().getJSONObject("settings").optBoolean("matchMobile", true) ? "True" : "False");
             if (!room.isEmpty()) {
                 intent.putExtra(DolphinEngine.EXTRA_ROOM, room);
             } else if (card.equals(Online.card(c).getCanonicalFile())) {

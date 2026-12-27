@@ -43,7 +43,7 @@ public class DesktopBackendTest {
             }
         }
         @Override public String invoke(String name, String payload) throws IOException {
-            if (name.equals("getAppSettingsSync")) return "{\"settings\":{\"playProjectPlusWith\":\"" + engine + "\"}}";
+            if (name.equals("getAppSettingsSync")) return "{\"settings\":{\"playProjectPlusWith\":\"" + engine + "\",\"matchMobile\":" + matchMobile + "}}";
             calls.add(name + " " + payload);
             if (name.equals("nobodys")) return null;
             if (name.equals("bad")) throw new IOException("why");
@@ -52,6 +52,7 @@ public class DesktopBackendTest {
         @Override public void gameEnded(long run, long code) { ends.add(run + ":" + code); }
         @Override public void save() {}
         String engine = "dolphin";
+        boolean matchMobile = true;
     }
 
     private final DesktopBackend.Library real = DesktopBackend.library;
@@ -141,6 +142,7 @@ public class DesktopBackendTest {
         assertEquals(phone.file("User/Wii/sd.raw"), Online.card(phone.activity));
         assertEquals(bytes, Online.card(phone.activity).length());
         assertTrue(Online.hasOnlineCard(phone.activity));
+        assertFalse("a folder of the backend's own", phone.file("User/Wii/sd.raw.online").exists());
         assertEquals(ProjectPlusDownload.RELEASE, new JSONObject(Phone.read(phone.file("pplus/pplus.json"))).getString("version"));
         assertEquals("template", Phone.read(phone.file("pplus/NetplaySave/title/00010000/52534245/data/save.bin")));
         opens(true);
@@ -158,10 +160,6 @@ public class DesktopBackendTest {
         phone.write("sd.raw.moved", "x");
         assertEquals(phone.file("sd.raw"), Online.card(phone.activity));
         assertTrue(Online.hasOnlineCard(phone.activity));
-        opens(true);
-        assertTrue(Online.hasOnlineCard(phone.activity));
-        // Between the card and its mark, on the way.
-        assertTrue(phone.file("User/Wii/sd.raw.online").renameTo(phone.file("sd.raw.online")));
         opens(true);
         assertTrue(Online.hasOnlineCard(phone.activity));
     }
@@ -224,6 +222,18 @@ public class DesktopBackendTest {
         if (ini != null) phone.write("User/Config/Dolphin.ini", ini);
         final Intent intent = DesktopBackend.startGame(phone.activity, game());
         return new JSONObject(intent.getStringExtra(DolphinEngine.EXTRA_CONFIG)).optString("Dolphin.Online.InputDelay", null);
+    }
+
+    /** Our own setting, which the desktop's backend does not know: the game has it from the app. */
+    @Test
+    public void theGameKnowsWhetherToMatchMobilePlayers() throws Exception {
+        opens(true);
+        for (boolean on : new boolean[] {true, false}) {
+            backend.matchMobile = on;
+            final Intent intent = DesktopBackend.startGame(phone.activity, game());
+            assertEquals(on ? "True" : "False",
+                    new JSONObject(intent.getStringExtra(DolphinEngine.EXTRA_CONFIG)).getString("Dolphin.Online.MatchMobile"));
+        }
     }
 
     @Test

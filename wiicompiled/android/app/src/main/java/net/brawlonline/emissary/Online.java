@@ -82,7 +82,10 @@ final class Online {
     static File movedMarker(Context c) { return new File(GameActivity.dataDir(c), "sd.raw.moved"); }
 
     /** Written when an imported card has the plugin and the netplay codeset (the card's check is slow to repeat). */
-    static File onlineCardMarker(Context c) { return new File(card(c).getPath() + ".online"); }
+    static File onlineCardMarker(Context c) { return new File(oldCard(c).getPath() + ".online"); }
+
+    /** What the desktop's backend wrote into {@link #desktopCard}, and the card's own files under it: of that card alone. */
+    static File desktopCardState(Context c) { return new File(desktopCard(c).getPath() + ".online"); }
 
     static boolean hasOnlineCard(Context c) { return card(c).isFile() && onlineCardMarker(c).isFile(); }
 

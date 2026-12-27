@@ -120,6 +120,7 @@ final class LauncherGame {
             if (gameRunning(c)) throw new IOException("Close the game first.");
             if (ProjectPlusSetup.downloading()) throw new IOException("Project+ is downloading: wait for it to finish.");
             Online.onlineCardMarker(c).delete();
+            Online.deleteRecursively(Online.desktopCardState(c));
             Online.card(c).delete();
             Online.deleteRecursively(new File(GameActivity.dataDir(c), "Codes"));
             return success();

@@ -414,6 +414,7 @@ final class ProjectPlusDownload {
         }
         //noinspection ResultOfMethodCallIgnored
         image.delete();
+        Online.deleteRecursively(Online.desktopCardState(c));
         if (!partial.renameTo(image)) throw new IOException("cannot move the SD card into place");
         final File codesDir = new File(GameActivity.dataDir(c), "Codes");
         Online.deleteRecursively(codesDir);
