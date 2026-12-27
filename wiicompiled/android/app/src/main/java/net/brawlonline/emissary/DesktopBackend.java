@@ -314,9 +314,11 @@ final class DesktopBackend {
         if (!"dolphin".equals(start.optString("game"))) throw new IOException("This is not on Android yet (" + start.optString("game") + ")");
         if (!DolphinEngine.available(c)) throw new IOException("This build of the app has no Dolphin.");
         final JSONArray rest = start.optJSONArray("rest");
-        if (rest != null && rest.length() > 0) {
-            throw new IOException(rest.toString().contains("--render") ? "Saving videos is not on Android's new backend yet."
-                    : "This is not on Android yet (" + rest.join(" ") + ")");
+        for (int i = 0; rest != null && i < rest.length(); i++) {
+            // A video's (no window, on the desktop): here Dolphin is in front while it makes one.
+            if (!rest.getString(i).equals("-b") && !rest.getString(i).equals("--render")) {
+                throw new IOException("This is not on Android yet (" + rest.join(" ") + ")");
+            }
         }
         final String boot = start.optString("boot"), comm = start.optString("comm"), room = start.optString("room");
         if (boot.isEmpty()) throw new IOException("Dolphin's own screens open from Settings > Dolphin.");
@@ -407,8 +409,14 @@ final class DesktopBackend {
                         run = 0;
                         throw e;
                     }
+                    if (with.optJSONArray("rest") != null && with.getJSONArray("rest").toString().contains("--render")) {
+                        LauncherGame.closeAfterRender(c, new File(with.getString("comm")));
+                    }
                     return "null";
                 }
+                case "saveVideo":
+                    HighlightVideos.save(c, LauncherFiles.inside(c, with.getString("path")), with.getString("name"));
+                    return "null";
                 case "emissary":
                     // Whether it can play, a newer one put in place first.
                     if (EmissaryPack.available(c)) EmissaryPack.ensureCurrent(c, () -> LauncherGame.tellEmissary(b));

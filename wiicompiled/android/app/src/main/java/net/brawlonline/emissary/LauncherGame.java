@@ -526,11 +526,7 @@ final class LauncherGame {
                 final Intent intent = DolphinEngine.playIntent(c).putExtra(DolphinEngine.EXTRA_REPLAY_COMM, comm.getPath());
                 Log.i(LauncherActivity.TAG, "starting a playback in Dolphin: " + comm);
                 bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
-                if (render) {
-                    final Thread watch = new Thread(() -> closeRenderWhenEnded(c, comm), "render-watch");
-                    watch.setDaemon(true);
-                    watch.start();
-                }
+                if (render) closeAfterRender(c, comm);
                 return success();
             }
             EmissaryPack.ensureCurrent(c, progress);
@@ -782,6 +778,12 @@ final class LauncherGame {
     }
 
     /** Ends the game's process (Close after spectating, a playback stopped from the launcher). */
+    static void closeAfterRender(Context c, File comm) {
+        final Thread watch = new Thread(() -> closeRenderWhenEnded(c, comm), "render-watch");
+        watch.setDaemon(true);
+        watch.start();
+    }
+
     /**
      * A render's Dolphin (highlights saved as a video) closed once its video is written: its status file says the
      * command in its comm file ended and no new one came for a few seconds. On the desktop the render Dolphin is hidden;

@@ -270,6 +270,35 @@ public class DesktopBackendTest {
     }
 
     @Test
+    public void aVideoIsMadeInDolphinWhichClosesWhenItIsDone() throws Exception {
+        opens(true);
+        phone.hasEmissary(true);
+        final File comm = new File(phone.activity.getFilesDir(), "launcher/temp/render.json");
+        assertTrue(comm.getParentFile().isDirectory() || comm.getParentFile().mkdirs());
+        Online.writeText(comm, "{\"mode\":\"render\",\"commandId\":\"a\"}");
+        backend.app.ask("startGame", game("comm", comm.getPath(), "rest", new JSONArray().put("-b").put("--render"),
+                "config", Phone.json("Graphics.Settings.InternalResolution", "2")).toString());
+        final Intent game = phone.opened();
+        assertEquals(DolphinEngine.PLAY_ACTIVITY, game.getComponent().getClassName());
+        assertEquals("2", new JSONObject(game.getStringExtra(DolphinEngine.EXTRA_CONFIG)).getString("Graphics.Settings.InternalResolution"));
+        assertTrue(Thread.getAllStackTraces().keySet().stream().anyMatch(t -> t.getName().equals("render-watch")));
+        phone.dolphinPlays();
+        phone.dolphinClosed();
+    }
+
+    @Test
+    public void aFinishedVideoIsTheAppsOwnFile() throws Exception {
+        opens(true);
+        try {
+            backend.app.ask("saveVideo", Phone.json("path", "/etc/passwd", "name", "x").toString());
+        } catch (Exception e) {
+            assertTrue(e.getMessage().startsWith("outside"));
+            return;
+        }
+        throw new AssertionError("saved");
+    }
+
+    @Test
     public void anEmissaryRecompRemovedSinceIsNotStarted() throws Exception {
         opens(true);
         assertTrue(refusal(game("game", "emissary", "emissary", new JSONObject())).contains("isn't downloaded yet"));
