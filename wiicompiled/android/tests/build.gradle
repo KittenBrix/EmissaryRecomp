@@ -52,3 +52,7 @@ test {
         if (!suite.parent) println "${result.testCount} tests: ${result.successfulTestCount} passed, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped"
     }
 }
+
+// Robolectric's AndroidX libraries come as .aar, which only the Android build plugin opens: their classes.jar.
+def aars = configurations.testRuntimeClasspath
+test.classpath += files({ aars.files.findAll { it.name.endsWith('.aar') }.collect { zipTree(it).matching { include 'classes.jar' } } })
