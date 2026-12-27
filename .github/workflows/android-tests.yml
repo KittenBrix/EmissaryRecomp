@@ -1,0 +1,38 @@
+# The Android app's own Java (wiicompiled/android/app), compiled and tested on a computer: updates, the games' cards,
+# starting games, the saves (wiicompiled/android/tests). No SDK, no emulator, about two minutes. Publishes nothing.
+name: android-tests
+
+on:
+  push:
+    paths:
+      - "wiicompiled/android/**"
+      - ".github/workflows/android-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: wiicompiled/android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.m2/repository
+          key: android-tests-${{ hashFiles('wiicompiled/android/tests/build.gradle') }}
+      - run: gradle test --no-daemon
+        working-directory: wiicompiled/android/tests

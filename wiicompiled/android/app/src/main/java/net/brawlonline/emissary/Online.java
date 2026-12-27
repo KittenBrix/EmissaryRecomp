@@ -368,13 +368,23 @@ final class Online {
                 if (aside.exists()) throw new IOException(aside + " is in the way of the player's saves");
                 if (!nand.renameTo(aside)) throw new IOException("cannot move " + nand + " aside");
             }
-            deleteRecursively(nand);
-            copyTree(netplaySave(c), nand);
+            discard(nand);
+            // The marker first: a copy that Android ends halfway is still known as a copy, never taken for the player's.
+            if (!nand.mkdirs()) throw new IOException("cannot create " + nand);
             writeText(marker, "a copy of NetplaySave, replaced at every online start\n");
-        } else if (marker.exists()) {
-            deleteRecursively(nand);
+            copyTree(netplaySave(c), nand);
+        } else if (marker.exists() || !nand.exists()) {
+            discard(nand);
             if (aside.exists() && !aside.renameTo(nand)) throw new IOException("cannot move " + aside + " back");
         }
+    }
+
+    /** Deletes the online copy, out of its place first: one half deleted has no marker, and would pass for the player's. */
+    private static void discard(File nand) throws IOException {
+        final File old = new File(nand.getPath() + ".old");
+        deleteRecursively(old);
+        if (nand.exists() && !nand.renameTo(old)) throw new IOException("cannot remove " + nand);
+        deleteRecursively(old);
     }
 
     /** files/User: the folders the core uses, and Dolphin.ini's [Online] (kept when there is one). */

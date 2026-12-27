@@ -1,0 +1,51 @@
+// Tests of the app's Java, run on a computer (docs/android.md, "Tests"): `gradle test` in this folder. Android's own
+// classes come from Robolectric, so no Android SDK, no phone and no emulator. The app's build does not use this project.
+plugins {
+    id 'java'
+}
+
+repositories {
+    mavenCentral()
+    google()
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+sourceSets {
+    main {
+        // stubs/: BuildConfig and R, which the app's build generates.
+        java.srcDirs = ['../app/src/main/java', 'stubs']
+    }
+}
+
+def android = 'org.robolectric:android-all:15-robolectric-13954326'
+
+dependencies {
+    compileOnly android
+    testCompileOnly android
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.18.1'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs << '-Xlint:-deprecation' << '-Xlint:-options'
+}
+
+test {
+    // Robolectric's own Android, from the same place as the rest (CI: Maven Central).
+    systemProperty 'robolectric.dependency.repo.url', System.getProperty('robolectric.dependency.repo.url', 'https://repo1.maven.org/maven2')
+    // brawlonline.net's desktop backend built for this computer (BackendTest); without it that test is skipped.
+    inputs.property('backend', providers.environmentVariable('BRAWL_BACKEND').orElse(''))
+    maxHeapSize = '2g'
+    testLogging {
+        events 'failed', 'skipped'
+        exceptionFormat 'full'
+    }
+    afterSuite { suite, result ->
+        if (!suite.parent) println "${result.testCount} tests: ${result.successfulTestCount} passed, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped"
+    }
+}

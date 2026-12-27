@@ -607,8 +607,10 @@ final class AppUpdate {
         new Thread(() -> {
             String problem;
             boolean otherKey = false;
+            boolean unchecked = true;
             try {
                 final String want = expectedSha256(r);
+                unchecked = false;
                 final String have = sha256(file);
                 if (want == null) {
                     problem = "SHA256SUMS does not list " + r.apkName;
@@ -623,6 +625,7 @@ final class AppUpdate {
             }
             final String failed = problem;
             final boolean signedOtherwise = otherKey;
+            final boolean keep = unchecked;
             main.post(() -> {
                 if (failed == null) {
                     Log.i(TAG, r.tag + " downloaded and verified");
@@ -633,7 +636,8 @@ final class AppUpdate {
                 }
                 Log.w(TAG, r.tag + " not installed: " + failed);
                 state = State.IDLE;
-                file.delete();
+                // The checksums could not be read (no connection): that says nothing about the download.
+                if (!keep) file.delete();
                 if (signedOtherwise) {
                     show(new AlertDialog.Builder(activity)
                             .setTitle("Brawl Online " + r.version() + " can't update this copy")
@@ -870,7 +874,7 @@ final class AppUpdate {
     }
 
     private boolean gameRunning() {
-        return LauncherGame.processUp(activity, ":game");
+        return LauncherGame.gameRunning(activity);  // EmissaryRecomp's or Dolphin's: installing ends either
     }
 
     private boolean isMetered() {

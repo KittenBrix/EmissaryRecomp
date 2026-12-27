@@ -1032,6 +1032,7 @@ final class GameCards {
 
     private static JSONObject copyFile(File from, File to, Job job) throws IOException, JSONException {
         if (!from.isFile()) throw new IOException("no such file: " + from);
+        if (from.equals(to)) throw new IOException("the copy of " + from + " is the file itself");
         //noinspection ResultOfMethodCallIgnored
         to.getParentFile().mkdirs();
         final long size = from.length();
