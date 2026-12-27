@@ -402,7 +402,7 @@ final class ProjectPlusDownload {
 
     /** The card into place as files/sd.raw, its codes to files/Codes (ProjectPlusSetup). */
     static String adoptCard(android.content.Context c, File partial) throws IOException {
-        final File image = new File(GameActivity.dataDir(c), "sd.raw");
+        final File image = Online.card(c);
         final byte[] codes, gcTxt;
         try (Fat32Image card = new Fat32Image(partial)) {
             codes = card.readFile("/Project+/RSBE01.GCT");

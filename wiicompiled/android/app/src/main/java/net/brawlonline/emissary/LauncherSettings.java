@@ -25,11 +25,15 @@ final class LauncherSettings {
             "accounts", "modBuilds", "modsController", "modRoomGames", "modsHashVersion", "previousVersion",
             "pendingUpdateVersion", "lastRunVersion", "changelogPending", "changelogSeenAt", "rendererStorageMoved"));
 
+    private final Context context;
     private final File file;
     private JSONObject stored;
 
+    static File file(Context c) { return new File(c.getFilesDir(), "launcher-settings.json"); }
+
     LauncherSettings(Context context) {
-        file = new File(context.getFilesDir(), "launcher-settings.json");
+        this.context = context;
+        file = file(context);
         stored = load();
     }
 
@@ -47,6 +51,15 @@ final class LauncherSettings {
 
     /** One root-level or nested setting's current stored value (null when only the default applies). */
     synchronized Object value(String key) {
+        if (DesktopBackend.on(context)) {
+            try {
+                final JSONObject all = DesktopBackend.settings();
+                return ROOT_KEYS.contains(key) ? all.opt(key) : all.getJSONObject("settings").opt(key);
+            } catch (Exception e) {
+                android.util.Log.w(LauncherActivity.TAG, "settings", e);
+                return null;
+            }
+        }
         if (ROOT_KEYS.contains(key)) return stored.opt(key);
         final JSONObject settings = stored.optJSONObject("settings");
         return settings == null ? null : settings.opt(key);
@@ -54,6 +67,10 @@ final class LauncherSettings {
 
     /** SettingsManager.updateSettings: [{key, value}], each root-level or under "settings". */
     synchronized void update(JSONArray updates) throws JSONException, IOException {
+        if (DesktopBackend.on(context)) {
+            DesktopBackend.updateSettings(updates);
+            return;
+        }
         for (int i = 0; i < updates.length(); ++i) {
             final JSONObject update = updates.getJSONObject(i);
             final String key = update.getString("key");

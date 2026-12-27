@@ -16,6 +16,7 @@ final class LauncherEndpoints {
         HighlightVideos.register(bridge);
         OtherGames.register(bridge);
         SkinsNative.register(bridge);
+        DesktopBackend.register(bridge);
         // launcher/src/settings/ipc.ts
         bridge.handle("updateSettings", payload -> {
             final org.json.JSONArray updates = payload.getJSONArray("updates");

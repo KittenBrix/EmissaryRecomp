@@ -223,6 +223,14 @@ setup screen.
   `BrawlOnlineLauncher`, which also has the page's console). A debuggable build's page can be driven with
   `tools/android/launcher_eval.mjs` over `adb forward tcp:9223 localabstract:webview_devtools_remote_<pid>`.
 
+### The desktop's backend
+
+Off by default: Settings > Game > Desktop's Backend. `DesktopBackend.java` then hands the page's calls to
+`libbrawlbackend.so`, the desktop launcher's own code (brawlonline.net `docs/design/android-backend.md`), and starts its
+games as today's Dolphin intents. Project+'s card moves to `User/Wii/sd.raw` while it is on and back when it is off (a
+rename; `Online.card` finds it in either). If starting it ends the app, the next start turns it off. The app's own calls
+are listed in `DesktopBackend.OWN`.
+
 ## Brawl Online
 
 What the desktop launcher does before it starts a recomp for Play (brawlonline.net
@@ -331,6 +339,13 @@ Galaxy S24 Ultra 23 of 24 pass; the paired-single reserved-encoding test runs as
 fires. On Android, guest fiber stacks are carved out of the host thread's own stack (host_context.cpp), so restoring
 saved fiber stacks writes over live host frames. This is the manual quick save feature; rollback uses the snapshot
 store, whose tests pass.
+
+### Tests on a computer
+
+`wiicompiled/android/tests` runs the app's own Java without a phone, an emulator or the Android SDK (Robolectric): updates,
+the games' cards, starting games, the online saves and the switch to the desktop's backend. `gradle test` in that folder;
+`.github/workflows/android-tests.yml` runs it on every push that touches `wiicompiled/android`. It plays no game: the touch
+controls, Dolphin and a real match still need a phone.
 
 ### Galaxy S24 Ultra: render encoding (no bottleneck once the debug layer is gone)
 

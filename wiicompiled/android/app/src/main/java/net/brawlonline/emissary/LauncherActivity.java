@@ -265,9 +265,16 @@ public final class LauncherActivity extends Activity {
         if (update != null) update.onResume();
     }
 
+    /** The app started anew (DesktopBackend's switch): its backend is chosen once a process. */
+    void restart() {
+        startActivity(Intent.makeRestartActivityTask(new android.content.ComponentName(this, LauncherActivity.class)));
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
     @Override
     protected void onPause() {
         if (update != null) update.onPause();
+        new Thread(DesktopBackend::save, "backend-save").start();
         super.onPause();
     }
 

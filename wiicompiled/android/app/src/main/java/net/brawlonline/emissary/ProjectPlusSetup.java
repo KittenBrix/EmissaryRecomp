@@ -108,6 +108,7 @@ final class ProjectPlusSetup {
                     new JSONObject().put("current", 0).put("total", 0).put("phase", "prepareSdCard")));
             ProjectPlusDownload.adoptCard(c, partial);
             if (!ready(c)) throw new IOException("Project+'s card has no Brawl Online plugin.");
+            if (DesktopBackend.on(c)) DesktopBackend.place(c, true);
         } finally {
             event(bridge, new JSONObject().put("type", "DOWNLOAD_COMPLETE")
                     .put("dolphinVersion", LauncherGame.versionName(c)));

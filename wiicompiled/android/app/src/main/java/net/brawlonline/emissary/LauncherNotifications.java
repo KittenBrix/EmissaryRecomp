@@ -95,7 +95,7 @@ final class LauncherNotifications {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("on", true);
     }
 
-    private static void post(Context c, JSONObject p) {
+    static void post(Context c, JSONObject p) {
         if (!on(c) || appInFront(c)) return;
         if (Build.VERSION.SDK_INT >= 33
                 && c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

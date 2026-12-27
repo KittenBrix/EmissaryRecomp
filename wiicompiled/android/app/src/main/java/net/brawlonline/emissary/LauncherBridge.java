@@ -86,7 +86,20 @@ final class LauncherBridge {
     @JavascriptInterface
     public void invoke(final int callId, final String name, final String payloadJson) {
         (FS_ASYNC.equals(name) ? fsPool : pool).execute(() -> {
-            final Handler handler = handlerOf(name);
+            if (desktopAnswers(name)) {
+                try {
+                    final String answer = DesktopBackend.call(this, name, payloadJson);
+                    if (answer != null) {
+                        resolve(callId, "{\"result\":" + answer + ",\"payloadHash\":\"\"}");
+                        return;
+                    }
+                } catch (Exception e) {
+                    Log.w(LauncherActivity.TAG, name + " failed", e);
+                    reject(callId, e.getMessage() != null ? e.getMessage() : e.toString());
+                    return;
+                }
+            }
+            final Handler handler = desktopAnswers(name) ? null : handlerOf(name);
             if (handler == null) {
                 unhandled(name, payloadJson);
                 reject(callId, "Not available on Android yet (" + name + ")");
@@ -107,6 +120,16 @@ final class LauncherBridge {
 
     @JavascriptInterface
     public void send(String name, String payloadJson) {
+        if (desktopAnswers(name)) {
+            pool.execute(() -> {
+                try {
+                    if (DesktopBackend.call(this, name, payloadJson) == null) unhandled(name, payloadJson);
+                } catch (Exception e) {
+                    Log.w(LauncherActivity.TAG, name + " failed", e);
+                }
+            });
+            return;
+        }
         final Handler handler = handlerOf(name);
         if (handler == null) {
             unhandled(name, payloadJson);
@@ -130,7 +153,7 @@ final class LauncherBridge {
                 case "takeLegacyLocalStorage":
                     return "null";
                 case "getAppSettingsSync":
-                    return settings.get().toString();
+                    return DesktopBackend.on(activity) ? DesktopBackend.settings().toString() : settings.get().toString();
                 case "android:paths": {
                     final JSONObject paths = new JSONObject();
                     paths.put("data", GameActivity.dataDir(activity).getAbsolutePath());
@@ -142,6 +165,8 @@ final class LauncherBridge {
                     paths.put("card", Online.card(activity).getAbsolutePath());
                     final File disc = GameActivity.gameDir(activity);
                     paths.put("disc", new File(disc, "sys/main.dol").isFile() ? disc.getAbsolutePath() : "");
+                    // The desktop's backend answers the page (launcher/src/android/desktop_backend.ts), but for these.
+                    if (DesktopBackend.on(activity)) paths.put("desktopBackend", DesktopBackend.appsOwn());
                     return paths.toString();
                 }
                 case "android:gameRunning":
@@ -194,6 +219,16 @@ final class LauncherBridge {
     void emit(String name, Object payload) {
         js("window.__androidBridge&&window.__androidBridge.emit(" + JSONObject.quote(name) + ","
                 + JSONObject.quote(String.valueOf(payload)) + ")");
+    }
+
+    /** An event of the desktop's backend, its values as that sends them. */
+    void emitFromBackend(String name, String payloadJson) {
+        js("window.__androidBridge&&window.__androidBridge.emitDesktop(" + JSONObject.quote(name) + ","
+                + JSONObject.quote(payloadJson) + ")");
+    }
+
+    private boolean desktopAnswers(String name) {
+        return !DesktopBackend.appsOwn(name) && DesktopBackend.on(activity);
     }
 
     // --- HTTP bodies (LauncherHttp) ---------------------------------------------------------------------------------

@@ -41,6 +41,9 @@ param(
     # The launcher's Skins page's library (app/SkinsNative.java): libbrawlskins.so for -Abi, built from a brawlonline.net
     # launcher/src-tauri/android. Default: BRAWL_ONLINE_SKINS. Without it the page says the build has no skins.
     [string]$SkinsLibrary = $env:BRAWL_ONLINE_SKINS,
+    # The desktop's backend (app/BackendNative.java): libbrawlbackend.so for -Abi, built from a brawlonline.net
+    # launcher/src-tauri/android-backend. Default: BRAWL_ONLINE_BACKEND. Without it Settings has no switch to it.
+    [string]$BackendLibrary = $env:BRAWL_ONLINE_BACKEND,
     # arm64-v8a (phones), or x86_64 (the emulator, natively: no ARM translation; SSE4.2 baseline, as
     # emulators hide AVX). Each ABI has its own build directory and jniLibs folder; the APK carries
     # every ABI built so far, and a device runs its preferred one.
@@ -250,6 +253,11 @@ if ($SkinsLibrary) {
     & $strip --strip-unneeded -o (Join-Path $libDir 'libbrawlskins.so') $SkinsLibrary
     if ($LASTEXITCODE -ne 0) { throw "llvm-strip failed: $SkinsLibrary" }
     "skins: $SkinsLibrary"
+}
+if ($BackendLibrary) {
+    & $strip --strip-unneeded -o (Join-Path $libDir 'libbrawlbackend.so') $BackendLibrary
+    if ($LASTEXITCODE -ne 0) { throw "llvm-strip failed: $BackendLibrary" }
+    "backend: $BackendLibrary"
 }
 if (Test-Path $assets) { Remove-Item -Recurse -Force $assets }
 New-Item -ItemType Directory -Force $assets | Out-Null

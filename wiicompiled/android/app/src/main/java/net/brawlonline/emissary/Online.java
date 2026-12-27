@@ -68,10 +68,21 @@ final class Online {
     /** Project+'s launcher DOLs, where the desktop launcher puts them for its Dolphin (User/Launcher). */
     static File dolphinLaunchers(Context c) { return new File(userDir(c), "Launcher"); }
 
-    static File card(Context c) { return new File(GameActivity.dataDir(c), "sd.raw"); }
+    /** Project+'s card, where it is now: it moves while the desktop's backend is on (DesktopBackend.place). */
+    static File card(Context c) {
+        return movedMarker(c).isFile() && !oldCard(c).isFile() ? desktopCard(c) : oldCard(c);
+    }
+
+    static File oldCard(Context c) { return new File(GameActivity.dataDir(c), "sd.raw"); }
+
+    /** The desktop's place for it, which is also where Dolphin makes a card of its own. */
+    static File desktopCard(Context c) { return new File(userDir(c), "Wii/sd.raw"); }
+
+    /** There while {@link #desktopCard} is Project+'s place, not Dolphin's own card's. */
+    static File movedMarker(Context c) { return new File(GameActivity.dataDir(c), "sd.raw.moved"); }
 
     /** Written when an imported card has the plugin and the netplay codeset (the card's check is slow to repeat). */
-    static File onlineCardMarker(Context c) { return new File(GameActivity.dataDir(c), "sd.raw.online"); }
+    static File onlineCardMarker(Context c) { return new File(card(c).getPath() + ".online"); }
 
     static boolean hasOnlineCard(Context c) { return card(c).isFile() && onlineCardMarker(c).isFile(); }
 

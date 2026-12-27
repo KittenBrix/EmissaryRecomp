@@ -119,8 +119,8 @@ final class LauncherGame {
         bridge.handle("removeProjectPlus", p -> {
             if (gameRunning(c)) throw new IOException("Close the game first.");
             if (ProjectPlusSetup.downloading()) throw new IOException("Project+ is downloading: wait for it to finish.");
-            Online.card(c).delete();
             Online.onlineCardMarker(c).delete();
+            Online.card(c).delete();
             Online.deleteRecursively(new File(GameActivity.dataDir(c), "Codes"));
             return success();
         });
@@ -327,13 +327,7 @@ final class LauncherGame {
 
         // --- Play ------------------------------------------------------------------------------------------------
         bridge.handle("launchNetplayDolphin", p -> {
-            // Without Brawl Online's card (a new phone) the game would only play offline: the launcher downloads it.
-            if (!DiscImport.imported(c)) throw new IOException("Import your Brawl disc first: Settings > Game > Brawl Disc Image.");
-            if (!ProjectPlusSetup.ready(c)) {
-                ProjectPlusSetup.start(bridge);
-                throw new IOException("Downloading Project+ first (" + (ProjectPlusDownload.DOWNLOAD_BYTES >> 20)
-                        + " MB): its progress is on the Play button. Play again when it's done.");
-            }
+            requireReady(bridge);
             gameKind = "netplay";
             // Settings > Game > "Play Project+ with" (the desktop's playProjectPlusWith): Dolphin or EmissaryRecomp.
             if (playsWithDolphin(bridge)) {
@@ -637,6 +631,54 @@ final class LauncherGame {
 
     }
 
+    /** What Play needs first, said to the player: the disc, and Project+ (whose download it starts). */
+    static void requireReady(LauncherBridge bridge) throws Exception {
+        final Context c = bridge.context();
+        // Without Brawl Online's card (a new phone) the game would only play offline: the launcher downloads it.
+        if (!DiscImport.imported(c)) throw new IOException("Import your Brawl disc first: Settings > Game > Brawl Disc Image.");
+        if (!ProjectPlusSetup.ready(c)) {
+            ProjectPlusSetup.start(bridge);
+            throw new IOException("Downloading Project+ first (" + (ProjectPlusDownload.DOWNLOAD_BYTES >> 20)
+                    + " MB): its progress is on the Play button. Play again when it's done.");
+        }
+    }
+
+    /**
+     * A game of the desktop's backend (DesktopBackend.startGame), each in a Dolphin process of its own, as on the desktop:
+     * the backend writes the settings just before, and an idle Dolphin has read its own already.
+     */
+    static void start(LauncherBridge bridge, Intent intent) throws InterruptedException {
+        final Context c = bridge.context();
+        DolphinEngine.close(c);
+        for (int i = 0; i < 40 && DolphinEngine.processUp(c); i++) Thread.sleep(50);
+        ownDolphin = true;
+        gameKind = "netplay";
+        markStarted();
+        closeChecks = 0;
+        final long started = gameStartedAt;
+        bridge.activity().runOnUiThread(() -> bridge.activity().startActivity(intent));
+        // The backend waits for the game's end, also for one that ends with the launcher behind or beside it.
+        final Thread watch = new Thread(() -> {
+            try {
+                boolean seen = false;
+                for (int gone = 0; gone < 3 && gameStarted && gameStartedAt == started; ) {
+                    Thread.sleep(1000);
+                    if (gameRunning(c)) {
+                        seen = true;
+                        gone = 0;
+                    } else if (seen || !DolphinEngine.processUp(c) && System.currentTimeMillis() - started > 60_000) {
+                        gone++;
+                    }
+                }
+                if (gameStartedAt == started) closed(bridge);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }, "game-watch");
+        watch.setDaemon(true);
+        watch.start();
+    }
+
     /** The launcher came back: after Play, the game closed (the desktop's netplay Dolphin CLOSED event). */
     static void onLauncherShown(LauncherBridge bridge) {
         if (configuring) {
@@ -658,6 +700,12 @@ final class LauncherGame {
             }
             return;
         }
+        closed(bridge);
+    }
+
+    /** The game is over: told to who started it, once. */
+    private static synchronized void closed(LauncherBridge bridge) {
+        if (!gameStarted) return;
         closeChecks = 0;
         gameStarted = false;
         // A room's Dolphin closes with its game, as the desktop's does: the next game reads its own room afresh.
@@ -665,6 +713,8 @@ final class LauncherGame {
             ownDolphin = false;
             DolphinEngine.close(bridge.context());
         }
+        final int exitCode = CrashRecords.gameCrash(bridge.context(), gameStartedAt);
+        if (DesktopBackend.gameEnded(exitCode)) return;
         try {
             final JSONObject event = new JSONObject();
             event.put("type", "CLOSED");
@@ -673,7 +723,7 @@ final class LauncherGame {
             // A game process that crashed or stopped responding (Android's record of it, CrashRecords.gameCrash) closes
             // with an exit code, as a crashed desktop Dolphin does, so the launcher says so and points to Download
             // logs (which has the crash record): handle_dolphin_exit_code.ts, ANDROID_GAME_CRASHED / _NOT_RESPONDING.
-            event.put("exitCode", CrashRecords.gameCrash(bridge.context(), gameStartedAt));
+            event.put("exitCode", exitCode);
             bridge.emit("dolphin_dolphinEvent", event);
         } catch (JSONException ignored) {
         }
@@ -684,6 +734,7 @@ final class LauncherGame {
         final org.json.JSONArray updates = new org.json.JSONArray()
                 .put(new JSONObject().put("key", "isoPath").put("value", path == null ? JSONObject.NULL : path));
         bridge.settings.update(updates);
+        if (DesktopBackend.on(bridge.context())) return;  // (which tells the page itself)
         bridge.emit("settings_settingChanged", new JSONObject().put("updates", updates));
     }
 
@@ -835,8 +886,12 @@ final class LauncherGame {
     }
 
     static String platform() {
-        return "Android " + Build.VERSION.RELEASE + " (" + Build.MANUFACTURER + " " + Build.MODEL + ", "
-                + Build.SOC_MODEL + ") arm64";
+        return "Android " + Build.VERSION.RELEASE + " (" + Build.MANUFACTURER + " " + Build.MODEL + ", " + chip() + ") arm64";
+    }
+
+    /** The phone's processor, which only Android 12 and newer name as it is sold. */
+    static String chip() {
+        return Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : Build.HARDWARE;
     }
 
     static String versionName(Context c) {

@@ -13,6 +13,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.nio.file.Files;
@@ -26,6 +27,11 @@ public class LaunchTest {
     @Before
     public void aPhoneReadyToPlay() throws Exception {
         phone = new Phone();
+        ready(phone);
+    }
+
+    /** The disc, Project+ and an account. */
+    static void ready(Phone phone) throws Exception {
         phone.running();
         phone.hasDolphin();
         for (String part : new String[] {"sys/main.dol", "sys/fst.bin", "tmd.bin", "ticket.bin"}) phone.write("game/" + part, "disc");
@@ -170,6 +176,15 @@ public class LaunchTest {
         phone.call("hardResetDolphin", new JSONObject());
         assertFalse(phone.file("User/Config").exists());
         assertEquals(KEY, Phone.read(phone.file("User/Online/user.json")));
+    }
+
+    /** Android 11, the oldest phone the app installs on, does not name its processor the newer way. */
+    @Test
+    @Config(sdk = 30)
+    public void theLogsCanBeSavedOnAndroid11() throws Exception {
+        final JSONObject info = (JSONObject) phone.call("android:systemInfo", new JSONObject());
+        assertTrue(info.getString("platform"), info.getString("platform").startsWith("Android 11"));
+        assertFalse(((JSONObject) phone.call("android:logsZip", new JSONObject())).getString("zipBase64").isEmpty());
     }
 
     @Test

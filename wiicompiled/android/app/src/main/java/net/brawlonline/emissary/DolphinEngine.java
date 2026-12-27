@@ -41,6 +41,8 @@ final class DolphinEngine {
     static final String EXTRA_GAME = "net.brawlonline.emissary.dolphin.GAME";
     /** An Other Games room to open or join (PPR_MODS_ROOM's JSON, the desktop's --mods-room). */
     static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
+    /** Settings for this game alone, as JSON {"File.Section.Key": "value"} (the desktop's -C). */
+    static final String EXTRA_CONFIG = "net.brawlonline.emissary.dolphin.CONFIG";
     static final String EXTRA_REPLAY_COMM = "net.brawlonline.emissary.dolphin.REPLAY_COMM";
     /** dolphin-host keeps this file while a game it started runs (DolphinPlayActivity, BrawlOnlineApplication). */
     static final String RUNNING_MARKER = "dolphin-game-running";

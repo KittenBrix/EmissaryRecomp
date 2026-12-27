@@ -17,8 +17,12 @@ import org.dolphinemu.dolphinemu.features.settings.model.IntSetting;
 import org.dolphinemu.dolphinemu.features.settings.model.NativeConfig;
 import org.dolphinemu.dolphinemu.utils.AfterDirectoryInitializationRunner;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.IOException;
+import java.util.Iterator;
 
 /**
  * The launcher's Play with Dolphin, in Dolphin's process: once Dolphin's directories are set up, the settings the
@@ -41,6 +45,8 @@ public class DolphinPlayActivity extends FragmentActivity {
     /** Whether a texture pack of the player's is on. */
     private static final String EXTRA_TEXTURES = "net.brawlonline.emissary.dolphin.TEXTURES";
     private static final String EXTRA_ROOM = "net.brawlonline.emissary.dolphin.ROOM";
+    /** Settings for this game alone, as JSON {"File.Section.Key": "value"} (the desktop's -C, the app's DesktopBackend). */
+    private static final String EXTRA_CONFIG = "net.brawlonline.emissary.dolphin.CONFIG";
     private static final String EXTRA_REPLAY_COMM = "net.brawlonline.emissary.dolphin.REPLAY_COMM";
     /** A game added on the launcher's Games page (Brawl Online test build): its disc image, booted as it is. */
     private static final String EXTRA_GAME = "net.brawlonline.emissary.dolphin.GAME";
@@ -145,6 +151,7 @@ public class DolphinPlayActivity extends FragmentActivity {
             NativeConfig.setBoolean(NativeConfig.LAYER_CURRENT, GFX, "Settings", "HiresTextures", true);
             NativeConfig.setBoolean(NativeConfig.LAYER_CURRENT, GFX, "Settings", "CacheHiresTextures", false);
         }
+        applyConfig(getIntent().getStringExtra(EXTRA_CONFIG));
         try {
             if (!BrawlOnlineApplication.runningMarker(this).createNewFile()) Log.i(TAG, "game marker already there");
         } catch (IOException e) {
@@ -158,6 +165,22 @@ public class DolphinPlayActivity extends FragmentActivity {
         } else {
             // Not before the screen has turned (onConfigurationChanged), and at the latest in a second.
             new Handler(Looper.getMainLooper()).postDelayed(this::launch, 1000);
+        }
+    }
+
+    /** On the current run's layer: over the player's settings, and gone with the game. */
+    private static void applyConfig(String json) {
+        if (json == null) return;
+        try {
+            final JSONObject config = new JSONObject(json);
+            for (Iterator<String> keys = config.keys(); keys.hasNext(); ) {
+                final String key = keys.next();
+                final String[] at = key.split("\\.", 3);
+                NativeConfig.setString(NativeConfig.LAYER_CURRENT, at[0].equals("Graphics") ? GFX : at[0], at[1], at[2], config.getString(key));
+            }
+            Log.i(TAG, "for this game: " + json);
+        } catch (JSONException e) {
+            Log.e(TAG, "the game's settings", e);
         }
     }
 
