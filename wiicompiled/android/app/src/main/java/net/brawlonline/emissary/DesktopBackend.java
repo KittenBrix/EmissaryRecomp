@@ -263,14 +263,9 @@ final class DesktopBackend {
         return false;
     }
 
-    private static final String DOLPHIN_ONLY = "Desktop's backend plays in Dolphin only so far: pick Dolphin in Settings > Game, "
-            + "or turn it off there to play in EmissaryRecomp.";
-
     /** The library's answer, or null: it knows no such call. */
     static String call(LauncherBridge b, String name, String payloadJson) throws Exception {
         if (name.equals("launchNetplayDolphin")) {
-            // Never a match with other settings than the player's: the backend gives them to its Dolphin alone so far.
-            if (!LauncherGame.playsWithDolphin(b)) throw new IOException(DOLPHIN_ONLY);
             // What the player has to do first: the disc's import and Project+'s download are the app's.
             LauncherGame.requireReady(b);
         }
@@ -306,15 +301,17 @@ final class DesktopBackend {
         return true;
     }
 
-    /** Dolphin.ini's [Online] InputDelay: the profiles Normal and Smooth (common/src/input_delay.rs). */
-    private static final String NORMAL = "0", SMOOTH = "-2";
-
     /**
-     * A game of the desktop's backend (engine.rs GameStart) as Dolphin's Play screen takes it. What it asks for that this
-     * app does not know is refused by name: never a game played without it.
+     * A game of the desktop's backend (engine.rs GameStart) as Dolphin's Play screen or EmissaryRecomp's takes it. What
+     * it asks for that this app does not know is refused by name: never a game played without it.
      */
     static Intent startGame(Context c, JSONObject start) throws Exception {
-        if (!"dolphin".equals(start.optString("game"))) throw new IOException(DOLPHIN_ONLY);
+        if (start.optJSONObject("emissary") != null) {
+            final JSONObject config = start.optJSONObject("config");
+            return startEmissary(c, start.getJSONObject("emissary"), start.optString("boot"),
+                    config == null ? "" : config.optString("Dolphin.General.WiiSDCardPath"), start.optString("comm"));
+        }
+        if (!"dolphin".equals(start.optString("game"))) throw new IOException("This is not on Android yet (" + start.optString("game") + ")");
         if (!DolphinEngine.available(c)) throw new IOException("This build of the app has no Dolphin.");
         final JSONArray rest = start.optJSONArray("rest");
         if (rest != null && rest.length() > 0) {
@@ -340,10 +337,6 @@ final class DesktopBackend {
         if (!comm.isEmpty()) {
             intent.putExtra(DolphinEngine.EXTRA_REPLAY_COMM, LauncherFiles.inside(c, comm).getAbsolutePath());
         } else {
-            // A phone plays Normal as Smooth (launcher/src/android/game_settings.ts phoneInputDelay says why).
-            if (inputDelay(c).equals(NORMAL)) settings.put("Dolphin.Online.InputDelay", SMOOTH);
-            // Our own setting: the desktop's backend keeps it and does not know what it is for.
-            settings.put("Dolphin.Online.MatchMobile", settings().getJSONObject("settings").optBoolean("matchMobile", true) ? "True" : "False");
             if (!room.isEmpty()) {
                 intent.putExtra(DolphinEngine.EXTRA_ROOM, room);
             } else if (card.equals(Online.card(c).getCanonicalFile())) {
@@ -354,16 +347,30 @@ final class DesktopBackend {
         return intent.putExtra(DolphinEngine.EXTRA_CONFIG, settings.toString());
     }
 
-    private static String inputDelay(Context c) throws IOException {
-        final File ini = new File(Online.userDir(c), "Config/Dolphin.ini");
-        if (!ini.isFile()) return NORMAL;
-        boolean online = false;
-        for (String line : LauncherGame.readText(ini).split("\\r?\\n")) {
-            if (line.trim().startsWith("[")) online = line.trim().equals("[Online]");
-            final int is = line.indexOf('=');
-            if (online && is > 0 && line.substring(0, is).trim().equals("InputDelay")) return line.substring(is + 1).trim();
+    /**
+     * The same in EmissaryRecomp, when the library says so (phone_play.rs): it is set up by {@link Online#prepareLaunch} as
+     * from the old backend, on Project+'s card with the player's skins, or a mod's own.
+     */
+    private static Intent startEmissary(Context c, JSONObject how, String boot, String card, String comm) throws Exception {
+        if (!EmissaryPack.available(c)) throw new IOException("EmissaryRecomp isn't downloaded yet: get it in Settings > Add-ons.");
+        if (LauncherGame.gameRunning(c)) throw new IOException("A game is already open. Close it first.");
+        final Intent intent = new Intent(c, GameActivity.class);
+        final JSONObject mod = how.optJSONObject("mod");
+        if (!comm.isEmpty()) {
+            // Offline it would leave the replay out and open the game (Online.prepareLaunch).
+            if (!Online.active(c)) throw new IOException("Sign in to watch replays in EmissaryRecomp, or pick Dolphin in Settings > Game.");
+            return intent.putExtra(GameActivity.EXTRA_REPLAY_COMM, LauncherFiles.inside(c, comm).getAbsolutePath());
         }
-        return NORMAL;
+        if (mod == null) {
+            final SkinsNative.Cards cards = SkinsNative.playCards(c);
+            return intent.putExtra(GameActivity.EXTRA_CARD_LIST, cards.recomp).putExtra(GameActivity.EXTRA_TEXTURES, cards.textures);
+        }
+        final String name = mod.getString("name");
+        if (!Online.signedIn(c)) throw new IOException("Sign in to play " + name + " online.");
+        return intent.putExtra(GameActivity.EXTRA_MOD_CARD, LauncherFiles.inside(c, card).getAbsolutePath())
+                .putExtra(GameActivity.EXTRA_MOD_BOOT, LauncherFiles.inside(c, boot).getAbsolutePath())
+                .putExtra(GameActivity.EXTRA_MOD_FOLDER, mod.getString("folder"))
+                .putExtra(GameActivity.EXTRA_MOD_NAME, name);
     }
 
     /** What the library asks of the phone (host/services.rs, engine.rs). */
@@ -392,7 +399,7 @@ final class DesktopBackend {
             switch (what) {
                 case "startGame": {
                     final Intent intent = startGame(c, with);
-                    DolphinEngine.prepare(c);
+                    if (with.optJSONObject("emissary") == null) DolphinEngine.prepare(c);
                     run = with.getLong("run");
                     try {
                         LauncherGame.start(b, intent);
@@ -402,6 +409,10 @@ final class DesktopBackend {
                     }
                     return "null";
                 }
+                case "emissary":
+                    // Whether it can play, a newer one put in place first.
+                    if (EmissaryPack.available(c)) EmissaryPack.ensureCurrent(c, () -> LauncherGame.tellEmissary(b));
+                    return new JSONObject().put("installed", EmissaryPack.available(c)).put("mods", EmissaryPack.playsMods(c)).toString();
                 case "stopGame":
                     if (with.getLong("run") == run) LauncherGame.closeGame(c);
                     return "null";

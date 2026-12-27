@@ -43,7 +43,7 @@ public class DesktopBackendTest {
             }
         }
         @Override public String invoke(String name, String payload) throws IOException {
-            if (name.equals("getAppSettingsSync")) return "{\"settings\":{\"playProjectPlusWith\":\"" + engine + "\",\"matchMobile\":" + matchMobile + "}}";
+            if (name.equals("getAppSettingsSync")) return "{\"settings\":{\"playProjectPlusWith\":\"dolphin\"}}";
             calls.add(name + " " + payload);
             if (name.equals("nobodys")) return null;
             if (name.equals("bad")) throw new IOException("why");
@@ -51,8 +51,6 @@ public class DesktopBackendTest {
         }
         @Override public void gameEnded(long run, long code) { ends.add(run + ":" + code); }
         @Override public void save() {}
-        String engine = "dolphin";
-        boolean matchMobile = true;
     }
 
     private final DesktopBackend.Library real = DesktopBackend.library;
@@ -209,31 +207,72 @@ public class DesktopBackendTest {
         assertTrue("the page hears it from the backend", phone.events("dolphin_dolphinEvent").isEmpty());
     }
 
-    @Test
-    public void normalInputDelayStaysSmoothOnAPhone() throws Exception {
-        opens(true);
-        assertEquals("-2", delay(null));
-        assertEquals("-2", delay("[Core]\nInputDelay = 4\n[Online]\nInputDelay = 0\n"));
-        assertNull(delay("[Online]\nInputDelay = 3\n"));
-        assertNull(delay("[Online]\nInputDelay = -1\n"));
+    /** The library's start of a game EmissaryRecomp plays (phone_play.rs). */
+    private Intent emissary(Object how, Object... with) throws Exception {
+        final JSONObject start = game(with).put("game", "emissary").put("emissary", how);
+        backend.app.ask("startGame", start.toString());
+        final Intent game = phone.opened();
+        assertEquals(GameActivity.class.getName(), game.getComponent().getClassName());
+        return game;
     }
 
-    private String delay(String ini) throws Exception {
-        if (ini != null) phone.write("User/Config/Dolphin.ini", ini);
-        final Intent intent = DesktopBackend.startGame(phone.activity, game());
-        return new JSONObject(intent.getStringExtra(DolphinEngine.EXTRA_CONFIG)).optString("Dolphin.Online.InputDelay", null);
+    @Test
+    public void theLibraryIsToldWhatEmissaryRecompCanDo() throws Exception {
+        opens(true);
+        assertEquals("{\"installed\":false,\"mods\":false}", backend.app.ask("emissary", "{}"));
+        phone.hasEmissary(false);
+        assertEquals("{\"installed\":true,\"mods\":false}", backend.app.ask("emissary", "{}"));
+        phone.hasEmissary(true);
+        new File(EmissaryPack.root(phone.activity), "v1/lib/libmain.so").setLastModified(1_000_000);
+        assertEquals("{\"installed\":true,\"mods\":true}", backend.app.ask("emissary", "{}"));
     }
 
-    /** Our own setting, which the desktop's backend does not know: the game has it from the app. */
     @Test
-    public void theGameKnowsWhetherToMatchMobilePlayers() throws Exception {
+    public void projectPlusPlaysInEmissaryRecompAndItsEndIsTold() throws Exception {
         opens(true);
-        for (boolean on : new boolean[] {true, false}) {
-            backend.matchMobile = on;
-            final Intent intent = DesktopBackend.startGame(phone.activity, game());
-            assertEquals(on ? "True" : "False",
-                    new JSONObject(intent.getStringExtra(DolphinEngine.EXTRA_CONFIG)).getString("Dolphin.Online.MatchMobile"));
-        }
+        phone.hasEmissary(true);
+        final Intent game = emissary(new JSONObject());
+        assertNull(game.getStringExtra(GameActivity.EXTRA_MOD_CARD));
+        assertNull(game.getStringExtra(GameActivity.EXTRA_REPLAY_COMM));
+        phone.running(":game");
+        phone.bridge.onLauncherShown();
+        assertTrue(backend.ends.isEmpty());
+        assertTrue(refusal(game("game", "emissary", "emissary", new JSONObject())).contains("already open"));
+        phone.running();
+        phone.bridge.onLauncherShown();
+        assertEquals("[7:0]", backend.ends.toString());
+    }
+
+    @Test
+    public void aModInEmissaryRecompHasItsCardFolderAndBootFile() throws Exception {
+        opens(true);
+        phone.hasEmissary(true);
+        final File card = phone.write("mods/cobalt/sd.raw", "card"), boot = phone.write("mods/cobalt/boot.dol", "boot");
+        final Object[] with = {"boot", boot.getPath(), "config", Phone.json("Dolphin.General.WiiSDCardPath", card.getPath())};
+        final JSONObject how = Phone.json("mod", Phone.json("folder", "Cobalt", "name", "Cobalt X"));
+        final Intent game = emissary(how, with);
+        assertEquals(card.getCanonicalPath(), game.getStringExtra(GameActivity.EXTRA_MOD_CARD));
+        assertEquals(boot.getCanonicalPath(), game.getStringExtra(GameActivity.EXTRA_MOD_BOOT));
+        assertEquals("Cobalt", game.getStringExtra(GameActivity.EXTRA_MOD_FOLDER));
+        assertEquals("Cobalt X", game.getStringExtra(GameActivity.EXTRA_MOD_NAME));
+        assertTrue(phone.file("User/Online/user.json").delete());
+        assertTrue(refusal(game(with).put("game", "emissary").put("emissary", how)).startsWith("Sign in to play Cobalt X"));
+    }
+
+    @Test
+    public void aReplayInEmissaryRecompIsNeverAGameWithoutIt() throws Exception {
+        opens(true);
+        phone.hasEmissary(true);
+        final File comm = new File(phone.activity.getFilesDir(), "launcher/temp/comm.json");
+        assertEquals(comm.getCanonicalPath(), emissary(new JSONObject(), "comm", comm.getPath()).getStringExtra(GameActivity.EXTRA_REPLAY_COMM));
+        assertTrue(phone.file("User/Online/user.json").delete());
+        assertTrue(refusal(game("comm", comm.getPath(), "game", "emissary", "emissary", new JSONObject())).startsWith("Sign in to watch"));
+    }
+
+    @Test
+    public void anEmissaryRecompRemovedSinceIsNotStarted() throws Exception {
+        opens(true);
+        assertTrue(refusal(game("game", "emissary", "emissary", new JSONObject())).contains("isn't downloaded yet"));
     }
 
     @Test
@@ -242,7 +281,6 @@ public class DesktopBackendTest {
         final File comm = new File(phone.activity.getCacheDir(), "launcher/comm.json");
         final Intent replay = DesktopBackend.startGame(phone.activity, game("comm", comm.getPath()));
         assertEquals(comm.getCanonicalPath(), replay.getStringExtra(DolphinEngine.EXTRA_REPLAY_COMM));
-        assertFalse(replay.getStringExtra(DolphinEngine.EXTRA_CONFIG).contains("InputDelay"));
         final Intent room = DesktopBackend.startGame(phone.activity, game("room", "{\"host\":true}"));
         assertEquals("{\"host\":true}", room.getStringExtra(DolphinEngine.EXTRA_ROOM));
     }
@@ -252,9 +290,8 @@ public class DesktopBackendTest {
         opens(true);
         assertTrue(refusal(game("rest", new JSONArray().put("--new-thing"))).contains("--new-thing"));
         assertTrue(refusal(game("config", Phone.json("Odd", "1"))).contains("Odd"));
-        assertTrue(refusal(game("game", "emissary")).contains("Dolphin only"));
+        assertTrue(refusal(game("game", "other")).contains("(other)"));
         assertTrue(refusal(game("boot", "/etc/passwd")).startsWith("outside"));
-        backend.engine = "emissary";
         phone.dolphinPlays();
         assertTrue(refusal(game()).contains("already open"));
         assertTrue(backend.ends.isEmpty());

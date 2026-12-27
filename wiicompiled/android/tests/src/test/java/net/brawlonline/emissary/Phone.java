@@ -140,6 +140,14 @@ final class Phone {
         shadowOf((ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE)).setProcesses(all);
     }
 
+    /** EmissaryRecomp as its download leaves it; `mods`: one that plays mods of Project+ (EmissaryPack.playsMods). */
+    void hasEmissary(boolean mods) throws Exception {
+        final File pack = new File(EmissaryPack.root(activity), "v1");
+        assertTrue(new File(pack, "lib").mkdirs() || new File(pack, "lib").isDirectory());
+        Files.write(new File(pack, "lib/libmain.so").toPath(), (mods ? "x BRAWL_SD_IMAGE x" : "a program").getBytes(StandardCharsets.UTF_8));
+        Files.write(new File(EmissaryPack.root(activity), "current").toPath(), "v1".getBytes(StandardCharsets.UTF_8));
+    }
+
     /** This build has Dolphin in it (dolphin-host's screens are in the manifest). */
     void hasDolphin() {
         final ActivityInfo info = new ActivityInfo();

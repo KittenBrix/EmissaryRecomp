@@ -645,8 +645,8 @@ final class LauncherGame {
     }
 
     /**
-     * A game of the desktop's backend (DesktopBackend.startGame), each in a Dolphin process of its own, as on the desktop:
-     * the backend writes the settings just before, and an idle Dolphin has read its own already.
+     * A game of the desktop's backend (DesktopBackend.startGame), each in a process of its own, as on the desktop: the
+     * backend writes the settings just before, and an idle Dolphin has read its own already (or is in EmissaryRecomp's way).
      */
     static void start(LauncherBridge bridge, Intent intent) throws InterruptedException {
         final Context c = bridge.context();
@@ -747,6 +747,14 @@ final class LauncherGame {
     private static void requireDolphin(Context c) throws IOException {
         if (!DolphinEngine.available(c)) throw new IOException("This build of the app has no Dolphin.");
         PreviewEngine.close();
+    }
+
+    /** Its download's progress to the page. */
+    static void tellEmissary(LauncherBridge bridge) {
+        try {
+            bridge.emit("emissary_state", EmissaryPack.state(bridge.context(), false));
+        } catch (JSONException ignored) {
+        }
     }
 
     /** EmissaryRecomp's game process (":game") is up. */
