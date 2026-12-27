@@ -190,6 +190,8 @@ final class DesktopBackend {
             to.getParentFile().mkdirs();
             try (InputStream in = c.getAssets().open(of[0])) {
                 Files.copy(in, to.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.io.FileNotFoundException e) {
+                Log.w(LauncherActivity.TAG, "this build has no " + of[0]);  // (as the desktop's code says at Play)
             }
         }
         return folder;

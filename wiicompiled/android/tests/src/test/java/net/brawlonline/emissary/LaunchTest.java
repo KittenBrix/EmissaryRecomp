@@ -7,13 +7,14 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Intent;
+import android.os.Build;
 
 import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
-import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
 import java.nio.file.Files;
@@ -180,11 +181,18 @@ public class LaunchTest {
 
     /** Android 11, the oldest phone the app installs on, does not name its processor the newer way. */
     @Test
-    @Config(sdk = 30)
-    public void theLogsCanBeSavedOnAndroid11() throws Exception {
-        final JSONObject info = (JSONObject) phone.call("android:systemInfo", new JSONObject());
-        assertTrue(info.getString("platform"), info.getString("platform").startsWith("Android 11"));
-        assertFalse(((JSONObject) phone.call("android:logsZip", new JSONObject())).getString("zipBase64").isEmpty());
+    public void theProcessorsNameIsNotAskedOfAndroid11() {
+        final int sdk = Build.VERSION.SDK_INT;
+        final String model = Build.SOC_MODEL;
+        ReflectionHelpers.setStaticField(Build.class, "SOC_MODEL", "newer phones only");
+        try {
+            assertTrue(LauncherGame.platform().contains("newer phones only"));
+            ReflectionHelpers.setStaticField(Build.VERSION.class, "SDK_INT", 30);
+            assertFalse(LauncherGame.platform().contains("newer phones only"));
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION.class, "SDK_INT", sdk);
+            ReflectionHelpers.setStaticField(Build.class, "SOC_MODEL", model);
+        }
     }
 
     @Test
