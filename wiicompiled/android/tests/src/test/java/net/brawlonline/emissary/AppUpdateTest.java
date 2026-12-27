@@ -130,8 +130,11 @@ public class AppUpdateTest {
 
     /** What is on its way has ended: no dialog came of it. */
     private void settle() throws Exception {
-        Phone.until("the check's end", () -> Thread.getAllStackTraces().keySet().stream().noneMatch(t -> t.getName().startsWith("app-update")));
-        shadowOf(Looper.getMainLooper()).idle();
+        // (Once for each step, look, download, check: the end of one starts the next on the main thread.)
+        for (int i = 0; i < 4; i++) {
+            Phone.until("the check's end", () -> Thread.getAllStackTraces().keySet().stream().noneMatch(t -> t.getName().startsWith("app-update")));
+            shadowOf(Looper.getMainLooper()).idle();
+        }
     }
 
     @Test
