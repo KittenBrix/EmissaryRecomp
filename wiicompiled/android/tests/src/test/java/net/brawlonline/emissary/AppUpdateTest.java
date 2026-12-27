@@ -288,6 +288,7 @@ public class AppUpdateTest {
         update.onResume();
         waitForDialog("Update ready");
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        settle();
         update.onPause();
         update.onResume();
         settle();

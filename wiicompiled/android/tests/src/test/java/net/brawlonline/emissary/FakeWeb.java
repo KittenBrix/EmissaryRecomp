@@ -37,7 +37,7 @@ final class FakeWeb {
         }
     }
 
-    private static final Map<String, Page> pages = new ConcurrentHashMap<>();
+    static final Map<String, Page> pages = new ConcurrentHashMap<>();
     /** "url" or "url first-last" for each request, in order. */
     static final List<String> asked = Collections.synchronizedList(new ArrayList<>());
 

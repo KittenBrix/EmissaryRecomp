@@ -41,6 +41,8 @@ public class GameCardsTest {
         phone = new Phone();
         phone.running();
         card = phone.file("mods/game/sd.raw");
+        assertTrue(card.getParentFile().mkdirs());
+        ShadowStatFs.registerStats(card.getParent(), 1 << 20, 1 << 20, 1 << 20);
         want = new byte[5 * CHUNK + 1000];
         final Random random = new Random(7);
         final byte[] one = new byte[CHUNK], other = new byte[CHUNK];
@@ -168,8 +170,11 @@ public class GameCardsTest {
     @Test
     public void aServerThatSendsWholeFilesIsNamed() throws Exception {
         final JSONObject ask = packed();
-        final byte[] part = Arrays.copyOfRange(want, 4 * CHUNK, 5 * CHUNK);
-        FakeWeb.put(HOST + "pack.1", part).noRanges = true;
+        phone.call("android:cardAssemble", ask);
+        final byte[] spoiled = want.clone();
+        spoiled[want.length - 1] ^= 1;  // its piece is not where its part begins
+        Files.write(card.toPath(), spoiled);
+        FakeWeb.pages.get(HOST + "pack.1").noRanges = true;
         assertTrue(phone.refused("android:cardAssemble", ask).contains("partial requests"));
     }
 
@@ -310,7 +315,6 @@ public class GameCardsTest {
 
     @Test
     public void aFullPhoneIsToldBeforeTheDownload() throws Exception {
-        card.getParentFile().mkdirs();
         ShadowStatFs.registerStats(card.getParent(), 1 << 20, 10, 10);
         assertTrue(phone.refused("android:cardFromZip", zipped(want)).startsWith("Not enough disk space for Game"));
         assertFalse(card.exists());
