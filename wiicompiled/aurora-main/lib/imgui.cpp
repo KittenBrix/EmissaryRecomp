@@ -25,6 +25,8 @@
 #include <TargetConditionals.h>
 #endif
 #if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <dispatch/dispatch.h>
+#include <pthread.h>
 #define AURORA_IMGUI_DIAG 1
 #else
 #define AURORA_IMGUI_DIAG 0
@@ -75,6 +77,22 @@ static void queue_platform_ime(ImGuiContext*, ImGuiViewport* viewport, ImGuiPlat
 }
 
 void apply_platform_ime() noexcept {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  // SDL_StartTextInput shows UIKit's keyboard (a text field becomes first responder), which only the main thread may do:
+  // from another one UIKit throws, and the app is gone. The embedded build pumps its events on the game's own thread
+  // (EmissaryBridge_Start), so a tap on Brawl Online's chat box ended it. Not waited for: the main thread may be
+  // waiting for the game's. The shutdown runs there too, so a call that comes after it finds no backend.
+  if (!pthread_main_np()) {
+    {
+      std::lock_guard lock(g_imeMutex);
+      if (!g_imePending || g_backendSetImeData == nullptr) {
+        return;
+      }
+    }
+    dispatch_async_f(dispatch_get_main_queue(), nullptr, [](void*) { apply_platform_ime(); });
+    return;
+  }
+#endif
   SetImeDataFn backend = nullptr;
   ImGuiPlatformImeData data;
   void* platformHandle = nullptr;
