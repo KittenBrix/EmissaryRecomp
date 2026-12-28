@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <atomic>
+#include <memory>
 #include <chrono>
 #include <thread>
 
@@ -88,17 +89,19 @@ inline void StopBrawlOnlineForWindowClose() noexcept {
     if (!BrawlOnlineCore::Enabled()) {
         return;
     }
-    static std::atomic<bool> done{false};
+    // This close's own: the iOS app runs one game after another in its process, and a flag kept from the first close
+    // had every later one go on before its core had stopped.
+    const auto done = std::make_shared<std::atomic<bool>>(false);
     std::fputs("[brawl-online] the window closes: the core stops first\n", stderr);
-    std::thread([] {
+    std::thread([done] {
         BrawlOnlineCore::Shutdown();
-        done = true;
+        *done = true;
     }).detach();
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-    while (!done && std::chrono::steady_clock::now() < until) {
+    while (!*done && std::chrono::steady_clock::now() < until) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    if (!done) {
+    if (!*done) {
         std::fputs("[brawl-online] the core's stop took over 4 s: closing anyway\n", stderr);
     }
 }

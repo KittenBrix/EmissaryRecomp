@@ -2357,6 +2357,54 @@ bool VerifySeesUntoldChange() {
 #endif
 }
 
+// A second game in one process (the iOS app's launcher starts the engine again after a quit): Memory::Init clears guest
+// memory and its dirty marks. Nothing the handler or the interpreter learned of the first game's memory may be trusted
+// in the second: its first pass writes every patch again. (It wrote none, and the game hung before its first
+// instruction, a black start under the touch controls.)
+bool NextGameStartsOver() {
+    Rng g(4711);
+    Gen gen;
+    BaseImage(gen.sc, g, kListA);
+    HWrites(gen, g);
+    Scenario s = gen.Finish("writes/next-game");
+    Put32(s, kListPtr, gen.base);
+    s.seed = 4711;
+    AddScript(s, g, 40, kStackTop, false);
+    const auto pass = [&] {  // the last pass's entry, as every game's boot pass has the same
+        const Step* last = nullptr;
+        for (const Step& st : s.steps)
+            if (st.kind == Step::Pass) last = &st;
+        CpuContext ctx = MakeContext(last->entry);
+        CpuContextScope scope(&ctx);
+        BrawlGecko_CodeHandler(&ctx);
+    };
+    const auto load = [&] {  // the game's files, copied in without a mark or a word to anyone, as DvdRoot's reads are
+        for (const auto& [addr, bytes] : s.image)
+            std::memcpy(Host(addr, static_cast<uint32_t>(bytes.size())), bytes.data(), bytes.size());
+    };
+    // What a first game's boot pass leaves, with the plan off.
+    ResetUniverse();
+    load();
+    if (BrawlGecko_PlanControl != nullptr) BrawlGecko_PlanControl(0);
+    pass();
+    const uint64_t want = UniverseHash{}.Digest();
+
+    RunScenario(s, EngineKind::Plan);  // the first game: 40 passes, its writes recorded and trusted
+    bool ok = true;
+    for (int game = 2; game <= 4; ++game) {
+        Memory::Init(Memory::Config::WiiDefaults());
+        load();
+        pass();
+        const uint64_t got = UniverseHash{}.Digest();
+        if (got != want) {
+            std::fprintf(stderr, "gecko handler: game %d in one process: its first pass left other memory than a first game's\n", game);
+            ok = false;
+        }
+        for (int i = 0; i < 20; ++i) pass();
+    }
+    return ok;
+}
+
 int Main() {
     const auto start = std::chrono::steady_clock::now();
     Memory::Init(Memory::Config::WiiDefaults());
@@ -2440,6 +2488,10 @@ int Main() {
     std::printf("gecko handler: %llu scenarios, %llu passes per engine, %d failed; hand-written %.1f s, all %.1f s\n",
                 (unsigned long long)g_totals.scenarios, (unsigned long long)g_totals.passes, g_totals.failures, hand, total);
     int bad = g_totals.failures;
+    if (!NextGameStartsOver()) {
+        std::fprintf(stderr, "FAIL: a second game in the process trusted the first one's memory\n");
+        ++bad;
+    }
     if (plan) {
         PrintCounters("gecko plan (mode 1)", g_totals.c[0]);
         PrintCounters("gecko plan (mode 2)", g_totals.c[1]);

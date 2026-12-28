@@ -83,6 +83,13 @@ void ClearOutstandingPark(uint32_t threadPtr)
     gOutstandingParks.erase(threadPtr);
 }
 
+// The embedded (iOS) engine's next session: the sleepers were the last game's threads.
+extern "C" void SleepTimersResetForNewSession()
+{
+    gSleepTimers.clear();
+    gOutstandingParks.clear();
+}
+
 void ScheduleSleepTimer(uint32_t threadPtr, uint64_t ticks)
 {
     using Clock = std::chrono::steady_clock;

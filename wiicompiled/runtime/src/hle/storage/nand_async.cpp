@@ -21,6 +21,9 @@ struct PendingNandCallback {
 static GuestThreadGuard g_pendingNandCallbackGuard{"g_pendingNandCallbackGuard"};
 static std::deque<PendingNandCallback> g_pendingNandCallbacks;
 
+// The embedded (iOS) engine's next session: callbacks not run yet are the last game's.
+extern "C" void NandCallbacksResetForNewSession() { g_pendingNandCallbacks.clear(); }
+
 static void DispatchNandCallback(CpuContext* cpu, uint32_t callbackPtr, int32_t result, uint32_t commandBlock,
                                  uint32_t callerLr = 0) {
     if (callbackPtr == 0) {

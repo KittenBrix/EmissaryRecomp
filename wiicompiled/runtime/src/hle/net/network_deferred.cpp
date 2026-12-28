@@ -50,6 +50,7 @@ struct DeferredNetworkRoute {
 struct DeferredDnsWork {
     DeferredDnsKind kind = DeferredDnsKind::GetHostByName;
     DeferredNetworkRoute route{};
+    uint32_t session = 0;  // the game that asked (DeferredNetworkStore::session)
     std::string node;
     std::string service;
     bool hasHints = false;
@@ -136,6 +137,9 @@ struct DeferredNetworkStore {
     // Set under completedMutex when a DNS worker queues a completion, so the scheduler's pump (~16 times a frame)
     // takes the lock only when there is something to take.
     std::atomic<bool> completedPending{false};
+    // Under completedMutex: bumped by a new session (the iOS app's next game, NetworkResetForNewSession). A lookup still
+    // running then answers into the last game's memory: its result is dropped.
+    uint32_t session = 0;
     // Pending polls are submitted and probed only by the emulation scheduler
     // thread, so unlike DNS worker completions they need no cross-thread lock.
     std::vector<DeferredPollWork> pendingPolls;
@@ -203,6 +207,7 @@ static int32_t DeferredDnsFailureResult(DeferredDnsKind kind) {
 static void QueueDeferredDnsCompletion(DeferredDnsCompletion completion) {
     DeferredNetworkStore& store = GetDeferredNetworkStore();
     std::lock_guard<std::mutex> lock(store.completedMutex);
+    if (completion.work.session != store.session) return;
     store.completed.push_back(std::move(completion));
     store.completedPending.store(true, std::memory_order_release);
 }
@@ -688,6 +693,11 @@ static bool DeferredConnectSocketIsStillValid(const DeferredConnectWork& work) {
 }
 
 static bool InstallDeferredDns(DeferredDnsWork work) {
+    {
+        DeferredNetworkStore& store = GetDeferredNetworkStore();
+        std::lock_guard<std::mutex> lock(store.completedMutex);
+        work.session = store.session;
+    }
     return LaunchDeferredDns(std::move(work));
 }
 
@@ -1075,4 +1085,22 @@ bool Network_HLE_ProcessCompletions(CpuContext* cpu) {
         handledAny = true;
     }
     return handledAny;
+}
+
+// The embedded (iOS) engine's next session in this process: the last game's sockets close (a port it had bound is free
+// again), and its lookups, polls, connects and results go, whose buffers, callbacks and waiting threads were in its
+// memory. The next game's thread is the scheduler's. Tokens go on counting: none of the last game's is given again.
+extern "C" void NetworkResetForNewSession() {
+    CleanupAllWiiSockets();
+    DeferredNetworkStore& store = GetDeferredNetworkStore();
+    {
+        std::lock_guard<std::mutex> lock(store.completedMutex);
+        ++store.session;
+        store.completed.clear();
+        store.completedPending.store(false, std::memory_order_release);
+    }
+    store.pendingPolls.clear();
+    store.pendingConnects.clear();
+    store.syncResults.clear();
+    store.schedulerThread.reset();
 }

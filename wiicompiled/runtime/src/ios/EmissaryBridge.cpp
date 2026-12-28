@@ -27,6 +27,7 @@
 
 #include "audio_backend.h"
 #include "fiber_manager.h"
+#include "guest_thread_guard.h"
 #include "touch_pad.h"
 #include "dvd_root.h"
 #include <filesystem>
@@ -60,6 +61,7 @@ bool EmissaryBridge_Start(void* window_scene, EmissaryBridge_ExitCallback on_exi
         // argc/argv carry nothing real: config comes from env vars and launch.env
         // (ApplyIOSEmbeddedLaunchEnvironment, main.cpp), the same convention Android's SDL_main(argc, argv) call
         // already uses - GameActivity never passes real CLI args either.
+        GuestThreadGuard::NewSession();  // this thread is the game's now, not the last session's
         static char program_name[] = "WiiCompiled";
         char* argv[] = {program_name, nullptr};
         const int exit_code = EmissaryBridge_Run(1, argv);
@@ -82,6 +84,9 @@ extern "C" void DVDResetForNewSession();  // hle/storage/dvd.cpp
 extern "C" void GameShutdownResetForNewSession();  // hle/os/os_reset.cpp
 extern "C" void BrawlOnlineUiResetForNewSession();  // brawl_online/brawl_online_ui.cpp
 extern "C" void GuestCodePatchResetForNewSession();  // guest_code_patch.cpp
+extern "C" void NetworkResetForNewSession();  // hle/net/network_deferred.cpp
+extern "C" void NandCallbacksResetForNewSession();  // hle/storage/nand_async.cpp
+extern "C" void SleepTimersResetForNewSession();  // hle/os/os_sleep.cpp
 extern "C" void VIResetForNewSession();   // hle/vi.cpp  // hle/storage/dvd.cpp
 
 // What every session's end resets, whichever way it ended (EndSession; RuntimeMain returning by itself).
@@ -90,6 +95,10 @@ static void ResetEngineForNewSession() {
     GameShutdownResetForNewSession();
     ResetDataSections();
     DVDResetForNewSession();
+    // The network's first: its completions queue NAND callbacks.
+    NetworkResetForNewSession();
+    NandCallbacksResetForNewSession();
+    SleepTimersResetForNewSession();
     VIResetForNewSession();
     GuestCodePatchResetForNewSession();
     BrawlOnlineUiResetForNewSession();
