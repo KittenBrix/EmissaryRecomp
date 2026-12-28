@@ -287,12 +287,13 @@ def cache_restore(args):
         with reading(process), tarfile.open(fileobj=process.stdout, mode='r|gz') as tar:
             # Our own file: links and times as they were, nothing outside. Times a microsecond earlier: the archive keeps
             # them as rounded numbers, and an object dated a hair after what Ninja noted down is compiled again (half of
-            # all objects were).
+            # all objects were). Within the same second: a precompiled header holds its headers' times in seconds.
             for member in tar:
                 tar.extract(member, args.dir, filter='tar')
                 path = args.dir / member.name
                 if member.isfile():
-                    os.utime(path, ns=(path.stat().st_mtime_ns - 1000,) * 2)
+                    time = path.stat().st_mtime_ns
+                    os.utime(path, ns=(time - min(1000, time % 10**9),) * 2)
         finish(process, 'decrypt')
     finally:
         gpg.close()

@@ -8,8 +8,9 @@ made from them compiled again, changed or not.
     same_files.py restore --root brawlonline --from build/checkout.json                        # before the next
     same_files.py old <folder>      # a pinned tool (the NDK of one version): its files never change
 
-restore dates a file with the recorded content back to 2000 (older than any object). One whose content changed, or that is
-new, keeps its date, so what is made from it is made again. No record: nothing is touched, and all of it is made again.
+restore gives a file with the recorded content the date it had in that build (the very same: Clang's precompiled headers
+hold the dates of what they include). One whose content changed, or that is new, keeps its date, so what is made from it is
+made again. No record: nothing is touched, and all of it is made again. old: one date for good, 2000-01-01.
 """
 import argparse
 import hashlib
@@ -42,7 +43,8 @@ def digests(root, paths):
 
 def record(args):
     paths = [p for folder in args.folders for p in files(args.root / folder)]
-    args.out.write_text(json.dumps(digests(args.root, paths), sort_keys=True))
+    found = {name: [value, (args.root / name).stat().st_mtime_ns] for name, value in digests(args.root, paths).items()}
+    args.out.write_text(json.dumps(found, sort_keys=True))
     print(f'{args.out}: {len(paths)} files of {args.root}')
 
 
@@ -52,9 +54,9 @@ def restore(args):
         return
     before = json.loads(args.record.read_text())
     now = digests(args.root, [args.root / name for name in before if (args.root / name).is_file()])
-    same = [name for name, value in now.items() if value == before[name]]
+    same = [name for name, value in now.items() if value == before[name][0]]
     for name in same:
-        os.utime(args.root / name, (OLD, OLD))
+        os.utime(args.root / name, ns=(before[name][1],) * 2)
     changed = sorted(before.keys() - set(same))
     print(f'{args.root}: {len(same)} files as in the restored build, {len(changed)} changed or gone')
     for name in changed[:20]:
