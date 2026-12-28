@@ -285,7 +285,14 @@ def cache_restore(args):
     try:
         process = gpg.decrypt(args.input)
         with reading(process), tarfile.open(fileobj=process.stdout, mode='r|gz') as tar:
-            tar.extractall(args.dir, filter='tar')  # our own file: links and times as they were, nothing outside
+            # Our own file: links and times as they were, nothing outside. Times a microsecond earlier: the archive keeps
+            # them as rounded numbers, and an object dated a hair after what Ninja noted down is compiled again (half of
+            # all objects were).
+            for member in tar:
+                tar.extract(member, args.dir, filter='tar')
+                path = args.dir / member.name
+                if member.isfile():
+                    os.utime(path, ns=(path.stat().st_mtime_ns - 1000,) * 2)
         finish(process, 'decrypt')
     finally:
         gpg.close()

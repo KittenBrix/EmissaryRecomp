@@ -68,8 +68,9 @@ re-packs. Other switches:
 
 The BrawlOnline app is released from **KittenBrix/brawlonline.net**, not from here (since 2026-12-09): its
 `.github/workflows/android.yml` checks out this repository at the commit its `android.lock` pins, builds the APK with
-`tools/android/build.ps1` against that checkout's own core and Dolphin (`-BrawlOnline`, so no
-`brawl-online-core-android.patch`), and publishes `android-v<appVersion>[-<n>]`: the version is the Brawl Online
+`tools/android/app.sh` (Linux: the app, the launcher and Dolphin, without EmissaryRecomp's native build) and, when
+something in it changed, EmissaryRecomp's pack with `tools/android/build.ps1 -PackOnly` against that checkout's own core
+(`-BrawlOnline`, so no `brawl-online-core-android.patch`), and publishes `android-v<appVersion>[-<n>]`: the version is the Brawl Online
 launcher release the APK matches (`android.lock`'s `appVersion`), passed to `build.ps1 -AppVersion`. See that
 repository's `docs/android-releases.md` for starting a release and the secrets it needs.
 
