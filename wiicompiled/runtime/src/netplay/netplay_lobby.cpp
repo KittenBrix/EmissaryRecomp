@@ -41,6 +41,7 @@ constexpr size_t kChunk = 1024;
 // ~8 MiB of (packed) save data at most: a well-played save (Subspace progress, stickers) packs to near its raw ~2 MB
 // and the Vault's photos and replays in collect.vff add more. The chunk bitmap goes as a U8 count of 32-bit words.
 constexpr size_t kMaxChunks = 255 * 32;
+constexpr size_t kMaxSaveBytes = 64u * 1024 * 1024;  // max save size after unpacking
 constexpr auto kTimeout = 6s;
 
 enum Type : uint8_t {
@@ -431,7 +432,8 @@ bool UnpackZeros(const std::vector<uint8_t>& packed, std::vector<uint8_t>& raw) 
         uint32_t n = 0;
         std::memcpy(&n, packed.data() + pos + 1, 4);
         pos += 5;
-        if (type == 0 && n <= 64u * 1024 * 1024) {
+        if (n > kMaxSaveBytes - raw.size()) return false;  // too big, dont fill up the ram
+        if (type == 0) {
             raw.insert(raw.end(), n, 0);
         } else if (type == 1 && n <= packed.size() - pos) {
             raw.insert(raw.end(), packed.begin() + pos, packed.begin() + pos + n);
@@ -869,16 +871,20 @@ void MemberPacketLocked(State& s, const Netplay::Address& from, uint8_t type, ui
         }
         const uint8_t files = r.U8();
         std::vector<std::pair<std::string, uint32_t>> manifest;
-        uint32_t total = 0;
+        uint64_t total = 0;
         for (uint8_t i = 0; i < files; ++i) {
             const std::string path = r.Str();
             const uint32_t size = r.U32();
+            // only take the real save files, or a host could write anywhere on your device
+            if (std::none_of(std::begin(kNandFiles), std::end(kNandFiles), [&](const char* f) { return path == f; })) {
+                return;
+            }
             manifest.emplace_back(path, size);
             total += size;
         }
         const uint64_t hash = r.U64();
         const uint32_t packed = r.U32();
-        if (r.bad || packed > kMaxChunks * kChunk || total > 64u * 1024 * 1024) {
+        if (r.bad || packed > kMaxChunks * kChunk || total > kMaxSaveBytes) {
             return;
         }
         plan.host = Netplay::ToString(s.hostAddress);
@@ -896,7 +902,7 @@ void MemberPacketLocked(State& s, const Netplay::Address& from, uint8_t type, ui
     if (type == kData && s.phase == Phase::Starting) {
         const uint32_t offset = r.U32();
         const uint16_t size = r.U16();
-        if (r.bad || offset % kChunk != 0 || offset + size > s.blob.size() || r.pos + size > r.n) {
+        if (r.bad || offset % kChunk != 0 || size_t{offset} + size > s.blob.size() || r.pos + size > r.n) {
             return;
         }
         std::memcpy(s.blob.data() + offset, r.p + r.pos, size);
