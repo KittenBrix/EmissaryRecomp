@@ -77,6 +77,13 @@ bool UiBlocksInput();
 // `statuses`: the four ports as aurora's PADRead and the runtime's bindings left them. The game's thread. `peek`: a
 // look between the game's reads (input suggestions: Dolphin's input channel for them, nothing loaded again).
 void ApplyDolphinControls(PADStatus* statuses, bool peek = false);
+// A port Dolphin's settings give the keyboard can play the B0XX keys (pad_b0xx.h) instead of its keys in Dolphin: the
+// player's choice per port (Config.toml [gc_keyboard] b0xx_port_1-4). While B0XX plays a port, Dolphin's keyboard and
+// mouse bindings rest on every other, so one key never plays two players (bug report #1136).
+void SetB0xxOnDolphinPort(int port, bool on);
+bool B0xxOnDolphinPort(int port);
+// Dolphin's settings play this port with the keyboard and mouse.
+bool DolphinKeyboardPort(int port);
 // A port Dolphin's controls drive: its Rumble/Motor takes the game's motor command (true: done).
 bool DolphinControlsRumble(int32_t chan, bool on);
 // A replay or a spectated game is armed or plays (the core's Gprb::Session::IsPlayback): nobody plays here.

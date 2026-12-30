@@ -57,6 +57,7 @@ extern "C" void objc_msgSend();
 #include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_video.h>
 #include <dolphin/pad.h>
+#include <dolphin/pad_b0xx.h>
 
 void PAD_HLE_SampleLocalPads(FrameInput::GcPad* pads);
 void PAD_HLE_PumpHostEvents();  // hle/input/pad.cpp: SDL's keyboard and controllers as they are now
@@ -982,8 +983,33 @@ bool DolphinControlsLoaded() {
 }
 }  // namespace
 
+namespace {
+std::array<std::atomic_bool, 4> g_b0xxOnDolphinPort{};
+
+// Which Dolphin ports play the B0XX keys from the next pad read on, and whether B0XX plays any port now.
+void RouteB0xxPorts() {
+    bool b0xxPlays = false;
+    for (int port = 0; port < 4; ++port) {
+        const bool onDolphinPort = B::DolphinControlsKeyboardPort(port) && g_b0xxOnDolphinPort[port];
+        PADSetB0xxPort(port, onDolphinPort ? TRUE : FALSE);
+        b0xxPlays = b0xxPlays || onDolphinPort ||
+                    (B::DolphinControlsSiDevice(port) == 12 && PADIsKeyboardPort(port) &&
+                     PADGetKeyboardLayout() == PAD_KEYBOARD_LAYOUT_B0XX);
+    }
+    B::DolphinControlsRestKeyboardMouse(b0xxPlays);
+}
+}  // namespace
+
+void SetB0xxOnDolphinPort(int port, bool on) { if (port >= 0 && port < 4) g_b0xxOnDolphinPort[port] = on; }
+bool B0xxOnDolphinPort(int port) { return port >= 0 && port < 4 && g_b0xxOnDolphinPort[port]; }
+bool DolphinKeyboardPort(int port) { return Enabled() && B::DolphinControlsKeyboardPort(port); }
+
 void ApplyDolphinControls(PADStatus* statuses, bool peek) {
     if (!Enabled() || statuses == nullptr || !DolphinControlsLoaded()) return;
+    // The ports `statuses` were read with the B0XX keys on (RouteB0xxPorts below changes them for the next read).
+    bool b0xx[4]{};
+    for (int port = 0; port < 4; ++port) b0xx[port] = PADIsB0xxPort(port);
+    if (!peek) RouteB0xxPorts();
     B::Pad pads[4]{};
     int si[4]{};
     // Dolphin reads the controls only with its game window in front (Dolphin.ini [Input] BackgroundInput off).
@@ -995,6 +1021,7 @@ void ApplyDolphinControls(PADStatus* statuses, bool peek) {
     for (int port = 0; port < 4; ++port) {
         PADStatus& s = statuses[port];
         if (si[port] == 12) continue;  // the GameCube adapter: the runtime's own pads
+        if (si[port] == 6 && b0xx[port]) continue;  // the B0XX keys instead of its keys in Dolphin
         s = {};
         if (si[port] != 6 || !pads[port].connected) {
             s.err = PAD_ERR_NO_CONTROLLER;

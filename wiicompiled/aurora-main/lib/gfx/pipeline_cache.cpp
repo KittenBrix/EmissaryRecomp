@@ -494,8 +494,12 @@ static bool prepare_pipeline_cache_file() {
 
 // The driver's pipeline data (gpu::save_pipeline_cache, Vulkan): a pipeline built since the last save marks it, and
 // the writer thread saves it at most every DriverCacheSaveInterval, once nothing is queued (a boot's prewarm is one
-// save at its end), and once more when the cache stops.
-static std::atomic_bool g_driverCacheDirty{false};
+// save at its end), and once more when the cache stops. The file is written whole, 200 MB for a player of many games, so
+// a few new pipelines do not have it written again: a match builds some every minute, and on Brawl Online bug report #1116
+// each of those writes kept the drive busy that the game reads its music from. Those few are built again at the next
+// start, and saved with that start's.
+static std::atomic_uint32_t g_driverCacheUnsaved{0};  // pipelines built since the last save
+constexpr uint32_t DriverCacheSavePipelines = 64;
 constexpr auto DriverCacheSaveInterval = std::chrono::seconds(20);
 constexpr auto DriverCacheCheckInterval = std::chrono::seconds(2);
 
@@ -520,7 +524,8 @@ static void pipeline_cache_writer() {
 
     const auto now = std::chrono::steady_clock::now();
     if (now - lastDriverCacheSave >= DriverCacheSaveInterval && queuedPipelines.load() == 0 &&
-        g_driverCacheDirty.exchange(false, std::memory_order_acq_rel)) {
+        g_driverCacheUnsaved.load(std::memory_order_acquire) >= DriverCacheSavePipelines) {
+      g_driverCacheUnsaved.store(0, std::memory_order_release);
       gpu::save_pipeline_cache();
       lastDriverCacheSave = now;
     }
@@ -580,7 +585,7 @@ static void compile_pending_pipeline(PendingPipeline pending) {
   const auto buildStart = std::chrono::steady_clock::now();
   auto result = pending.create();
   note_pipeline_build(std::chrono::steady_clock::now() - buildStart);
-  g_driverCacheDirty.store(true, std::memory_order_release);
+  g_driverCacheUnsaved.fetch_add(1, std::memory_order_acq_rel);
   std::optional<PipelineCacheWrite> cacheWrite;
   {
     std::lock_guard lock{g_pipelineMutex};
@@ -772,7 +777,7 @@ static void stop_pipeline_cache_writer() {
     g_pipelineCacheWriterCv.notify_one();
     g_pipelineCacheWriterThread.join();
     // The pipeline workers have stopped (shutdown_pipeline_cache), and the device is still there.
-    if (g_driverCacheDirty.exchange(false, std::memory_order_acq_rel)) {
+    if (g_driverCacheUnsaved.exchange(0, std::memory_order_acq_rel) > 0) {
       gpu::save_pipeline_cache();
     }
   } else {

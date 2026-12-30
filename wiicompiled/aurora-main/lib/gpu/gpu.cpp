@@ -2035,7 +2035,7 @@ void load_custom_vulkan_driver() noexcept {
 
 // SDL_GPU's Vulkan pipelines go through a VkPipelineCache seeded from UserData/Cache/vulkan_pipeline_cache.bin
 // (AuroraSDL3Patches.cmake, "Vulkan pipeline cache"), and its data is saved there again as pipelines are built
-// (gfx/pipeline_cache.cpp: the cache writer thread, at most every 20 s once the build queue is empty, and at the end).
+// (gfx/pipeline_cache.cpp: the cache writer thread, once enough new ones are built and the build queue is empty, and at the end).
 // Without it a start was quick only while the driver's own disk cache still held this game's pipelines: on Brawl
 // Online bug report #646 (Ubuntu, NVIDIA RTX A5000) every start built its ~3,900 cached pipelines at 60-120 ms each.
 // No Vulkan headers here (see VK_EXT_device_fault): the cache is a non-dispatchable handle, a pointer on 64-bit.

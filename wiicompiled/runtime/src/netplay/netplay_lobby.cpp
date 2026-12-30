@@ -4,6 +4,7 @@
 
 #include "nand_path.h"
 #include "netplay/net_socket.h"
+#include "netplay/session_save.h"
 #include "runtime_config.h"
 #include "runtime_log.h"
 
@@ -34,6 +35,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
+using NetplaySave::kNandFiles;
+using NetplaySave::UnpackZeros;
 
 constexpr uint32_t kMagic = 0x4C50574Eu;  // "NWPL"
 constexpr uint8_t kVersion = 2;  // 2: Brawl (joins carry the build)
@@ -55,21 +58,6 @@ enum Type : uint8_t {
     kData = 9,
     kReady = 10,
     kGo = 11,
-};
-
-// The save-related NAND files every device must start from: Brawl's save (both copies of each part) and the Wii's
-// settings. Without collect.vff (the Vault's album, replays and stages) the game takes the save as broken and offers
-// to make a new one, which then went back over the host's own save.
-const char* const kNandFiles[] = {
-    "title/00010000/52534245/data/autosv0.bin",
-    "title/00010000/52534245/data/autosv1.bin",
-    "title/00010000/52534245/data/advsv0.bin",
-    "title/00010000/52534245/data/advsv1.bin",
-    "title/00010000/52534245/data/collect.vff",
-    "title/00010000/52534245/data/net0.bin",
-    "title/00010000/52534245/data/net1.bin",
-    "title/00010000/52534245/data/banner.bin",
-    "title/00000001/00000002/data/setting.txt",
 };
 
 struct Writer {
@@ -423,26 +411,6 @@ std::vector<uint8_t> PackZeros(const std::vector<uint8_t>& raw) {
     return out;
 }
 
-bool UnpackZeros(const std::vector<uint8_t>& packed, std::vector<uint8_t>& raw) {
-    raw.clear();
-    for (size_t pos = 0; pos < packed.size();) {
-        if (pos + 5 > packed.size()) return false;
-        const uint8_t type = packed[pos];
-        uint32_t n = 0;
-        std::memcpy(&n, packed.data() + pos + 1, 4);
-        pos += 5;
-        if (type == 0 && n <= 64u * 1024 * 1024) {
-            raw.insert(raw.end(), n, 0);
-        } else if (type == 1 && n <= packed.size() - pos) {
-            raw.insert(raw.end(), packed.begin() + pos, packed.begin() + pos + n);
-            pos += n;
-        } else {
-            return false;
-        }
-    }
-    return true;
-}
-
 // `blob` is the files back to back, packed (PackZeros).
 bool LoadNandFiles(std::vector<uint8_t>& blob, std::vector<std::pair<std::string, uint32_t>>& manifest) {
     const auto root = RuntimeNandPath::DiscoverNandRootPath();
@@ -458,7 +426,7 @@ bool LoadNandFiles(std::vector<uint8_t>& blob, std::vector<std::pair<std::string
         blob.insert(blob.end(), bytes.begin(), bytes.end());
     }
     std::vector<uint8_t> packed = PackZeros(blob), check;
-    if (!UnpackZeros(packed, check) || check != blob) {  // self-check of the packer
+    if (!UnpackZeros(packed, check, blob.size()) || check != blob) {  // self-check of the packer
         RT_LOGF(RT_TAG_RUNTIME, "netplay: packing the save failed its check\n");
         return false;
     }
@@ -470,7 +438,7 @@ bool FillPlanFiles(Plan& plan, const std::vector<uint8_t>& packed, const std::ve
     std::vector<uint8_t> blob;
     size_t total = 0;
     for (const auto& entry : manifest) total += entry.second;
-    if (!UnpackZeros(packed, blob) || blob.size() != total) return false;
+    if (total > NetplaySave::kMaxSaveBytes || !UnpackZeros(packed, blob, total) || blob.size() != total) return false;
     size_t offset = 0;
     for (const auto& [path, size] : manifest) {
         plan.nandFiles[path] = std::vector<uint8_t>(blob.begin() + offset, blob.begin() + offset + size);
@@ -869,16 +837,24 @@ void MemberPacketLocked(State& s, const Netplay::Address& from, uint8_t type, ui
         }
         const uint8_t files = r.U8();
         std::vector<std::pair<std::string, uint32_t>> manifest;
-        uint32_t total = 0;
+        uint64_t total = 0;
         for (uint8_t i = 0; i < files; ++i) {
             const std::string path = r.Str();
             const uint32_t size = r.U32();
+            // The host names the files this device writes: only the save's own, never a path of its choosing.
+            if (!NetplaySave::IsSaveFile(path)) {
+                return;
+            }
             manifest.emplace_back(path, size);
             total += size;
         }
         const uint64_t hash = r.U64();
         const uint32_t packed = r.U32();
-        if (r.bad || packed > kMaxChunks * kChunk || total > 64u * 1024 * 1024) {
+        if (r.bad || packed > kMaxChunks * kChunk || total > NetplaySave::kMaxSaveBytes) {
+            return;
+        }
+        // A member is never player 1: the host alone keeps the session's save over its own (NetplayStart).
+        if (plan.players < 2 || plan.players > 4 || plan.localSlot == 0 || plan.localSlot >= plan.players) {
             return;
         }
         plan.host = Netplay::ToString(s.hostAddress);
@@ -896,7 +872,7 @@ void MemberPacketLocked(State& s, const Netplay::Address& from, uint8_t type, ui
     if (type == kData && s.phase == Phase::Starting) {
         const uint32_t offset = r.U32();
         const uint16_t size = r.U16();
-        if (r.bad || offset % kChunk != 0 || offset + size > s.blob.size() || r.pos + size > r.n) {
+        if (r.bad || !NetplaySave::PieceFits(offset, size, kChunk, s.received.size(), s.blob.size()) || size > r.n - r.pos) {
             return;
         }
         std::memcpy(s.blob.data() + offset, r.p + r.pos, size);

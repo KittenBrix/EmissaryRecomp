@@ -915,6 +915,10 @@ static bool LogFpsEnabled() {
 // dvd.cpp: time in the game's disc reads since start, and their count.
 uint64_t DvdReadNanosTotal();
 uint32_t DvdReadCount();
+namespace SdCard {  // storage/sd_card.cpp: the same for the SD card's
+uint64_t ReadNanosTotal();
+uint32_t ReadCount();
+}
 
 // Test captures: shots.txt beside the executable lists seconds after the first presented frame; at each, the next
 // rendered frame is saved as shot_<n>.bmp (Aurora reads it back from the GPU, so it works with the window covered).
@@ -1244,6 +1248,8 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace, bool atDisplayCo
         static int s_logged = 0;
         static uint64_t s_lastGx = 0, s_lastDvd = 0;
         static uint32_t s_lastDvdReads = 0;
+        static uint64_t s_lastSd = 0;
+        static uint32_t s_lastSdReads = 0;
         const uint64_t gxTotal = AuroraGxProcessNanosTotal();
         const double gxMs = (gxTotal - s_lastGx) / 1e6;
         s_lastGx = gxTotal;
@@ -1253,6 +1259,12 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace, bool atDisplayCo
         const uint32_t frameReads = dvdReads - s_lastDvdReads;
         s_lastDvd = dvdTotal;
         s_lastDvdReads = dvdReads;
+        const uint64_t sdTotal = SdCard::ReadNanosTotal();
+        const uint32_t sdReads = SdCard::ReadCount();
+        const double sdMs = (sdTotal - s_lastSd) / 1e6;
+        const uint32_t frameSdReads = sdReads - s_lastSdReads;
+        s_lastSd = sdTotal;
+        s_lastSdReads = sdReads;
         const Clock::time_point now = Clock::now();
 #if defined(__ANDROID__)
         {
@@ -1276,9 +1288,9 @@ void VI_HLE_PresentFrame(bool presentedXfb, bool paceToRetrace, bool atDisplayCo
             }
             if (frame > 20.0 && frame < 2000.0 && s_logged++ < 30) {
                 RT_LOGF(RT_TAG_VI,
-                        "slow frame %.1f ms: game %.2f (gx %.2f, disc %.2f in %u reads), present %.2f, "
+                        "slow frame %.1f ms: game %.2f (gx %.2f, disc %.2f in %u reads, card %.2f in %u reads), present %.2f, "
                         "end_frame %.2f, pace %.2f\n",
-                        frame, ms(presentStart - s_lastEnd), gxMs, dvdMs, frameReads,
+                        frame, ms(presentStart - s_lastEnd), gxMs, dvdMs, frameReads, sdMs, frameSdReads,
                         ms(endFrameStart - presentStart),
                         ms(paceStart - endFrameStart), ms(now - paceStart));
             }
