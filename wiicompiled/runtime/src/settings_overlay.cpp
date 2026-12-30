@@ -2507,6 +2507,14 @@ void HandleEvents(const AuroraEvent* events) noexcept {
 #else
         // Keys typed into Brawl Online's chat box are not hotkeys.
         if (BrawlOnlineCore::UiBlocksInput() && ev->sdl.type == SDL_EVENT_KEY_DOWN) continue;
+        // A replay's or a watched game's keys (Space pauses and plays), while no menu or prompt has the keyboard. Not
+        // with Ctrl, Alt or the Windows key held: those are the system's (Alt+Space).
+        if (ev->sdl.type == SDL_EVENT_KEY_DOWN && !ev->sdl.key.repeat && !g_rebind.active && !g_topBarVisible &&
+            !g_exitPromptOpen && !wizardWasActive && !FirstTimeSettingsOpen() &&
+            (ev->sdl.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) == 0 &&
+            BrawlOnlineCore::UiPlaybackKey(static_cast<int>(ev->sdl.key.scancode))) {
+            continue;
+        }
 #endif
         // The Mute shortcut (the backslash key by default, right above Enter, a keyboard's START) is no shortcut while
         // the same key plays a button, as Escape below; and it says what it did on screen, in the words of the menu's

@@ -213,6 +213,8 @@ bool CoreSoundStop(uint32_t sound);
 // presented frame, `top` the height the runtime's bar covers; whether the UI has the keyboard.
 void CoreUiDraw(float top);
 bool CoreUiBlocksInput();
+// A key pressed (an SDL_Scancode) while a replay or a watched game plays: Dolphin's replay hotkeys. True: it was one.
+bool CoreUiPlaybackKey(int scancode);
 // At the core's start (CoreStart, core side): the UI's hooks, before the first message.
 void CoreUiStart();
 

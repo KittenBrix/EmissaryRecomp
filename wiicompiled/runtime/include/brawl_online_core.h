@@ -69,6 +69,9 @@ void NoteLocalPads(const void* frame);
 void DrawUi(float top);
 // The UI has the keyboard (the chat box): the game gets no keyboard or controller input meanwhile.
 bool UiBlocksInput();
+// A key pressed (an SDL_Scancode) while a replay or a watched game plays: Space pauses and plays, Left / Right jump
+// 5 s, comma / period step a frame, - / = change the speed, H hides the seek bar, End goes live. True: it was one.
+bool UiPlaybackKey(int scancode);
 
 // Dolphin's controls (brawl_online_bridge.h DolphinControls*): with the core on and the user folder's
 // Config/GCPadNew.ini there, each GameCube port is what Dolphin plugs into it (Dolphin.ini SIDevice0-3):

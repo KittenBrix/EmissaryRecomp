@@ -912,6 +912,7 @@ void DrawUi(float top) {
     if (Enabled()) B::CoreUiDraw(top);
 }
 bool UiBlocksInput() { return Enabled() && B::CoreUiBlocksInput(); }
+bool UiPlaybackKey(int scancode) { return Enabled() && B::CoreUiPlaybackKey(scancode); }
 
 namespace {
 // Loaded on the first read, once the window is there (DInput's keyboard needs its HWND).
