@@ -14,6 +14,9 @@ struct MenuRow {
     std::function<void(int, bool)> setBar;
     bool action = false;    // a button whatever its value says: A runs it, left and right don't change it
     bool centered = false;  // a slider whose middle is its zero (brightness): filled from the middle
+    // More than two values, one of them ON or OFF: always the box with arrows. Without it the row turns into the switch
+    // while its value reads ON or OFF (bug report #1192).
+    bool choice = false;
 };
 
 enum MenuTab { kTabResume, kTabGraphics, kTabAudio, kTabControls, kTabFun, kTabGameplay, kTabCheats, kTabMods,
@@ -207,6 +210,7 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
                         RuntimeConfigFile::SetGpuCompat(Cycle(compat, step, 3));
                         g_menu.restartNeeded = true;
                     }});
+    rows.back().choice = true;
     rows.push_back({"HD texture packs", "OPEN FOLDER", "Put a pack's RSBE01 folder (Dolphin's layout) in here, then restart.",
                     [](int step) { if (step == 0) OpenFolder(RuntimeConfigFile::ApplicationDataDirectory() / "texture_replacements"); }});
 }
@@ -223,6 +227,7 @@ void FunRows(std::vector<MenuRow>& rows) {
              RuntimeConfigFile::SetOutlines(next);
              ApplyOutlineStyle(next);
          }});
+    rows.back().choice = true;
     if (outlines != 0) {
         const int profile = RuntimeConfigFile::Outline3dsProfile();
         rows.push_back({"3DS Outline Profile", aurora_get_outline_3ds_profile_name(profile),
@@ -699,6 +704,7 @@ RowKind KindOf(const MenuRow& row) {
     // A key or button binding: A starts it, left and right have nothing to go through.
     if (row.action || IsActionValue(row.value) || row.label.rfind("Key: ", 0) == 0 || row.label.rfind("Button: ", 0) == 0)
         return RowKind::Action;
+    if (row.choice) return RowKind::Choice;
     if (row.value == "ON" || row.value == "OFF") return RowKind::Toggle;
     return RowKind::Choice;
 }
