@@ -125,6 +125,8 @@ if(BRAWL_ONLINE_ROOT)
         # Emissary's title card (tools/make_emissary_title.py).
         "${MKW_RUNTIME_SOURCE_DIR}/assets/brawl_online/emissary_mask.png"
         "${MKW_RUNTIME_SOURCE_DIR}/assets/brawl_online/emissary_wordmark.png"
+        # The emblem of the splash between two watched games (Dolphin's Sys/Resources has the same file).
+        "${MKW_RUNTIME_SOURCE_DIR}/assets/brawl_online/emissary-emblem.png"
         # Emissary's icon, for the window on Linux (tools/make_emissary_icon.py).
         "${MKW_RUNTIME_SOURCE_DIR}/assets/icon/emissary.png"
         # Locals Mode's room (rendered offline in Blender: the still and the screen's light on it as JPEGs, the

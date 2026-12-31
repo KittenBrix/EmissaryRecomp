@@ -214,6 +214,12 @@ void CoreUiStart() {
     // corner while it waits (tools/make_emissary_title.py, in Sys/Resources).
     hooks.make_image = [](const std::string& path) { return PngImage(path); };
     hooks.card_mark = File::GetSysDirectory() + RESOURCES_DIR DIR_SEP "emissary_mask.png";
+    // The splash between two watched games: the whole emblem, as Dolphin's (the mask alone is black on its dark
+    // purple). A core from before the splash (brawl_online.lock) has no such hook.
+    [](auto& h) {
+        if constexpr (requires { h.splash_mark; })
+            h.splash_mark = File::GetSysDirectory() + RESOURCES_DIR DIR_SEP "emissary-emblem.png";
+    }(hooks);
     hooks.show_messages = [] { return Config::Get(OSD_MESSAGES); };
     // The click that focuses the window does not pause a replay (the overlay's).
     hooks.window_focused = [] { return aurora_window_focused(); };
