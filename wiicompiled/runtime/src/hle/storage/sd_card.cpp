@@ -667,6 +667,13 @@ void ReadAhead(const SdReadAhead::Range& range) {
 #endif
 }
 
+// The card's image: UserData/sd.raw, which the launcher makes a hard link to the card, or the card itself at
+// BRAWL_SD_IMAGE, on a drive without hard links (exFAT: Brawl Online bug report #1208).
+fs::path ImagePath(const fs::path& userData) {
+    const std::string own = EnvUtf8::Get("BRAWL_SD_IMAGE");
+    return own.empty() ? userData / "sd.raw" : FromUtf8(own);
+}
+
 bool OpenLocked() {
     if (g_tried) return g_image != nullptr;
     g_tried = true;
@@ -700,8 +707,8 @@ bool OpenLocked() {
                 return false;
             }
         }
-    } else if (fs::exists(userData / "sd.raw", ec)) {
-        g_imagePath = userData / "sd.raw";
+    } else if (const fs::path image = ImagePath(userData); fs::exists(image, ec)) {
+        g_imagePath = image;
     } else {
         return false;
     }
@@ -903,8 +910,9 @@ std::string PlainImagePath() {
     if (g_tried) return g_image && g_folder.empty() ? Utf8(g_imagePath) : std::string();
     const fs::path userData = RuntimeConfigFile::ApplicationDataDirectory();
     std::error_code ec;
-    if (fs::is_directory(userData / "SD", ec) || !fs::exists(userData / "sd.raw", ec)) return {};
-    return Utf8(userData / "sd.raw");
+    const fs::path image = ImagePath(userData);
+    if (fs::is_directory(userData / "SD", ec) || !fs::exists(image, ec)) return {};
+    return Utf8(image);
 }
 
 void Shutdown() {

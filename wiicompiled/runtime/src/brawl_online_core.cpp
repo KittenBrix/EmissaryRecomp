@@ -424,7 +424,10 @@ void SdCardStamp(const char* card, char* out, size_t size) {
 }
 
 bool BrawlSaveDir(char* out, size_t size) {
-    const std::filesystem::path dir = RuntimeNandPath::DiscoverNandRootPath() / "title" / "00010000" / "52534245" / "data";
+    const std::string own = EnvUtf8::Get("BRAWL_SAVE_DIR");  // (nand_fs.cpp: a drive without links)
+    const std::filesystem::path dir = own.empty()
+        ? RuntimeNandPath::DiscoverNandRootPath() / "title" / "00010000" / "52534245" / "data"
+        : std::filesystem::u8path(own);
     const std::u8string text = dir.generic_u8string();
     if (size == 0 || text.size() >= size) return false;
     std::memcpy(out, text.data(), text.size());
