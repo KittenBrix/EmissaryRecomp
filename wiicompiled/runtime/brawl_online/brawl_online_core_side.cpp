@@ -575,6 +575,12 @@ namespace LoadFastForward {
 // screen stays up until it times out or a button is pressed, and a playback takes no buttons.
 constexpr u64 kCapTicks = 60 * 60'750'000ull;
 constexpr u64 kMakerCapTicks = 120 * 60'750'000ull;  // a snapshot maker: on to its menus and the 2 s there
+// Training Mode's skim to the frame a replay was asked to start at (Brawl Online's Play from here): while the pack
+// keeps "TMSK" at this address, the game runs as fast as it can, as in Brawl Online's Dolphin. A 15 minute match is
+// 54,000 frames, some 400 a second of game time.
+constexpr u32 kSkimFlag = 0x80003EC0;
+constexpr u32 kSkimMagic = 0x544D534B;
+constexpr u64 kSkimCapTicks = 180 * 60'750'000ull;
 
 struct Boot {
     bool on = false;
@@ -583,6 +589,7 @@ struct Boot {
     std::chrono::steady_clock::time_point since;
 };
 Boot s_boot;
+bool s_skimming = false;
 
 bool Allowed() {
     return Config::Get(Config::ONLINE_LOAD_FAST_FORWARD) && !Gprb::Session::IsRunning();
@@ -611,8 +618,16 @@ void OnBoot() {
     B::SetBootFastForward(true, s_boot.until);
 }
 
+void FollowSkim() {
+    const bool skim = ReadBE32(kSkimFlag) == kSkimMagic && Allowed();
+    if (skim == s_skimming) return;
+    s_skimming = skim;
+    B::SetBootFastForward(skim, B::TimeBase() + kSkimCapTicks);
+    INFO_LOG_FMT(BRAWLBACK, "load fast-forward: Training Mode's replay {}", skim ? "skims" : "is there");
+}
+
 void OnLoopTop() {
-    if (!s_boot.on) return;
+    if (!s_boot.on) return FollowSkim();
     if (!Allowed()) return End("a session or setting");
     std::array<char, 64> name{};
     const std::string scene = B::SceneName(name.data(), name.size()) ? name.data() : "";
