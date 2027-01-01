@@ -369,6 +369,12 @@ std::array<s32, PAD_B0XX_INPUT_COUNT> g_b0xxBindings{};
 bool g_b0xxBindingsSet = false;
 // The SOCD state of each port's B0XX keys: advanced by PADRead only (PADPeek evaluates on a copy).
 std::array<PADB0xxSocdState, PAD_CHANMAX> g_b0xxSocd{};
+// PADSetB0xxPort: ports that play the B0XX keys whatever g_keyboardLayout and their own bindings say.
+std::array<std::atomic_bool, PAD_CHANMAX> g_b0xxPort{};
+
+bool keyboard_plays(const u32 port) {
+  return g_keyboardBindings[port].m_mappingsSet || g_b0xxPort[port].load(std::memory_order_relaxed);
+}
 
 s32 b0xx_default_scancode(const int input) {
   const char* name = PADB0xxInputDefaultKeyName(static_cast<PADB0xxInput>(input));
@@ -914,7 +920,8 @@ static u32 read_pads(PADStatus* status, const bool peek) {
   for (uint32_t i = 0; i < PAD_CHANMAX; ++i) {
     memset(&status[i], 0, sizeof(PADStatus));
     auto controller = aurora::input::get_controller_for_player(i);
-    if (controller == nullptr && !g_keyboardBindings[i].m_mappingsSet) {
+    const bool keyboardPort = keyboard_plays(i);
+    if (controller == nullptr && !keyboardPort) {
       status[i].err = PAD_ERR_NO_CONTROLLER;
       if (!peek) {
         g_suppressedButtons[i] = 0;
@@ -925,9 +932,10 @@ static u32 read_pads(PADStatus* status, const bool peek) {
     }
 
     status[i].err = PAD_ERR_NONE;
-    const bool keyboardRead = g_keyboardBindings[i].m_mappingsSet && SDL_GetKeyboardFocus() != nullptr &&
+    const bool keyboardRead = keyboardPort && SDL_GetKeyboardFocus() != nullptr &&
                               !g_blockKeyboard.load(std::memory_order_acquire);
-    const bool b0xxLayout = g_keyboardLayout.load(std::memory_order_relaxed) == PAD_KEYBOARD_LAYOUT_B0XX;
+    const bool b0xxLayout = g_b0xxPort[i].load(std::memory_order_relaxed) ||
+                            g_keyboardLayout.load(std::memory_order_relaxed) == PAD_KEYBOARD_LAYOUT_B0XX;
     if (keyboardRead && b0xxLayout) {
       read_b0xx_keys(i, kbState, numKeys, peek, status[i]);
     } else if (!peek) {
@@ -998,7 +1006,7 @@ static u32 read_pads(PADStatus* status, const bool peek) {
       status[i].triggerRight = static_cast<u8>(std::min(static_cast<int>(status[i].triggerRight) + tr, 255));
     }
 
-    if (controller && !g_keyboardBindings[i].m_mappingsSet) {
+    if (controller && !keyboardPort) {
       EnsureMappingLoaded(controller);
 
       // Wii U Pro Controller raw D-pad fallback. SDL's HIDAPI Wii driver posts
@@ -1581,6 +1589,18 @@ void PADSetKeyboardLayout(const PADKeyboardLayout layout) {
 PADKeyboardLayout PADGetKeyboardLayout() {
   return static_cast<PADKeyboardLayout>(g_keyboardLayout.load(std::memory_order_relaxed));
 }
+
+void PADSetB0xxPort(const u32 port, const BOOL active) {
+  if (port < PAD_CHANMAX) {
+    g_b0xxPort[port].store(active != FALSE, std::memory_order_relaxed);
+  }
+}
+
+BOOL PADIsB0xxPort(const u32 port) {
+  return port < PAD_CHANMAX && g_b0xxPort[port].load(std::memory_order_relaxed) ? TRUE : FALSE;
+}
+
+BOOL PADIsKeyboardPort(const u32 port) { return port < PAD_CHANMAX && keyboard_plays(port) ? TRUE : FALSE; }
 
 void PADSetB0xxKeyBinding(const PADB0xxInput input, const s32 scancode) {
   if (input < 0 || input >= PAD_B0XX_INPUT_COUNT) {

@@ -12,6 +12,7 @@
 #include "sd_card.h"
 #include "game_switch_state.h"
 #include "sd_overlay.h"
+#include "sd_read_ahead.h"
 
 #include "det_clock.h"
 #include "env_utf8.h"
@@ -34,12 +35,15 @@ extern "C" {
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -48,6 +52,7 @@ extern "C" {
 #include <sstream>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -600,6 +605,84 @@ bool ReadBase(uint64_t offset, void* destination, size_t length) {
     return true;
 }
 
+// The game's reads run on the thread every guest thread shares, and the song of a match is read from the card a piece
+// at a time. On Brawl Online bug report #1116 (game folder on a second drive) matches stopped for 170-450 ms at a time
+// while that drive was busy. A worker reads the next megabytes of such a song before the game asks (sd_read_ahead.h) and
+// drops them: Windows and Linux keep what was read in memory, so the game's own read does not wait for the drive.
+std::atomic<uint64_t> g_readNanos{0};
+std::atomic<uint32_t> g_reads{0};
+SdReadAhead::Streams g_streams;
+
+struct ReadAheadJob {
+    fs::path image;
+    std::shared_ptr<const SdOverlay::Overlay> overlay;
+    SdReadAhead::Range range;
+};
+struct ReadAheadQueue {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::deque<ReadAheadJob> jobs;
+    bool started = false;
+};
+
+void ReadAheadWorker(ReadAheadQueue& queue) {
+    std::vector<unsigned char> piece(256 * 1024);
+    uint32_t logged = 0;
+    for (;;) {
+        ReadAheadJob job;
+        {
+            std::unique_lock lock(queue.mutex);
+            queue.wake.wait(lock, [&] { return !queue.jobs.empty(); });
+            job = std::move(queue.jobs.front());
+            queue.jobs.pop_front();
+        }
+        FILE* image = OpenFile(job.image, "rb");
+        if (!image) continue;
+        const auto start = std::chrono::steady_clock::now();
+        const uint64_t end = job.range.offset + job.range.length;
+        for (uint64_t offset = job.range.offset; offset < end;) {
+            const size_t n = static_cast<size_t>(std::min<uint64_t>(piece.size(), end - offset));
+            // (Past the image's end the read is short; a launcher's song there comes from its own file.)
+            if (SeekTo(image, offset)) (void)!std::fread(piece.data(), 1, n, image);
+            if (job.overlay) job.overlay->Apply(offset, piece.data(), n);
+            offset += n;
+        }
+        std::fclose(image);
+        if (logged < 64) {
+            ++logged;
+            const auto took = std::chrono::steady_clock::now() - start;
+            RT_LOGF(RT_TAG_NAND, "[sd] read ahead: %llu KiB at 0x%llX in %lld ms\n",
+                    static_cast<unsigned long long>(job.range.length >> 10),
+                    static_cast<unsigned long long>(job.range.offset),
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(took).count()));
+        }
+    }
+}
+
+void ReadAhead(const SdReadAhead::Range& range) {
+#if !defined(__ANDROID__)
+    static ReadAheadQueue& queue = *new ReadAheadQueue;  // never freed: the worker outlives the statics at exit
+    {
+        std::lock_guard lock(queue.mutex);
+        queue.jobs.push_back({g_imagePath, g_overlay, range});
+        if (!queue.started) {
+            queue.started = true;
+            std::thread([] { ReadAheadWorker(queue); }).detach();
+        }
+    }
+    queue.wake.notify_one();
+#else
+    (void)range;
+#endif
+}
+
+// The card's image: UserData/sd.raw, which the launcher makes a hard link to the card, or the card itself at
+// BRAWL_SD_IMAGE, on a drive without hard links (exFAT: Brawl Online bug report #1208).
+fs::path ImagePath(const fs::path& userData) {
+    const std::string own = EnvUtf8::Get("BRAWL_SD_IMAGE");
+    return own.empty() ? userData / "sd.raw" : FromUtf8(own);
+}
+
 bool OpenLocked() {
     if (g_tried) return g_image != nullptr;
     g_tried = true;
@@ -639,8 +722,8 @@ bool OpenLocked() {
                 return false;
             }
         }
-    } else if (fs::exists(userData / "sd.raw", ec)) {
-        g_imagePath = userData / "sd.raw";
+    } else if (const fs::path image = ImagePath(userData); fs::exists(image, ec)) {
+        g_imagePath = image;
     } else {
         return false;
     }
@@ -711,6 +794,9 @@ bool Present() {
     return open;
 }
 
+uint64_t ReadNanosTotal() { return g_readNanos.load(std::memory_order_relaxed); }
+uint32_t ReadCount() { return g_reads.load(std::memory_order_relaxed); }
+
 uint64_t SizeBytes() {
     std::lock_guard<std::mutex> lock(g_mutex);
     return OpenLocked() ? g_size : 0;
@@ -718,8 +804,21 @@ uint64_t SizeBytes() {
 
 bool Read(uint64_t offset, void* destination, size_t length) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!OpenLocked() || offset > g_size || length > g_size - offset ||
-        !ReadBase(offset, destination, length)) return false;
+    if (!OpenLocked() || offset > g_size || length > g_size - offset) return false;
+    const auto start = std::chrono::steady_clock::now();
+    const bool ok = ReadBase(offset, destination, length);
+    const auto end = std::chrono::steady_clock::now();
+    g_readNanos += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());
+    ++g_reads;
+    if (!ok) return false;
+    if (g_folder.empty()) {
+        const auto ms = [](std::chrono::steady_clock::time_point t) {
+            return static_cast<int64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count());
+        };
+        const SdReadAhead::Range next = g_streams.OnRead(offset, length, g_size, ms(start), ms(end));
+        if (next.length) ReadAhead(next);
+    }
     if (g_volatileWrites && length) {
         const uint64_t end = offset + length;
         for (auto it = g_writeOverlay.lower_bound(offset / kSector);
@@ -776,6 +875,7 @@ bool SwitchImage(const std::string& path, const std::vector<std::pair<uint64_t, 
     g_journal.Close();  // (another card's: its overlay is the list's, and what is written there is dropped)
     g_image = image;
     g_imagePath = next;
+    g_streams = {};
     g_size = g_imageSize = size;
     g_overlay = OverlayFor(path, path);
     if (g_overlay) g_size = g_overlay->CardSize();
@@ -824,10 +924,9 @@ std::string PlainImagePath() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_tried) return g_image && g_folder.empty() ? Utf8(g_imagePath) : std::string();
     std::error_code ec;
-    if (const fs::path named = NamedImage(); !named.empty()) return fs::is_regular_file(named, ec) ? Utf8(named) : std::string();
-    const fs::path userData = RuntimeConfigFile::ApplicationDataDirectory();
-    if (fs::is_directory(userData / "SD", ec) || !fs::exists(userData / "sd.raw", ec)) return {};
-    return Utf8(userData / "sd.raw");
+    const fs::path image = ImagePath(userData);
+    if (fs::is_directory(userData / "SD", ec) || !fs::exists(image, ec)) return {};
+    return Utf8(image);
 }
 
 static void ShutdownImpl() {

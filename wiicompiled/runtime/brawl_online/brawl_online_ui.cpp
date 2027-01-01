@@ -37,6 +37,7 @@
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
+#include "Common/WorkQueueThread.h"
 #include "input_expr.h"
 
 extern "C" uint8_t* aurora_load_png_rgba(const char* path, uint32_t* width, uint32_t* height);
@@ -213,6 +214,12 @@ void CoreUiStart() {
     // corner while it waits (tools/make_emissary_title.py, in Sys/Resources).
     hooks.make_image = [](const std::string& path) { return PngImage(path); };
     hooks.card_mark = File::GetSysDirectory() + RESOURCES_DIR DIR_SEP "emissary_mask.png";
+    // The splash between two watched games: the whole emblem, as Dolphin's (the mask alone is black on its dark
+    // purple). A core from before the splash (brawl_online.lock) has no such hook.
+    [](auto& h) {
+        if constexpr (requires { h.splash_mark; })
+            h.splash_mark = File::GetSysDirectory() + RESOURCES_DIR DIR_SEP "emissary-emblem.png";
+    }(hooks);
     hooks.show_messages = [] { return Config::Get(OSD_MESSAGES); };
     // The click that focuses the window does not pause a replay (the overlay's).
     hooks.window_focused = [] { return aurora_window_focused(); };
@@ -299,6 +306,32 @@ void CoreUiDraw(float top) {
 }
 
 bool CoreUiBlocksInput() { return ChatUI::IsTyping(); }
+
+// Dolphin's replay hotkeys at their defaults (Core/HotkeyManager.cpp, DolphinQt/HotkeyScheduler.cpp): the overlay's
+// tooltips name them ("Pause (Space)", "Go live (End)").
+bool CoreUiPlaybackKey(int scancode) {
+    using Gprb::Session::PlaybackCommand;
+    if (!Gprb::Session::IsPlayback()) return false;
+    PlaybackCommand command;
+    double arg = 0;
+    switch (scancode) {
+    case SDL_SCANCODE_SPACE: command = PlaybackCommand::TogglePause; break;
+    case SDL_SCANCODE_LEFT: command = PlaybackCommand::Jump; arg = -5; break;
+    case SDL_SCANCODE_RIGHT: command = PlaybackCommand::Jump; arg = 5; break;
+    case SDL_SCANCODE_COMMA: command = PlaybackCommand::StepBack; break;
+    case SDL_SCANCODE_PERIOD: command = PlaybackCommand::StepForward; break;
+    case SDL_SCANCODE_MINUS: command = PlaybackCommand::Slower; break;
+    case SDL_SCANCODE_EQUALS: command = PlaybackCommand::Faster; break;
+    case SDL_SCANCODE_END: command = PlaybackCommand::GoLive; break;
+    case SDL_SCANCODE_H: VideoCommon::ReplayOverlayUI::ToggleHidden(); return true;
+    default: return false;
+    }
+    // Not on this thread, which draws: it must never wait on the session's lock (as the overlay's own buttons,
+    // core/ui ReplayOverlayUI.cpp Send). Never joined, for the same reason.
+    static auto* const worker = new Common::AsyncWorkThread("Replay keys");
+    worker->Push([command, arg] { Gprb::Session::PlaybackControl(command, arg); });
+    return true;
+}
 
 }  // namespace BrawlOnlineBridge
 
