@@ -14,6 +14,9 @@ struct MenuRow {
     std::function<void(int, bool)> setBar;
     bool action = false;    // a button whatever its value says: A runs it, left and right don't change it
     bool centered = false;  // a slider whose middle is its zero (brightness): filled from the middle
+    // More than two values, one of them ON or OFF: always the box with arrows. Without it the row turns into the switch
+    // while its value reads ON or OFF (bug report #1192).
+    bool choice = false;
 };
 
 enum MenuTab { kTabResume, kTabGraphics, kTabAudio, kTabControls, kTabFun, kTabGameplay, kTabCheats, kTabMods,
@@ -41,6 +44,10 @@ struct MenuState {
     double escapeAt = 0;
     bool quitArmed = false;
     bool startHeld = false;  // the START held to open the menu is still down: not a press in it
+    // A button or key was just bound (BeginRebind): that press is not also the menu's, until it is let go.
+    bool bound = false;
+    int boundFrames = 0;
+    double boundAt = 0;
     int sliderRow = -1;      // the row whose slider the mouse holds
     std::string flash;  // a line over the footer for a few seconds
     double flashUntil = 0;
@@ -227,6 +234,7 @@ void GraphicsRows(std::vector<MenuRow>& rows) {
         }
     }
 #endif
+    rows.back().choice = true;
     rows.push_back({"HD texture packs", "OPEN FOLDER", "Put a pack's RSBE01 folder (Dolphin's layout) in here, then restart.",
                     [](int step) { if (step == 0) OpenFolder(RuntimeConfigFile::ApplicationDataDirectory() / "texture_replacements"); }});
 }
@@ -243,6 +251,7 @@ void FunRows(std::vector<MenuRow>& rows) {
              RuntimeConfigFile::SetOutlines(next);
              ApplyOutlineStyle(next);
          }});
+    rows.back().choice = true;
     if (outlines != 0) {
         const int profile = RuntimeConfigFile::Outline3dsProfile();
         rows.push_back({"3DS Outline Profile", aurora_get_outline_3ds_profile_name(profile),
@@ -309,6 +318,33 @@ void WiiRemotesRow(std::vector<MenuRow>& rows) {
                     }});
 }
 
+// The keyboard's layout, stock keys or the B0XX layout's own keys (`choose` takes and saves the other one), and with
+// B0XX its keys.
+void KeyboardLayoutRows(std::vector<MenuRow>& rows, bool b0xx, std::function<void(bool)> choose) {
+    rows.push_back({"Keyboard layout", b0xx ? "B0XX" : "STOCK",
+                    b0xx ? "B0XX (Project M): Mod X / Mod Y for the in-between angles, light and mid shield. Mod X + Mod Y "
+                           "turns the C-buttons into the D-pad."
+                         : "One key per button and stick direction. B0XX is the box controller's layout.",
+                    [b0xx, choose](int) { choose(!b0xx); }});
+    if (!b0xx) return;
+    uint32_t b0xxCount = 0;
+    const s32* b0xxKeys = PADGetB0xxKeyBindings(&b0xxCount);
+    for (uint32_t i = 0; i < b0xxCount; ++i) {
+        const auto input = static_cast<PADB0xxInput>(i);
+        rows.push_back({std::string("Key: ") + PADB0xxInputLabel(input), KeyBindingName(b0xxKeys[i]),
+                        "A or Enter, then press a key or click a mouse button. Backspace clears it.", [input](int step) {
+                            if (step == 0) BeginRebind(RebindKind::KeyboardB0xx, static_cast<uint16_t>(input), PADB0xxInputLabel(input));
+                        }});
+    }
+    rows.push_back({"Reset B0XX keys", "RESET", "Back to the B0XX's default keys (b0xx-ahk's).", [](int step) {
+                        if (step != 0) return;
+                        PADResetB0xxKeyBindings();
+                        uint32_t count = 0;
+                        const s32* defaults = PADGetB0xxKeyBindings(&count);
+                        for (uint32_t i = 0; i < count; ++i) WriteB0xxKey(static_cast<PADB0xxInput>(i), defaults[i]);
+                    }, true, -1, {}, true});
+}
+
 void ControlsRows(std::vector<MenuRow>& rows) {
     const uint32_t port = static_cast<uint32_t>(g_controllerPort);
     const char* name = PADGetName(port);
@@ -354,6 +390,13 @@ void ControlsRows(std::vector<MenuRow>& rows) {
     if (dolphinPort) {
         // Dolphin's settings play this port: the runtime's own keys and buttons below would do nothing.
         WiiRemotesRow(rows);
+        // Its keyboard can play the B0XX keys instead of its keys in Dolphin (Config.toml [gc_keyboard] b0xx_port_N).
+        if (BrawlOnlineCore::DolphinKeyboardPort(static_cast<int>(port))) {
+            KeyboardLayoutRows(rows, BrawlOnlineCore::B0xxOnDolphinPort(static_cast<int>(port)), [port](bool b0xx) {
+                BrawlOnlineCore::SetB0xxOnDolphinPort(static_cast<int>(port), b0xx);
+                RuntimeConfigFile::WriteSetting("gc_keyboard", "b0xx_port_" + std::to_string(port + 1), b0xx ? "true" : "false");
+            });
+        }
         return;
     }
 #endif
@@ -379,36 +422,13 @@ void ControlsRows(std::vector<MenuRow>& rows) {
                         PADSerializeMappings();
                     }});
     if (keys != nullptr) {
-        // The keyboard's layout (Config.toml [gc_keyboard] layout): stock keys, or the B0XX layout's own keys.
+        // Config.toml [gc_keyboard] layout, for every port that plays its own keys.
         const bool b0xx = PADGetKeyboardLayout() == PAD_KEYBOARD_LAYOUT_B0XX;
-        rows.push_back({"Keyboard layout", b0xx ? "B0XX" : "STOCK",
-                        b0xx ? "B0XX (Project M): Mod X / Mod Y for the in-between angles, light and mid shield. Mod X + Mod Y "
-                               "turns the C-buttons into the D-pad."
-                             : "One key per button and stick direction. B0XX is the box controller's layout.",
-                        [b0xx](int) {
-                            PADSetKeyboardLayout(b0xx ? PAD_KEYBOARD_LAYOUT_STOCK : PAD_KEYBOARD_LAYOUT_B0XX);
-                            RuntimeConfigFile::WriteSetting("gc_keyboard", "layout",
-                                                            RuntimeConfigFile::FormatString(b0xx ? "stock" : "b0xx"));
-                        }});
-        if (b0xx) {
-            uint32_t b0xxCount = 0;
-            const s32* b0xxKeys = PADGetB0xxKeyBindings(&b0xxCount);
-            for (uint32_t i = 0; i < b0xxCount; ++i) {
-                const auto input = static_cast<PADB0xxInput>(i);
-                rows.push_back({std::string("Key: ") + PADB0xxInputLabel(input), KeyBindingName(b0xxKeys[i]),
-                                "A or Enter, then press a key or click a mouse button. Backspace clears it.", [input](int step) {
-                                    if (step == 0) BeginRebind(RebindKind::KeyboardB0xx, static_cast<uint16_t>(input), PADB0xxInputLabel(input));
-                                }});
-            }
-            rows.push_back({"Reset B0XX keys", "RESET", "Back to the B0XX's default keys (b0xx-ahk's).", [](int step) {
-                                if (step != 0) return;
-                                PADResetB0xxKeyBindings();
-                                uint32_t count = 0;
-                                const s32* defaults = PADGetB0xxKeyBindings(&count);
-                                for (uint32_t i = 0; i < count; ++i) WriteB0xxKey(static_cast<PADB0xxInput>(i), defaults[i]);
-                            }, true, -1, {}, true});
-            return;
-        }
+        KeyboardLayoutRows(rows, b0xx, [](bool on) {
+            PADSetKeyboardLayout(on ? PAD_KEYBOARD_LAYOUT_B0XX : PAD_KEYBOARD_LAYOUT_STOCK);
+            RuntimeConfigFile::WriteSetting("gc_keyboard", "layout", RuntimeConfigFile::FormatString(on ? "b0xx" : "stock"));
+        });
+        if (b0xx) return;
         for (uint32_t i = 0; i < keyCount; ++i) {
             const auto binding = keys[i];
             rows.push_back({std::string("Key: ") + PADGetButtonName(binding.padButton), KeyBindingName(binding.scancode),
@@ -722,6 +742,7 @@ RowKind KindOf(const MenuRow& row) {
     // A key or button binding: A starts it, left and right have nothing to go through.
     if (row.action || IsActionValue(row.value) || row.label.rfind("Key: ", 0) == 0 || row.label.rfind("Button: ", 0) == 0)
         return RowKind::Action;
+    if (row.choice) return RowKind::Choice;
     if (row.value == "ON" || row.value == "OFF") return RowKind::Toggle;
     return RowKind::Choice;
 }
@@ -1102,6 +1123,7 @@ void DrawOptionsMenu() {
         g_menu.inRows = false;
         g_menu.quitArmed = false;
         g_menu.escapeHeld = false;
+        g_menu.bound = false;
         g_menu.dragging = false;
         g_menu.sliderRow = -1;
         // Controllers are still read while the menu is closed, so a button already down when it opens is not a press.
@@ -1135,11 +1157,19 @@ void DrawOptionsMenu() {
         // The game stays visible behind a dark veil, as in its own pause menu.
         c.list->AddRectFilledMultiColor(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(10, 12, 26, 228),
                                         IM_COL32(10, 12, 26, 228), IM_COL32(34, 12, 8, 238), IM_COL32(34, 12, 8, 238));
-        // While a binding waits for its input, and until that input is let go, the menu takes none: the controller is
-        // still read, so a button held through the capture is not a fresh press when it ends.
-        const bool capturing = RebindSettling();
+        const bool capturing = g_rebind.active;
+        // Read while a row waits for a button too, or the button bound counts as pressed once more right after: L and R
+        // changed the tab, B went back, START closed the menu. ImGui may take a key's press a frame or two later, hence
+        // the frames; a trigger that never rests must not stop the menu, hence the second.
         MK::Nav nav = MK::ReadNav();
-        if (capturing) nav = {};
+        if (capturing) {
+            g_menu.bound = true;
+            g_menu.boundFrames = 0;
+            g_menu.boundAt = ImGui::GetTime();
+        } else if (g_menu.bound) {
+            g_menu.bound = ++g_menu.boundFrames <= 3 || (nav.held && ImGui::GetTime() - g_menu.boundAt < 1.0);
+        }
+        if (g_menu.bound) nav = MK::Nav{};
         // Escape opens the menu as it goes down (HandleEvents): that press, and its repeats, are not also Back. ImGui
         // may take the press a frame or two later (its input queue), so it counts as done once ImGui saw it go down
         // and up again (or never saw it within half a second).
@@ -1369,7 +1399,7 @@ void PollMenuButton() {
                (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK) && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START));
         start = start || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START);
     }
-    const bool blocked = OnlineMenu::IsOpen() || StartupScreenVisible();
+    const bool blocked = OnlineMenu::IsOpen() || StartupScreenVisible() || g_rebind.active || g_menu.bound;
     if (down && !wasDown && !blocked) {
         SetTopBarVisible(!g_topBarVisible);
         g_menu.startHeld = g_topBarVisible && start;  // Back+Start's START is not also a press in the menu

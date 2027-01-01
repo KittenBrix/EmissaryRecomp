@@ -374,6 +374,34 @@ char *SDL_SYS_GetCurrentDirectory(void)
 #define DETACH_KERNEL_DRIVER
 #endif]==])
 
+  # GameCube adapter: its controllers keep the port of the socket they are in, as in Dolphin.
+  #
+  # The adapter's driver gives each controller its socket's player index, but the XInput driver gives its own (XInput
+  # pad 0: index 0), and SDL moves whoever holds an index to a free one when a driver hands it out again. XInput pads
+  # are found after the adapter, so with any XInput pad there (a real one, or a virtual one from a remapping program)
+  # the controller in socket 1 became port 2 (Brawl Online bug report #1130: port 2 was set to a standard controller in
+  # Dolphin's Controllers, so the GameCube controller did nothing). Another controller now takes a free port instead.
+  _aurora_sdl3_replace("${sdl_source_dir}/src/joystick/SDL_joystick.c" "GameCube adapter: a socket's port is its own"
+[==[    if (player_index >= 0) {
+        SDL_SetJoystickIDForPlayerIndex(player_index, instance_id);
+    }
+
+    SDL_UpdateJoystickNameForID(instance_id);
+]==]
+[==[    if (player_index >= 0) {
+        /* WiiCompiled: a GameCube adapter's controller keeps its socket's index, AuroraSDL3Patches.cmake */
+        const SDL_JoystickID holder = SDL_GetJoystickIDForPlayerIndex(player_index);
+        if (holder != 0 && holder != instance_id &&
+            SDL_GetJoystickVendorForID(holder) == 0x057e && SDL_GetJoystickProductForID(holder) == 0x0337 &&
+            !(SDL_GetJoystickVendorForID(instance_id) == 0x057e && SDL_GetJoystickProductForID(instance_id) == 0x0337)) {
+            player_index = SDL_FindFreePlayerIndex();
+        }
+        SDL_SetJoystickIDForPlayerIndex(player_index, instance_id);
+    }
+
+    SDL_UpdateJoystickNameForID(instance_id);
+]==])
+
   # GameCube adapter (WUP-028, and adapters in its Wii U mode): every stick and trigger byte as the controller sent it.
   # SDL stretched each axis from the range it had seen (at first 128 +-88) to the whole Sint16 range, so a byte of
   # 128+80 read as 128+116, and aurora's dead zone then took out everything under about 21 on each axis: a box

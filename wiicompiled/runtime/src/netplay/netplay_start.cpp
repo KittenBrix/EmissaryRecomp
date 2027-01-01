@@ -5,6 +5,7 @@
 #include "runtime_config.h"
 #include "runtime_log.h"
 #include "platform/host_platform.h"
+#include "netplay/session_save.h"
 
 #include <cerrno>
 #include <climits>
@@ -180,6 +181,10 @@ bool Restart(const NetplayLobby::Plan& plan) {
         return false;
     }
     for (const auto& [path, bytes] : plan.nandFiles) {
+        if (!NetplaySave::IsSaveFile(path)) {  // the lobby takes no other from a host
+            RT_LOGF(RT_TAG_RUNTIME, "netplay: the session's save has a file that is not a save file\n");
+            return false;
+        }
         const auto target = SessionNand() / std::filesystem::u8path(path);
         std::filesystem::create_directories(target.parent_path(), ec);
         if (ec) {
@@ -203,7 +208,7 @@ bool Restart(const NetplayLobby::Plan& plan) {
     session << "delay=" << plan.inputDelay << "\n";
     session << "host=" << plan.host << "\n";
     for (const auto& name : plan.names) {
-        session << "name=" << name << "\n";
+        session << "name=" << NetplaySave::OneLine(name) << "\n";
     }
     session.close();
     if (!session) {

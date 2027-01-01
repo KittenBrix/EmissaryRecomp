@@ -69,6 +69,9 @@ void NoteLocalPads(const void* frame);
 void DrawUi(float top);
 // The UI has the keyboard (the chat box): the game gets no keyboard or controller input meanwhile.
 bool UiBlocksInput();
+// A key pressed (an SDL_Scancode) while a replay or a watched game plays: Space pauses and plays, Left / Right jump
+// 5 s, comma / period step a frame, - / = change the speed, H hides the seek bar, End goes live. True: it was one.
+bool UiPlaybackKey(int scancode);
 
 // Dolphin's controls (brawl_online_bridge.h DolphinControls*): with the core on and the user folder's
 // Config/GCPadNew.ini there, each GameCube port is what Dolphin plugs into it (Dolphin.ini SIDevice0-3):
@@ -77,6 +80,13 @@ bool UiBlocksInput();
 // `statuses`: the four ports as aurora's PADRead and the runtime's bindings left them. The game's thread. `peek`: a
 // look between the game's reads (input suggestions: Dolphin's input channel for them, nothing loaded again).
 void ApplyDolphinControls(PADStatus* statuses, bool peek = false);
+// A port Dolphin's settings give the keyboard can play the B0XX keys (pad_b0xx.h) instead of its keys in Dolphin: the
+// player's choice per port (Config.toml [gc_keyboard] b0xx_port_1-4). While B0XX plays a port, Dolphin's keyboard and
+// mouse bindings rest on every other, so one key never plays two players (bug report #1136).
+void SetB0xxOnDolphinPort(int port, bool on);
+bool B0xxOnDolphinPort(int port);
+// Dolphin's settings play this port with the keyboard and mouse.
+bool DolphinKeyboardPort(int port);
 // A port Dolphin's controls drive: its Rumble/Motor takes the game's motor command (true: done).
 bool DolphinControlsRumble(int32_t chan, bool on);
 // A replay or a spectated game is armed or plays (the core's Gprb::Session::IsPlayback): nobody plays here.

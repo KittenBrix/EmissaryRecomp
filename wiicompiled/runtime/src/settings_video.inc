@@ -191,6 +191,7 @@ void AntiAliasingRow(std::vector<MenuRow>& rows) {
                     "Reduces the amount of aliasing caused by rasterizing 3D graphics, resulting in smoother edges on "
                     "objects. Increases GPU load.",
                     [msaa](int step) { SetMsaa(kMsaaChoices[static_cast<size_t>(Cycle(msaa, step, static_cast<int>(kMsaaChoices.size())))]); }});
+    rows.back().choice = true;
 }
 
 void AnisotropyRow(std::vector<MenuRow>& rows) {
@@ -222,6 +223,7 @@ void VSyncRow(std::vector<MenuRow>& rows) {
                             SetVSync(next == 1);
                         }
                     }});
+    rows.back().choice = true;
 }
 
 // The CRT filter and, in Locals Mode, its Crowd Volume: first on the FUN tab.
@@ -237,6 +239,7 @@ void CrtRows(std::vector<MenuRow>& rows) {
                         ApplyPictureAdjustments();
                         RuntimeConfigFile::SetCrt(g_crt);
                     }});
+    rows.back().choice = true;
     if (g_crt == 3) {
         rows.push_back({"Crowd Volume", std::to_string(g_crowdVolumePercent) + "%", "Left and right change it.", [](int step) {
                             if (step == 0) return;

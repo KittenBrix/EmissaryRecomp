@@ -213,6 +213,8 @@ bool CoreSoundStop(uint32_t sound);
 // presented frame, `top` the height the runtime's bar covers; whether the UI has the keyboard.
 void CoreUiDraw(float top);
 bool CoreUiBlocksInput();
+// A key pressed (an SDL_Scancode) while a replay or a watched game plays: Dolphin's replay hotkeys. True: it was one.
+bool CoreUiPlaybackKey(int scancode);
 // At the core's start (CoreStart, core side): the UI's hooks, before the first message.
 void CoreUiStart();
 
@@ -235,6 +237,10 @@ void DolphinControlsRumble(int port, double strength);
 // The chat box has the keyboard: Dolphin's keyboard and mouse inputs read 0 meanwhile (Dolphin's own
 // ciface::Core::SetKeyboardMouseBlocked, which OnlineChatUI's hook sets in Dolphin), controllers play on.
 void DolphinControlsBlockKeyboardMouse(bool blocked);
+// The runtime's B0XX keys play a port: Dolphin's keyboard and mouse inputs read 0 too, whatever the chat box does.
+void DolphinControlsRestKeyboardMouse(bool rest);
+// The port is a standard controller whose device is the keyboard and mouse.
+bool DolphinControlsKeyboardPort(int port);
 // Dolphin's controls name this keyboard key (Dolphin's name, "ESCAPE") in a binding: it plays the game.
 bool DolphinControlsUseKey(const char* key);
 // The port's device line ("SDL/0/Nintendo Switch Pro Controller"), empty when Dolphin's controls are off.
