@@ -1801,6 +1801,9 @@ bool begin_frame_impl(bool pumpEvents, ImGuiFramePolicy imguiPolicy, bool* imgui
   } else if (window::is_paused()) {
     return false;
   }
+  if (gfx::take_look_change()) {
+    gfx::prewarm_for_sample_count(gpu::g_graphicsConfig.msaaSamples);
+  }
 
   return begin_frame_render_state_impl(imguiPolicy, imguiNewFrameOwed);
 #else

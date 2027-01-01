@@ -217,10 +217,12 @@ bool adapter_integrated() noexcept;
 const char* backend_name() noexcept;
 
 bool initialize(AuroraBackend backend);
-// Vulkan: writes the pipeline cache's data to UserData/Cache/vulkan_pipeline_cache.bin when it grew since the last
+// Vulkan: writes the pipeline cache's data to UserData/Cache/vulkan_pipeline_cache_<vendor>_<device>.bin when it grew since the last
 // save (gpu.cpp, "the Vulkan pipeline cache file"). Any thread but while the device is made or let go; false: nothing
 // written (another backend, no new pipelines, a lost device, a failed write).
 bool save_pipeline_cache() noexcept;
+// Waits for a save under way on another thread.
+void finish_pipeline_cache_save() noexcept;
 // ---- a lost device ----
 // A device the driver has taken away (VK_ERROR_DEVICE_LOST, DXGI_ERROR_DEVICE_REMOVED: a driver reset, a GPU fault, a
 // crash in the driver or in something hooked into it). Noted by whichever thread sees it first; the game thread then

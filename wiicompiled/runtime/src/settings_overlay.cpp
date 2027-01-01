@@ -2418,6 +2418,8 @@ void ApplyInputBlockState() {
 }
 } // namespace
 
+void ApplySavedCharacterLooks() noexcept { ApplyCharacterLooks(); }
+
 void InitializeRuntimeSettings() noexcept {
     PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);
     InputBindings::Reload();

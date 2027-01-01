@@ -1974,9 +1974,11 @@ static void log_foreign_modules(const char* when) noexcept {
 
 // ---- the Vulkan pipeline cache file ----
 
-// SDL_GPU's Vulkan pipelines go through a VkPipelineCache seeded from UserData/Cache/vulkan_pipeline_cache.bin
+// SDL_GPU's Vulkan pipelines go through a VkPipelineCache seeded from
+// UserData/Cache/vulkan_pipeline_cache_<vendor>_<device>.bin, a file for each GPU
 // (AuroraSDL3Patches.cmake, "Vulkan pipeline cache"), and its data is saved there again as pipelines are built
-// (gfx/pipeline_cache.cpp: the cache writer thread, once enough new ones are built and the build queue is empty, and at the end).
+// (gfx/pipeline_cache.cpp: the cache writer thread, once enough new ones are built and the build queue is empty, now and
+// then during a long queue, and at the end: aurora_save_pipeline_cache when the window closes).
 // Without it a start was quick only while the driver's own disk cache still held this game's pipelines: on Brawl
 // Online bug report #646 (Ubuntu, NVIDIA RTX A5000) every start built its ~3,900 cached pipelines at 60-120 ms each.
 // No Vulkan headers here (see VK_EXT_device_fault): the cache is a non-dispatchable handle, a pointer on 64-bit.
@@ -1990,6 +1992,7 @@ struct VulkanPipelineCacheFile {
   PFN_GetPipelineCacheData get = nullptr;
   std::string path;
   size_t savedBytes = 0;
+  size_t limit = 0;  // a larger file would not be read again: not written
 };
 std::mutex g_vkPipelineCacheMutex;
 VulkanPipelineCacheFile g_vkPipelineCache;
@@ -2016,8 +2019,17 @@ static void read_vulkan_pipeline_cache(SDL_PropertiesID props) {
     Log.warn("Vulkan pipeline cache: none ({})", status);
     return;
   }
+  std::string path = SDL_GetStringProperty(props, "WiiCompiled.vulkan.pipeline_cache_path", g_vkPipelineCachePath.c_str());
+  if (SDL_GetBooleanProperty(props, "WiiCompiled.vulkan.pipeline_cache_older_file", false)) {
+    // This GPU's file from before each GPU had its own: it takes the new name.
+    std::error_code error;
+    std::filesystem::rename(fs_path_from_string(g_vkPipelineCachePath), fs_path_from_string(path), error);
+    if (error) {
+      Log.warn("Vulkan pipeline cache: could not rename {}: {}", g_vkPipelineCachePath, error.message());
+    }
+  }
   if (loaded > 0) {
-    Log.info("Vulkan pipeline cache: {:.1f} MiB from {}", loaded / 1048576.0, g_vkPipelineCachePath);
+    Log.info("Vulkan pipeline cache: {:.1f} MiB from {}", loaded / 1048576.0, path);
   } else {
     Log.info("Vulkan pipeline cache: starts empty ({})", status);
   }
@@ -2034,10 +2046,14 @@ static void read_vulkan_pipeline_cache(SDL_PropertiesID props) {
       .device = device,
       .cache = cache,
       .get = reinterpret_cast<PFN_GetPipelineCacheData>(getDeviceProc(device, "vkGetPipelineCacheData")),
-      .path = g_vkPipelineCachePath,
+      .path = std::move(path),
       .savedBytes = loaded,
+      .limit = static_cast<size_t>(
+          std::max<Sint64>(SDL_GetNumberProperty(props, "WiiCompiled.vulkan.pipeline_cache_limit", 0), 0)),
   };
 }
+
+void finish_pipeline_cache_save() noexcept { std::lock_guard lock{g_vkPipelineCacheMutex}; }
 
 bool save_pipeline_cache() noexcept {
   std::lock_guard lock{g_vkPipelineCacheMutex};
@@ -2048,6 +2064,12 @@ bool save_pipeline_cache() noexcept {
   const auto started = std::chrono::steady_clock::now();
   size_t size = 0;
   if (cache.get(cache.device, cache.cache, &size, nullptr) != VkSuccess || size == 0 || size == cache.savedBytes) {
+    return false;
+  }
+  if (cache.limit != 0 && size > cache.limit) {
+    Log.warn("Vulkan pipeline cache: not saved, {:.1f} MiB is over the limit of {} MiB", size / 1048576.0,
+             cache.limit >> 20);
+    cache.savedBytes = size;  // said once per size
     return false;
   }
   constexpr size_t HeaderSize = 24;  // "WCVKPC1\0", CRC-32 of the data, 4 zero bytes, the data's size (64 bits)
@@ -2187,6 +2209,8 @@ bool initialize(AuroraBackend auroraBackend) {
                           SDL_GPUTextureSupportsFormat(g_device, SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM,
                                                        SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
   const auto size = window::get_window_size();
+  // The saved outlines, set before the start (aurora.h): the boot prewarm builds for the depth format they draw with.
+  gfx::outline::apply_pending_style();
   g_graphicsConfig = GraphicsConfig{
       .surfaceFormat = SDL_GetGPUSwapchainTextureFormat(g_device, g_window),
       .surfaceWidth = size.native_fb_width,

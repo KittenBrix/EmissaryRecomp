@@ -2650,8 +2650,12 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed) S
   # made (no hint or an empty one: no cache, as before), and saves the cache's data into it itself
   # (vkGetPipelineCacheData through the handle in "WiiCompiled.vulkan.pipeline_cache"). The file is a 24-byte header
   # (magic "WCVKPC1", CRC-32 of the data, its size) and the driver's data; data from another GPU or driver version
-  # (its Vulkan header names the vendor, device and pipelineCacheUUID), a torn or damaged file, or one over 512 MiB
-  # is left out and the cache starts empty. "WiiCompiled.vulkan.pipeline_cache_loaded" is the bytes it started from,
+  # (its Vulkan header names the vendor, device and pipelineCacheUUID), a torn or damaged file, or one over
+  # 1.5 GiB (512 MiB on Android) is left out and the cache starts empty. The file is the hint's name with the GPU's
+  # vendor and device ids, "WiiCompiled.vulkan.pipeline_cache_path": with one file for all, a laptop that started once
+  # on its other GPU had lost the first one's pipelines (Brawl Online bug report #1248), and Intel's driver needs over
+  # 70 KB a pipeline, 542 MiB for 7,400, which was written at every start and never read. A file without ids, of an
+  # older version, is read when the GPU has none of its own; "..._older_file" says it is this GPU's, to be renamed. "WiiCompiled.vulkan.pipeline_cache_loaded" is the bytes it started from,
   # "WiiCompiled.vulkan.pipeline_cache_status" why it started empty.
   _aurora_sdl3_replace("${_vk}" "Vulkan pipeline cache (renderer field)"
 [==[    VkPhysicalDeviceDriverPropertiesKHR physicalDeviceDriverProperties;
@@ -2660,6 +2664,64 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed) S
 [==[    VkPhysicalDeviceDriverPropertiesKHR physicalDeviceDriverProperties;
     VkDevice logicalDevice;
     VkPipelineCache wiiPipelineCache; /* WiiCompiled: AuroraSDL3Patches.cmake, Vulkan pipeline cache */
+]==])
+  # A tree patched before the cache was one file per GPU (bug report #1248): its text is brought up to the patch's below.
+  _aurora_sdl3_update("${_vk}" "Vulkan pipeline cache (a file per GPU, 1 of 4)"
+[==[            size_t fileSize = 0;
+            Uint8 *file = (Uint8 *)SDL_LoadFile(cachePath, &fileSize);
+            const Uint8 *seed = NULL;
+            size_t seedSize = 0;
+            const char *status = "loaded";
+            const VkPhysicalDeviceProperties *gpu = &renderer->physicalDeviceProperties.properties;
+]==]
+[==[            const VkPhysicalDeviceProperties *gpu = &renderer->physicalDeviceProperties.properties;
+#ifdef SDL_PLATFORM_ANDROID
+            const Uint64 maxSize = (Uint64)512 << 20;
+#else
+            const Uint64 maxSize = (Uint64)1536 << 20;
+#endif
+            /* "<name>_<vendor>_<device>.bin": a PC with two GPUs keeps both. A file of an older version has no ids. */
+            char *ownPath = NULL;
+            const size_t pathLength = SDL_strlen(cachePath);
+            const int stem = (int)(pathLength > 4 && SDL_strcmp(cachePath + pathLength - 4, ".bin") == 0 ? pathLength - 4 : pathLength);
+            if (SDL_asprintf(&ownPath, "%.*s_%04x_%04x.bin", stem, cachePath, (unsigned)gpu->vendorID, (unsigned)gpu->deviceID) < 0) {
+                ownPath = NULL;
+            }
+            size_t fileSize = 0;
+            Uint8 *file = ownPath != NULL ? (Uint8 *)SDL_LoadFile(ownPath, &fileSize) : NULL;
+            bool olderFile = false;
+            if (file == NULL) {
+                file = (Uint8 *)SDL_LoadFile(cachePath, &fileSize);
+                olderFile = file != NULL;
+            }
+            bool olderFileIsOurs = false;
+            const Uint8 *seed = NULL;
+            size_t seedSize = 0;
+            const char *status = "loaded";
+]==])
+  _aurora_sdl3_update("${_vk}" "Vulkan pipeline cache (a file per GPU, 2 of 4)"
+[==[                } else if (size > ((Uint64)512 << 20)) {
+                    status = "over 512 MiB";
+]==]
+[==[                } else if (size > maxSize) {
+                    status = "over the size limit";
+]==])
+  _aurora_sdl3_update("${_vk}" "Vulkan pipeline cache (a file per GPU, 3 of 4)"
+[==[                    SDL_memcpy(header, file + 24, sizeof(header));
+                    if (header[0] < 32]==]
+[==[                    SDL_memcpy(header, file + 24, sizeof(header));
+                    olderFileIsOurs = olderFile && header[2] == gpu->vendorID && header[3] == gpu->deviceID;
+                    if (header[0] < 32]==])
+  _aurora_sdl3_update("${_vk}" "Vulkan pipeline cache (a file per GPU, 4 of 4)"
+[==[            SDL_free(file);
+            SDL_SetPointerProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache",
+]==]
+[==[            SDL_free(file);
+            SDL_SetStringProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache_path", ownPath != NULL ? ownPath : cachePath);
+            SDL_SetBooleanProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache_older_file", olderFileIsOurs && ownPath != NULL);
+            SDL_SetNumberProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache_limit", (Sint64)maxSize);
+            SDL_free(ownPath);
+            SDL_SetPointerProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache",
 ]==])
   _aurora_sdl3_replace("${_vk}" "Vulkan pipeline cache (create)"
 [==[    // FIXME: just move this into this function
@@ -2671,12 +2733,30 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed) S
     {
         const char *cachePath = SDL_GetHint("WiiCompiled.vulkan.pipeline_cache_file");
         if (cachePath != NULL && cachePath[0] != '\0') {
+            const VkPhysicalDeviceProperties *gpu = &renderer->physicalDeviceProperties.properties;
+#ifdef SDL_PLATFORM_ANDROID
+            const Uint64 maxSize = (Uint64)512 << 20;
+#else
+            const Uint64 maxSize = (Uint64)1536 << 20;
+#endif
+            /* "<name>_<vendor>_<device>.bin": a PC with two GPUs keeps both. A file of an older version has no ids. */
+            char *ownPath = NULL;
+            const size_t pathLength = SDL_strlen(cachePath);
+            const int stem = (int)(pathLength > 4 && SDL_strcmp(cachePath + pathLength - 4, ".bin") == 0 ? pathLength - 4 : pathLength);
+            if (SDL_asprintf(&ownPath, "%.*s_%04x_%04x.bin", stem, cachePath, (unsigned)gpu->vendorID, (unsigned)gpu->deviceID) < 0) {
+                ownPath = NULL;
+            }
             size_t fileSize = 0;
-            Uint8 *file = (Uint8 *)SDL_LoadFile(cachePath, &fileSize);
+            Uint8 *file = ownPath != NULL ? (Uint8 *)SDL_LoadFile(ownPath, &fileSize) : NULL;
+            bool olderFile = false;
+            if (file == NULL) {
+                file = (Uint8 *)SDL_LoadFile(cachePath, &fileSize);
+                olderFile = file != NULL;
+            }
+            bool olderFileIsOurs = false;
             const Uint8 *seed = NULL;
             size_t seedSize = 0;
             const char *status = "loaded";
-            const VkPhysicalDeviceProperties *gpu = &renderer->physicalDeviceProperties.properties;
             if (file == NULL) {
                 status = "no file yet";
             } else if (fileSize < 24 || SDL_memcmp(file, "WCVKPC1", 8) != 0) {
@@ -2688,14 +2768,15 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed) S
                 SDL_memcpy(&size, file + 16, 8);
                 if (size != fileSize - 24) {
                     status = "torn file (size)";
-                } else if (size > ((Uint64)512 << 20)) {
-                    status = "over 512 MiB";
+                } else if (size > maxSize) {
+                    status = "over the size limit";
                 } else if (SDL_crc32(0, file + 24, (size_t)size) != crc) {
                     status = "damaged file (CRC)";
                 } else if (size < 32) {
                     status = "no Vulkan header";
                 } else {
                     SDL_memcpy(header, file + 24, sizeof(header));
+                    olderFileIsOurs = olderFile && header[2] == gpu->vendorID && header[3] == gpu->deviceID;
                     if (header[0] < 32 || header[0] > size || header[1] != VK_PIPELINE_CACHE_HEADER_VERSION_ONE) {
                         status = "unknown Vulkan header";
                     } else if (header[2] != gpu->vendorID || header[3] != gpu->deviceID ||
@@ -2727,6 +2808,10 @@ static void HIDAPI_SetupDeviceDriver(SDL_HIDAPI_Device *device, bool *removed) S
                 renderer->wiiPipelineCache = VK_NULL_HANDLE;
             }
             SDL_free(file);
+            SDL_SetStringProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache_path", ownPath != NULL ? ownPath : cachePath);
+            SDL_SetBooleanProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache_older_file", olderFileIsOurs && ownPath != NULL);
+            SDL_SetNumberProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache_limit", (Sint64)maxSize);
+            SDL_free(ownPath);
             SDL_SetPointerProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache",
                                    (void *)renderer->wiiPipelineCache);
             SDL_SetNumberProperty(renderer->props, "WiiCompiled.vulkan.pipeline_cache_loaded", (Sint64)seedSize);

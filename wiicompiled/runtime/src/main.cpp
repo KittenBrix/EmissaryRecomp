@@ -1823,6 +1823,7 @@ int RuntimeMain(int argc, char** argv) {
 #endif
 
 
+        settings_overlay::ApplySavedCharacterLooks();
         const AuroraInfo auroraInfo = aurora_initialize(0, nullptr, &auroraConfig);
         if (auroraInfo.initializationStatus == AURORA_INITIALIZATION_GRAPHICS_UNAVAILABLE) {
             // No graphics API it draws with started (each one's reason is in the [aurora::gpu] lines above): the GPU or

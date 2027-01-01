@@ -6,6 +6,8 @@
 namespace settings_overlay {
 // Apply persistent controller settings once Aurora has discovered host devices.
 void InitializeRuntimeSettings() noexcept;
+// The saved outlines and Shading, before aurora_initialize: its boot prewarm builds the pipelines these draw with.
+void ApplySavedCharacterLooks() noexcept;
 // Draw the F10 settings bar before each Aurora present.
 void HandleEvents(const AuroraEvent* events) noexcept;
 void Draw() noexcept;
