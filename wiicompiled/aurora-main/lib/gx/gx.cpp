@@ -1408,6 +1408,16 @@ void resolve_sampled_textures(const ShaderInfo& info) noexcept {
     clear_static_texture_cache_entries();
     invalidate_static_texture_cache();
   }
+  static gpu::FailedUploadWatch failedUploads;
+  static u32 failedUploadsFrame = UINT32_MAX;  // looked at once a frame: this runs for every draw
+  if (const u32 frame = gfx::current_frame();
+      failedUploadsFrame != frame && (failedUploadsFrame = frame, failedUploads.take("the game's textures"))) {
+    // Any of them may have been in a failed upload, and each is kept until the game changes it: made again from the
+    // game's memory as they are drawn. On a 3 GB iPad 9 they showed ImGui's font atlas in matches.
+    gfx::texture_replacement::drop_uploaded();
+    clear_static_texture_cache_entries();
+    invalidate_static_texture_cache();
+  }
   struct MarkerCheck {
     const ShaderInfo& info;
     ~MarkerCheck() {

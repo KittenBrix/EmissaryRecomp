@@ -403,6 +403,12 @@ void new_frame(const AuroraWindowSize& size) noexcept {
       }
       g_scale = size.scale;
     }
+    if (static gpu::FailedUploadWatch failedUploads; failedUploads.take("the menus' textures")) {
+      recreate_device_objects();  // the font atlas
+      for (auto& entry : g_gpuTextures) {
+        entry->texture = make_gpu_texture(*entry);
+      }
+    }
     ImGui_ImplSDLGPU3_NewFrame();
   }
   ImGui_ImplSDL3_NewFrame();

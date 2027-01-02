@@ -30,6 +30,13 @@
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_vulkan.h>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -671,10 +678,63 @@ void write_buffer(const BufferObject& dst, uint32_t offset, const void* data, ui
   enc.submit();
 }
 
+#if defined(__APPLE__)
+constexpr const char* kFailedCommandBuffers = "WiiCompiled.metal.failed_command_buffers";  // AuroraSDL3Patches.cmake
+static std::atomic<uint64_t> g_testLostUploads{0};
+
+uint64_t failed_command_buffers() noexcept {
+  return static_cast<uint64_t>(SDL_GetNumberProperty(SDL_GetGlobalProperties(), kFailedCommandBuffers, 0)) +
+         g_testLostUploads.load(std::memory_order_relaxed);
+}
+
+// Test hook: AURORA_TEST_LOSE_UPLOADS=N loses every Nth texture upload, as a command buffer iOS fails for want of
+// memory does: the texture keeps what its memory held, and failed_command_buffers counts it. The first
+// AURORA_TEST_LOSE_UPLOADS_TIMES (default 50) only.
+static bool test_lose_upload() {
+  static const auto number = [](const char* name, uint64_t otherwise) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::strtoull(value, nullptr, 10) : otherwise;
+  };
+  static const uint64_t every = number("AURORA_TEST_LOSE_UPLOADS", 0);
+  static const uint64_t times = number("AURORA_TEST_LOSE_UPLOADS_TIMES", 50);
+  static std::atomic<uint64_t> uploads{0};
+  if (every == 0 || g_testLostUploads.load(std::memory_order_relaxed) >= times ||
+      (uploads.fetch_add(1, std::memory_order_relaxed) + 1) % every != 0) {
+    return false;
+  }
+  g_testLostUploads.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+#else
+uint64_t failed_command_buffers() noexcept { return 0; }
+static bool test_lose_upload() { return false; }
+#endif
+
+bool FailedUploadWatch::take(const char* who) noexcept {
+  const uint64_t failed = failed_command_buffers();
+  if (failed == seen) {
+    return false;
+  }
+  const uint64_t now = SDL_GetTicks();
+  if (now - lastTicks < waitMs) {
+    return false;
+  }
+  waitMs = waitMs == 0 || now - lastTicks > 5000 ? 100 : std::min<uint64_t>(waitMs * 2, 2000);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  Log.warn("{} GPU command buffers failed ({} MB left for the app): {} made again", failed - seen,
+           os_proc_available_memory() / (1024 * 1024), who);
+#else
+  Log.warn("{} GPU command buffers failed: {} made again", failed - seen, who);
+#endif
+  seen = failed;
+  lastTicks = now;
+  return true;
+}
+
 void write_texture(const TextureObject& dst, uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t mip,
                    uint32_t layer, const void* data, uint32_t bytesPerRow, uint32_t rowsPerLayer) {
   const uint32_t size = bytesPerRow * rowsPerLayer;
-  if (size == 0) {
+  if (size == 0 || test_lose_upload()) {
     return;
   }
   auto staging = create_transfer_buffer(true, size);
