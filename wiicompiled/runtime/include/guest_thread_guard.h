@@ -3,6 +3,7 @@
 #include "runtime_log.h"
 
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 
 // A guard for runtime state that only the guest CPU's host thread touches, in place of a std::mutex no other thread
@@ -31,9 +32,22 @@ public:
     }
     void unlock() noexcept {}
 
+    // The embedded (iOS) engine runs one game after another in its process, each on a thread of its own: from here on
+    // the next thread to take a guard owns it, and the last game's stays the stranger. Costs lock() nothing: a new
+    // game's thread takes the cold path once per guard.
+    static void NewSession() noexcept { s_session.fetch_add(1, std::memory_order_relaxed); }
+    // Whether another thread than its owner took it (the tests').
+    bool Reported() const noexcept { return m_reported.load(std::memory_order_relaxed); }
+
 private:
     // Owns an unowned guard; on another thread, reports it once.
     __attribute__((noinline, cold)) void Claim() noexcept {
+        const uint32_t session = s_session.load(std::memory_order_relaxed);
+        if (m_session.exchange(session, std::memory_order_relaxed) != session) {
+            m_reported.store(false, std::memory_order_relaxed);
+            m_owner.store(&t_tag, std::memory_order_relaxed);
+            return;
+        }
         const void* unowned = nullptr;
         if (m_owner.compare_exchange_strong(unowned, &t_tag, std::memory_order_relaxed)) {
             return;
@@ -45,7 +59,9 @@ private:
     }
 
     static inline thread_local char t_tag = 0;  // its address identifies the thread
+    static inline std::atomic<uint32_t> s_session{0};
     const char* m_name;
     std::atomic<const void*> m_owner{nullptr};
     std::atomic<bool> m_reported{false};
+    std::atomic<uint32_t> m_session{0};  // the one m_owner took it in
 };

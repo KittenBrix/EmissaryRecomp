@@ -821,6 +821,17 @@ if(MKW_BUILD_INTERPRETER_TESTS)
         add_test(NAME mkw_jit_core_tests COMMAND mkw_jit_core_tests)
     endif()
 
+    # A second game in one process (the iOS app): the network HLE's store and the guest thread's guards start over.
+    if(NOT WIN32)
+        add_executable(mkw_new_session_tests tests/new_session_tests.cpp
+            src/hle/net/network_core.cpp src/hle/net/network_socket.cpp)
+        mkw_configure_interpreter_test(mkw_new_session_tests)
+        target_include_directories(mkw_new_session_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
+        target_link_libraries(mkw_new_session_tests PRIVATE Threads::Threads mkw::toml11)
+        add_test(NAME mkw_new_session_tests COMMAND mkw_new_session_tests)
+        set_tests_properties(mkw_new_session_tests PROPERTIES TIMEOUT 60)
+    endif()
+
     # The memory map (include/guest_memory_map.h, Memory::Init) against Dolphin's decode, page by page, and MEM1's
     # mirrors and tail in use, on the same runtime sources and stubs as the interpreter tests.
     add_executable(mkw_guest_memory_map_tests tests/guest_memory_map_tests.cpp)

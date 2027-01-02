@@ -754,6 +754,10 @@ void MapLeanBanks(const std::vector<LeanBankCopies>& banks, uint8_t* window) {
                 std::memset(window + MemoryInline::kLeanDirtyOffset + (offset >> 6), 0, bank.size >> 6);
             }
         }
+        // Memory rewritten and marks cleared: what the Gecko write plan and the interpreter's block caches checked in the
+        // last game holds no more. Without a new epoch the plan took a mod's patches for written already and left them out,
+        // and the second game hung in the code handler's boot pass (tests/gecko_handler_tests.cpp, NextGameStartsOver).
+        BrawlDirtyMemory::MarksCleared();
         return;
     }
     s_mapped = true;
