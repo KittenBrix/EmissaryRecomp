@@ -153,6 +153,11 @@ void ApplyKeyboardConfig() {
                                                                               PADB0xxInputConfigKey(b0xxInput)))
             PADSetB0xxKeyBinding(b0xxInput, name->empty() ? PAD_KEY_INVALID : KeyFromName(*name));
     }
+    // The ports Dolphin's settings give the keyboard that play the B0XX keys instead (Options > Controls).
+    for (int port = 0; port < PAD_CHANMAX; ++port) {
+        BrawlOnlineCore::SetB0xxOnDolphinPort(port, RuntimeConfigFile::FindConfigValue<bool>(
+            table, "gc_keyboard", "b0xx_port_" + std::to_string(port + 1)).value_or(false));
+    }
     const auto enabled = RuntimeConfigFile::FindConfigValue<bool>(table, "gc_keyboard", "enabled");
     if (!enabled) return;  // no launcher setting: the in-game menu's own choice stands
     u32 loaded = 0;
@@ -254,10 +259,7 @@ bool PAD_HLE_PeekLocalPads(FrameInput::GcPad* pads)
     // brings it no key either: the window's key messages go to the main thread's queue, so that thread saw a key
     // 9.1 ms after it was pressed on average with or without its own pump (SDL 3.4.4, 60 presses, PR #31's review).
     bool keyboardPort = false;
-    for (uint32_t port = 0; port < PAD_CHANMAX && !keyboardPort; ++port) {
-        u32 count = 0;
-        keyboardPort = PADGetKeyButtonBindings(port, &count) != nullptr;
-    }
+    for (uint32_t port = 0; port < PAD_CHANMAX && !keyboardPort; ++port) keyboardPort = PADIsKeyboardPort(port);
     if (keyboardPort && SDL_IsMainThread()) PAD_HLE_PumpHostEvents();
     SDL_UpdateJoysticks();
     PADStatus statuses[PAD_CHANMAX]{};

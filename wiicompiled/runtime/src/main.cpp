@@ -1860,6 +1860,7 @@ int RuntimeMain(int argc, char** argv) {
         }
 #endif
 
+        settings_overlay::ApplySavedCharacterLooks();
         AuroraInfo auroraInfo;
 #if defined(__APPLE__) && TARGET_OS_IPHONE && defined(MKW_IOS_EMBEDDED)
         // SDL requires video (and so Metal/UIKit window/surface) initialization to happen on the real main

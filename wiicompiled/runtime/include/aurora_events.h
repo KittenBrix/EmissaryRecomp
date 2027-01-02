@@ -136,6 +136,8 @@ inline void FinishRunForClose() noexcept {
 [[noreturn]] inline void ExitForAuroraWindowClose() noexcept {
     const int exitCode = aurora_closing_for_lost_device() ? kExitGraphicsDeviceLost : EXIT_SUCCESS;
     FinishRunForClose();
+    // Last, as it can take a few seconds: shaders built since the last save, so the next start has them.
+    aurora_save_pipeline_cache();
 #if defined(_WIN32)
     // Not ExitProcess: the engine is a DLL, and ExitProcess runs its static destructors after
     // the other threads are gone; a still-joinable std::thread then calls std::terminate and the fatal popup hangs

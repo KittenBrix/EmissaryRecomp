@@ -85,6 +85,10 @@ static int Child(const std::string& step) {
         for (uint32_t n = 0; n < 51; ++n) assert(Has(n));
     } else if (step == "big") {
         for (uint32_t n = 100; n < 125; ++n) cache::remember(KeyOf(n), Words(n, Big));
+    } else if (step == "looksoff") {  // the same, but looks that are off were left out of the prewarm: all is kept
+        for (uint32_t n = 0; n < 51; ++n) assert(Has(n));
+        cache::prewarm_finished(false);
+        assert(Has(7) && Has(100, Big));
     } else if (step == "trim") {  // only the small ones are asked for
         for (uint32_t n = 0; n < 51; ++n) assert(Has(n));
         cache::prewarm_finished();
@@ -142,6 +146,8 @@ int main(int argc, char** argv) {
     run("make");
     assert(Bytes(file) == whole);
     run("big");
+    assert(Bytes(file).size() > whole.size() + 8'000'000);
+    run("looksoff");
     assert(Bytes(file).size() > whole.size() + 8'000'000);
     run("trim");
     assert(Bytes(file).size() < whole.size() + 8'000);

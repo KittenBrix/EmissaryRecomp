@@ -304,7 +304,7 @@ void remember(const Key& key, const std::vector<uint32_t>& words) {
   g_cache.end += sizeof(record) + packed.size();
 }
 
-void prewarm_finished() {
+void prewarm_finished(bool everyShaderAsked) {
   std::lock_guard lock{g_cache.mutex};
   if (!g_cache.imageKept) {
     return;
@@ -314,7 +314,7 @@ void prewarm_finished() {
     used += entry.used ? sizeof(RecordHeader) + entry.packed : 0;
   }
   const size_t unused = g_cache.end - sizeof(FileHeader) - used;
-  if (g_cache.file != nullptr && unused >= TrimMinimumBytes && unused >= used) {
+  if (everyShaderAsked && g_cache.file != nullptr && unused >= TrimMinimumBytes && unused >= used) {
     trim();
   }
   drop_image();

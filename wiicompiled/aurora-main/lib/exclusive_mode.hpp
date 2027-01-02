@@ -18,6 +18,13 @@ namespace aurora::window {
 // flickers (bug report #419, 240 Hz G-Sync screen set to 120 Hz for 120 fps). With no multiple, the one closest to
 // the target (120 Hz for 120 on a 144 Hz screen), and the desktop's own mode when nothing else is nearer or the
 // display lists no modes. The desktop's mode wins a tie: a mode as fast as it is the desktop's timing at best.
+//
+// A mode only as fast as the frames is not worth leaving a desktop at least twice as fast for: there a frame a hair
+// late misses its refresh and the picture before it stays for two, a hitch of a whole frame, and a G-Sync / FreeSync
+// screen has no room left to follow the frames. Such a desktop is left only for a mode at twice the frames or more
+// (120 Hz for 60 on a 144 Hz screen). Bug report #1189: a 165 Hz laptop screen with no 120 Hz mode went
+// to 60 Hz for 60 frames, "hitching and lag and stuttering", and was fine at 180, which kept 165. At 165 Hz
+// a late frame waits 6 ms, as in borderless.
 inline SDL_DisplayMode pick_exclusive_mode(const SDL_DisplayMode* const* modes, int count,
                                            const SDL_DisplayMode& desktop, float targetHz) {
   const auto isMultiple = [targetHz](float refresh) {
@@ -27,10 +34,14 @@ inline SDL_DisplayMode pick_exclusive_mode(const SDL_DisplayMode* const* modes, 
   };
   const SDL_DisplayMode* multiple = isMultiple(desktop.refresh_rate) ? &desktop : nullptr;
   const SDL_DisplayMode* closest = &desktop;
+  const bool desktopTwiceAsFast = desktop.refresh_rate >= 2.0f * targetHz * 0.99f;
   for (int i = 0; i < count && modes != nullptr; ++i) {
     const SDL_DisplayMode* mode = modes[i];
     if (mode == nullptr || mode->w != desktop.w || mode->h != desktop.h ||
         mode->pixel_density != desktop.pixel_density || mode->refresh_rate > desktop.refresh_rate) {
+      continue;
+    }
+    if (desktopTwiceAsFast && (mode->refresh_rate < 1.5f * targetHz || !isMultiple(mode->refresh_rate))) {
       continue;
     }
     if (isMultiple(mode->refresh_rate) && (multiple == nullptr || mode->refresh_rate > multiple->refresh_rate)) {

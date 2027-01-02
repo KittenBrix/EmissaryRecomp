@@ -121,6 +121,11 @@ void ApplyOutlineStyle(int32_t outlines) {
     }
 }
 
+void ApplyCharacterLooks() {
+    ApplyOutlineStyle(RuntimeConfigFile::Outlines());
+    aurora_set_shading(static_cast<uint32_t>(RuntimeConfigFile::Shading()));
+}
+
 // At start, after the GPU is known (InitializeRuntimeSettings).
 void InitializeVideoSettings() {
 #if defined(__APPLE__) && TARGET_OS_IOS
@@ -142,8 +147,7 @@ void InitializeVideoSettings() {
         aurora_set_texture_anisotropy(g_anisotropy);
     }
     ApplyPictureAdjustments();
-    ApplyOutlineStyle(RuntimeConfigFile::Outlines());
-    aurora_set_shading(static_cast<uint32_t>(RuntimeConfigFile::Shading()));
+    ApplyCharacterLooks();
     const int preset = CurrentQualityPreset();
     static constexpr const char* kCrtLogNames[] = {"off", "TV", "PVM", "Locals Mode"};
     RT_LOGF(RT_TAG_CONFIG, "video: quality %s, %.2fx, MSAA %ux, anisotropy %ux, bloom %s, V-Sync %s, sharpening %d%%, CRT %s\n",
@@ -191,6 +195,7 @@ void AntiAliasingRow(std::vector<MenuRow>& rows) {
                     "Reduces the amount of aliasing caused by rasterizing 3D graphics, resulting in smoother edges on "
                     "objects. Increases GPU load.",
                     [msaa](int step) { SetMsaa(kMsaaChoices[static_cast<size_t>(Cycle(msaa, step, static_cast<int>(kMsaaChoices.size())))]); }});
+    rows.back().choice = true;
 }
 
 void AnisotropyRow(std::vector<MenuRow>& rows) {
@@ -222,6 +227,7 @@ void VSyncRow(std::vector<MenuRow>& rows) {
                             SetVSync(next == 1);
                         }
                     }});
+    rows.back().choice = true;
 }
 
 // The CRT filter and, in Locals Mode, its Crowd Volume: first on the FUN tab.
@@ -237,6 +243,7 @@ void CrtRows(std::vector<MenuRow>& rows) {
                         ApplyPictureAdjustments();
                         RuntimeConfigFile::SetCrt(g_crt);
                     }});
+    rows.back().choice = true;
     if (g_crt == 3) {
         rows.push_back({"Crowd Volume", std::to_string(g_crowdVolumePercent) + "%", "Left and right change it.", [](int step) {
                             if (step == 0) return;

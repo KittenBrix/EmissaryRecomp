@@ -256,6 +256,9 @@ bool aurora_closing_for_lost_device();
 // process left one, goes, so the next start does not take this run for a Vulkan start that crashed. The runtime's
 // clean exits end the process with TerminateProcess, which skips every shutdown that would otherwise remove it.
 void aurora_forget_vulkan_start();
+// Saves the graphics driver's data of the pipelines built since the last save, for a process about to end without
+// aurora_shutdown. Returns at once when little is new.
+void aurora_save_pipeline_cache();
 
 #ifdef __cplusplus
 }

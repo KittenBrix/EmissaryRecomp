@@ -363,6 +363,22 @@ bool ReadHostFile(const fs::path& path, uint64_t fileSize, uint64_t offset, uint
     return ok;
 }
 
+// The order the preload takes the disc's files in, as its limit is reached before the disc's end: 0 first, 1 next, 2 not
+// at all. Items (Assist Trophies and Pokemon, picked anew each match) and the damage portraits are what Brawl reads from
+// the disc once a match runs, from its first frames on. In disc order the limit was reached before them, so each was read
+// from the drive on the game thread with the other player waiting: bug #1193 (a drive that stops answering for 16 s at a
+// time) stood still at an Assist Trophy's 13 KB file in the countdown, and the opponent's game gave up after 10 s.
+// The dummy and border files are the disc's padding, 397 MiB the game never reads.
+int PreloadRank(std::string dvdPath) {
+    for (char& c : dvdPath) {
+        c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+    if (dvdPath.starts_with("/item/") || dvdPath.starts_with("/info/portrite/")) {
+        return 0;
+    }
+    return dvdPath == "/dummy1.dat" || dvdPath == "/dummy2.dat" || dvdPath == "/border.dat" ? 2 : 1;
+}
+
 void StartReadCachePreload() {
 #if defined(_WIN32)
     constexpr uint64_t kCacheLimitBytes = 1ull << 30;  // mods can be larger than the disc; stop at 1 GiB
@@ -381,11 +397,13 @@ void StartReadCachePreload() {
     std::vector<fs::path> paths;
     // Files inside an image: read through the preloader's own reader (readers are per thread).
     std::vector<DiscImage::DiscFile> imageFiles;
-    for (const DVDFileEntry& entry : g_fileEntries) {
-        if (!entry.isDirectory && entry.size > 0) {
-            paths.push_back(entry.hostPath);
-            const DiscImage::DiscFile* file = ImageFile(entry.hostPath);
-            imageFiles.push_back(file ? *file : DiscImage::DiscFile{});
+    for (const int rank : {0, 1}) {
+        for (const DVDFileEntry& entry : g_fileEntries) {
+            if (!entry.isDirectory && entry.size > 0 && PreloadRank(entry.dvdPath) == rank) {
+                paths.push_back(entry.hostPath);
+                const DiscImage::DiscFile* file = ImageFile(entry.hostPath);
+                imageFiles.push_back(file ? *file : DiscImage::DiscFile{});
+            }
         }
     }
     const fs::path image = g_image ? g_dvdRoot : fs::path{};

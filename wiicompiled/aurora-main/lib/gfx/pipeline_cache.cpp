@@ -1,6 +1,7 @@
 #include "pipeline_cache.hpp"
 
 #include "clear.hpp"
+#include "outline_state.hpp"
 #include "../gx/pipeline.hpp"
 #include "../fs_helper.hpp"
 #include "../gpu/gpu.hpp"
@@ -49,6 +50,7 @@ struct PendingPipeline {
   PipelineRef hash;
   uint32_t firstFrameUsed = UINT32_MAX;
   NewPipelineCallback create;
+  bool prewarm = false; // queued from the cache file, and nothing has asked for it yet: drop_queued_prewarm may drop it
 };
 
 struct PipelineCacheWrite {
@@ -173,6 +175,7 @@ static auto find_pending_pipeline(Queue& queue, PipelineRef hash) {
   return std::find_if(queue.begin(), queue.end(), [=](const PendingPipeline& pending) { return pending.hash == hash; });
 }
 
+// A draw or another caller asks for a queued pipeline: it is no longer the prewarm's alone.
 static PendingPipeline* touch_pending_pipeline(PipelineRef hash, bool prioritize) {
   auto priorityIt = find_pending_pipeline(g_priorityPipelines, hash);
   if (priorityIt != g_priorityPipelines.end()) {
@@ -184,6 +187,7 @@ static PendingPipeline* touch_pending_pipeline(PipelineRef hash, bool prioritize
     return nullptr;
   }
 
+  backgroundIt->prewarm = false;
   if (!prioritize) {
     return &*backgroundIt;
   }
@@ -250,6 +254,9 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
         pipelineIt->second.firstFrameUsed = firstFrameUsed;
         cacheWrite = make_pipeline_cache_write(type, hash, config, firstFrameUsed);
       }
+    } else if (cachePreload && g_pendingPipelines.contains(hash)) {
+      // Queued already: the file keeps a record per sample count and depth format a pipeline was drawn with, and the
+      // prewarm asks for them all at today's. Looking each of those up in the queue took a second for 30,000.
     } else if (g_pendingPipelines.contains(hash)) {
       auto* pending = touch_pending_pipeline(hash, g_pipelineFrameActive);
       if (pending != nullptr && firstFrameUsed < pending->firstFrameUsed) {
@@ -283,6 +290,7 @@ static PipelineRef find_pipeline_impl(ShaderType type, const PipelineConfig& con
               .hash = hash,
               .firstFrameUsed = firstFrameUsed,
               .create = std::move(cb),
+              .prewarm = cachePreload,
           });
           g_pendingPipelines.insert(hash);
           ++queuedPipelines;
@@ -494,10 +502,19 @@ static bool prepare_pipeline_cache_file() {
 
 // The driver's pipeline data (gpu::save_pipeline_cache, Vulkan): a pipeline built since the last save marks it, and
 // the writer thread saves it at most every DriverCacheSaveInterval, once nothing is queued (a boot's prewarm is one
-// save at its end), and once more when the cache stops.
-static std::atomic_bool g_driverCacheDirty{false};
+// save at its end), and once more when the cache stops or the window closes (save_driver_cache_at_exit: the process ends
+// there without a shutdown). A queue that takes minutes is saved on the way too, every LongQueueSaveInterval: on Brawl
+// Online bug report #1257 30,000 pipelines were queued at the start, the player closed the game after 21,000 of them,
+// and none were kept, so the next start had them all to build again. The file is written whole, 200 MB for a player of
+// many games, so a few new pipelines do not have it written again: a match builds some every minute, and on Brawl
+// Online bug report #1116 each of those writes kept the drive busy that the game reads its music from. Those few are
+// built again at the next start, and saved with that start's.
+static std::atomic_uint32_t g_driverCacheUnsaved{0};  // pipelines built since the last save
+constexpr uint32_t DriverCacheSavePipelines = 64;
 constexpr auto DriverCacheSaveInterval = std::chrono::seconds(20);
 constexpr auto DriverCacheCheckInterval = std::chrono::seconds(2);
+constexpr uint32_t LongQueueSavePipelines = 2000;
+constexpr auto LongQueueSaveInterval = std::chrono::seconds(60);
 
 static void pipeline_cache_writer() {
 #ifdef TRACY_ENABLE
@@ -519,8 +536,11 @@ static void pipeline_cache_writer() {
     }
 
     const auto now = std::chrono::steady_clock::now();
-    if (now - lastDriverCacheSave >= DriverCacheSaveInterval && queuedPipelines.load() == 0 &&
-        g_driverCacheDirty.exchange(false, std::memory_order_acq_rel)) {
+    const auto sinceSave = now - lastDriverCacheSave;
+    const uint32_t unsaved = g_driverCacheUnsaved.load(std::memory_order_acquire);
+    if ((sinceSave >= DriverCacheSaveInterval && queuedPipelines.load() == 0 && unsaved >= DriverCacheSavePipelines) ||
+        (sinceSave >= LongQueueSaveInterval && unsaved >= LongQueueSavePipelines)) {
+      g_driverCacheUnsaved.store(0, std::memory_order_release);
       gpu::save_pipeline_cache();
       lastDriverCacheSave = now;
     }
@@ -544,6 +564,8 @@ static void pipeline_cache_writer() {
 static std::atomic_bool g_prewarmActive{false};
 static std::chrono::steady_clock::time_point g_prewarmStart{};
 static uint32_t g_prewarmCount = 0;
+// The file has pipelines of looks that are off (drawn_with_current_looks), so not every shader was asked for.
+static std::atomic_bool g_prewarmLeftOut{false};
 
 static void note_pipeline_queue_drained() {
   if (!g_prewarmActive.exchange(false, std::memory_order_acq_rel)) {
@@ -554,7 +576,7 @@ static void note_pipeline_queue_drained() {
   const auto shaders = gpu::shader::spirv_cache::stats();
   Log.info("Pipeline prewarm finished: {} pipelines in {:.1f} s ({} shaders from the shader cache, {} compiled)",
            g_prewarmCount, elapsed.count() / 1000.0, shaders.found, shaders.made);
-  gpu::shader::spirv_cache::prewarm_finished();
+  gpu::shader::spirv_cache::prewarm_finished(!g_prewarmLeftOut.load(std::memory_order_acquire));
 }
 
 // First-use cost per backend (Direct3D 12 compiles HLSL before the driver does): a line every 200 pipelines built on
@@ -580,7 +602,7 @@ static void compile_pending_pipeline(PendingPipeline pending) {
   const auto buildStart = std::chrono::steady_clock::now();
   auto result = pending.create();
   note_pipeline_build(std::chrono::steady_clock::now() - buildStart);
-  g_driverCacheDirty.store(true, std::memory_order_release);
+  g_driverCacheUnsaved.fetch_add(1, std::memory_order_acq_rel);
   std::optional<PipelineCacheWrite> cacheWrite;
   {
     std::lock_guard lock{g_pipelineMutex};
@@ -697,6 +719,25 @@ static size_t background_pipeline_worker_count() {
 // Every loaded record, kept for prewarm_for_sample_count: the boot prewarm drops g_loadedPipelineRecords.
 static std::vector<PipelineCacheWrite> g_knownPipelineRecords;
 
+// The pipelines of the FUN looks (Shading, and the 3DS Outlines' shells and masked bodies) are drawn only while that look
+// is on, and a player who has tried a few has more of them than of the game's own. Each start built them all: 30,000 for
+// the player of Brawl Online bug report #1257, with one look on. They stay in the file, and turning a look on queues its
+// pipelines (take_look_change).
+static bool drawn_with_current_looks(const gx::ShaderConfig& config) noexcept {
+  const auto shading = static_cast<gx::ShadingMode>(config.shading);
+  if (shading != gx::ShadingMode::Normal && shading != gx::shading_mode()) {
+    return false;
+  }
+  switch (config.outlineHull) {
+  case 0:
+    return true;
+  case 1:
+    return outline::hulls_on() && !outline::three_ds_on();
+  default:
+    return outline::three_ds_on();
+  }
+}
+
 // Queues each cached configuration at `samples`, the EFB's sample count: a record keeps the count it was first drawn
 // with, and that changes with the player's anti-aliasing setting. (Only GXCreateFrameBuffer's offscreen passes draw
 // single-sampled whatever the setting; no game of ours uses them.)
@@ -708,12 +749,18 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
         record.config.size() != sizeof(PipelineConfig)) {
       continue;
     }
+    PipelineConfig config;
+    std::memcpy(&config, record.config.data(), sizeof(config));
+    if constexpr (std::is_same_v<PipelineConfig, gx::PipelineConfig>) {
+      if (!drawn_with_current_looks(config.shaderConfig)) {
+        g_prewarmLeftOut.store(true, std::memory_order_release);
+        continue;
+      }
+    }
     if (xxh3_hash_s(record.config.data(), record.config.size(), static_cast<HashType>(type)) != record.hash) {
       Log.warn("Skipping cached pipeline configuration with mismatched content hash");
       continue;
     }
-    PipelineConfig config;
-    std::memcpy(&config, record.config.data(), sizeof(config));
     if (config.version != configVersion) {
       continue;
     }
@@ -735,10 +782,14 @@ static void load_pipeline_cache_entries(ShaderType type, uint32_t configVersion,
   }
 }
 
+static std::atomic<gx::ShadingMode> g_prewarmedShading{gx::ShadingMode::Normal};
+
 static void load_pipeline_cache() {
   if (!prepare_pipeline_cache_file()) {
     return;
   }
+  g_prewarmLeftOut.store(false, std::memory_order_release);
+  g_prewarmedShading.store(gx::shading_mode(), std::memory_order_relaxed);
   const uint32_t samples = gpu::g_graphicsConfig.msaaSamples;
   load_pipeline_cache_entries<clear::PipelineConfig>(ShaderType::Clear, clear::ClearPipelineConfigVersion,
                                                      clear::create_pipeline, g_loadedPipelineRecords, samples);
@@ -772,7 +823,7 @@ static void stop_pipeline_cache_writer() {
     g_pipelineCacheWriterCv.notify_one();
     g_pipelineCacheWriterThread.join();
     // The pipeline workers have stopped (shutdown_pipeline_cache), and the device is still there.
-    if (g_driverCacheDirty.exchange(false, std::memory_order_acq_rel)) {
+    if (g_driverCacheUnsaved.exchange(0, std::memory_order_acq_rel) > 0) {
       gpu::save_pipeline_cache();
     }
   } else {
@@ -820,11 +871,46 @@ void initialize_pipeline_cache() {
   }
 }
 
+// The queued pipelines nothing has asked for yet: built for the render target or looks the player just changed, they
+// would only hold up the ones drawn now.
+static void drop_queued_prewarm() {
+  std::lock_guard lock{g_pipelineMutex};
+  const size_t before = g_backgroundPipelines.size();
+  std::erase_if(g_backgroundPipelines, [](const PendingPipeline& pending) {
+    if (pending.prewarm) {
+      g_pendingPipelines.erase(pending.hash);
+    }
+    return pending.prewarm;
+  });
+  for (size_t dropped = before - g_backgroundPipelines.size(); dropped != 0; --dropped) {
+    --queuedPipelines;
+  }
+}
+
+bool take_look_change() noexcept {
+  const auto shading = gx::shading_mode();
+  return g_prewarmedShading.exchange(shading, std::memory_order_relaxed) != shading;
+}
+
+void save_driver_cache_at_exit() noexcept {
+  if (g_driverCacheUnsaved.load(std::memory_order_acquire) >= DriverCacheSavePipelines) {
+    g_driverCacheUnsaved.store(0, std::memory_order_release);
+    gpu::save_pipeline_cache();
+  } else {
+    gpu::finish_pipeline_cache_save(); // the writer thread's, if it is at one: the process ends next
+  }
+}
+
 void prewarm_for_sample_count(uint32_t samples) {
+  drop_queued_prewarm();
+  g_prewarmedShading.store(gx::shading_mode(), std::memory_order_relaxed);
   load_pipeline_cache_entries<clear::PipelineConfig>(ShaderType::Clear, clear::ClearPipelineConfigVersion,
                                                      clear::create_pipeline, g_knownPipelineRecords, samples);
   load_pipeline_cache_entries<gx::PipelineConfig>(ShaderType::GX, gx::GXPipelineConfigVersion, gx::create_pipeline,
                                                   g_knownPipelineRecords, samples);
+  if (queuedPipelines.load() == 0) {
+    note_pipeline_queue_drained(); // everything left of the boot prewarm was dropped
+  }
 }
 
 void shutdown_pipeline_cache() {
@@ -939,5 +1025,7 @@ bool wait_pipeline_for_persistent_pass(PipelineRef ref, gpu::GraphicsPipeline& p
 void aurora_set_skip_unready_pipelines(const bool enabled) { aurora::gfx::set_skip_unready_pipelines(enabled); }
 
 bool aurora_get_skip_unready_pipelines() { return aurora::gfx::skip_unready_pipelines(); }
+
+void aurora_save_pipeline_cache() { aurora::gfx::save_driver_cache_at_exit(); }
 
 uint32_t aurora_get_queued_pipeline_count() { return aurora::gfx::queued_pipeline_count(); }

@@ -6,6 +6,7 @@
 #include "isa/big_endian.h"
 #include "hle/storage/riivolution.h"
 #include "dvd_root.h"
+#include "env_utf8.h"
 #include "runtime_log.h"
 
 // ============================================================================
@@ -249,6 +250,14 @@ static const RiivolutionSaveRedirect& GetRiivolutionSaveRedirect() {
     // the recomp's save in the same folder a Dolphin/WheelWizard launch of the
     // pack uses (e.g. .../Riivolution/WheelWizard/riivolution/save/RetroWFC/RMCP).
     std::call_once(g_riivolutionSaveRedirectOnce, []() {
+        // Brawl Online's launcher makes the NAND's save folder a link to the netplay Dolphin's; on a drive without
+        // links (exFAT, bug report #1208) it names that folder here instead.
+        if (const std::string own = EnvUtf8::Get("BRAWL_SAVE_DIR"); !own.empty()) {
+            g_riivolutionSaveRedirect.enabled = true;
+            g_riivolutionSaveRedirect.hostDirectory = std::filesystem::u8path(own);
+            RT_LOGF(RT_TAG_NAND, "this game's save folder (BRAWL_SAVE_DIR): %s\n", own.c_str());
+            return;
+        }
         const auto& redirect = RuntimeRiivolution::GetSaveRedirect();
         if (!redirect) {
             return;
