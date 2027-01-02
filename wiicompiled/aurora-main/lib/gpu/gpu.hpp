@@ -260,6 +260,8 @@ AuroraBackend current_backend() noexcept;
 // Gives up on the device: closes the game the way its window's close button does, with the lost device as the
 // reason (aurora_quit_reason).
 void close_for_lost_device(const char* why) noexcept;
+// True, and the game closes: the error of an SDL call says the GPU stopped answering (Vulkan).
+bool stopped_answering(const char* error) noexcept;
 bool closing_for_lost_device() noexcept;
 // The window claimed for the device's swapchain, or null while there is none.
 SDL_Window* swapchain_window() noexcept;
