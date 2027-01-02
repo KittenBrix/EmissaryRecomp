@@ -658,11 +658,16 @@ void write_buffer(const BufferObject& dst, uint32_t offset, const void* data, ui
 
 #if defined(__APPLE__)
 constexpr const char* kFailedCommandBuffers = "WiiCompiled.metal.failed_command_buffers";  // AuroraSDL3Patches.cmake
-static std::atomic<uint64_t> g_testLostUploads{0};
+static std::atomic<uint64_t> g_failedUploads{0};  // note_failed_upload
 
 uint64_t failed_command_buffers() noexcept {
   return static_cast<uint64_t>(SDL_GetNumberProperty(SDL_GetGlobalProperties(), kFailedCommandBuffers, 0)) +
-         g_testLostUploads.load(std::memory_order_relaxed);
+         g_failedUploads.load(std::memory_order_relaxed);
+}
+
+bool note_failed_upload() noexcept {
+  g_failedUploads.fetch_add(1, std::memory_order_relaxed);
+  return true;
 }
 
 // Test hook: AURORA_TEST_LOSE_UPLOADS=N loses every Nth texture upload, as a command buffer iOS fails for want of
@@ -676,37 +681,44 @@ static bool test_lose_upload() {
   static const uint64_t every = number("AURORA_TEST_LOSE_UPLOADS", 0);
   static const uint64_t times = number("AURORA_TEST_LOSE_UPLOADS_TIMES", 50);
   static std::atomic<uint64_t> uploads{0};
-  if (every == 0 || g_testLostUploads.load(std::memory_order_relaxed) >= times ||
+  static std::atomic<uint64_t> lost{0};
+  if (every == 0 || lost.load(std::memory_order_relaxed) >= times ||
       (uploads.fetch_add(1, std::memory_order_relaxed) + 1) % every != 0) {
     return false;
   }
-  g_testLostUploads.fetch_add(1, std::memory_order_relaxed);
-  return true;
+  lost.fetch_add(1, std::memory_order_relaxed);
+  return note_failed_upload();
 }
 #else
 uint64_t failed_command_buffers() noexcept { return 0; }
+bool note_failed_upload() noexcept { return false; }
 static bool test_lose_upload() { return false; }
 #endif
 
-bool FailedUploadWatch::take(const char* who) noexcept {
+std::optional<uint64_t> FailedUploadWatch::take(const char* who) noexcept {
   const uint64_t failed = failed_command_buffers();
-  if (failed == seen) {
-    return false;
-  }
   const uint64_t now = SDL_GetTicks();
-  if (now - lastTicks < waitMs) {
-    return false;
+  if (failed == seen) {
+    cleanTicks = now;
+    return std::nullopt;
   }
-  waitMs = waitMs == 0 || now - lastTicks > 5000 ? 100 : std::min<uint64_t>(waitMs * 2, 2000);
+  if (now - lastTicks < waitMs) {
+    return std::nullopt;
+  }
+  waitMs = waitMs == 0 || now - lastTicks > 10000 ? 1000 : std::min<uint64_t>(waitMs * 2, 8000);
+  // A command buffer may fail some time after it was submitted (a GPU that hangs is given a few seconds).
+  constexpr uint64_t kInFlightMs = 3000;
+  const uint64_t since = cleanTicks > kInFlightMs ? cleanTicks - kInFlightMs : 0;
 #if defined(__APPLE__) && TARGET_OS_IPHONE
-  Log.warn("{} GPU command buffers failed ({} MB left for the app): {} made again", failed - seen,
-           os_proc_available_memory() / (1024 * 1024), who);
+  Log.warn("{} GPU command buffers or uploads failed ({} MB left for the app): {} of the last {} ms made again",
+           failed - seen, os_proc_available_memory() / (1024 * 1024), who, now - since);
 #else
-  Log.warn("{} GPU command buffers failed: {} made again", failed - seen, who);
+  Log.warn("{} GPU command buffers or uploads failed: {} of the last {} ms made again", failed - seen, who, now - since);
 #endif
   seen = failed;
   lastTicks = now;
-  return true;
+  cleanTicks = now;
+  return since;
 }
 
 void write_texture(const TextureObject& dst, uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t mip,
@@ -717,10 +729,12 @@ void write_texture(const TextureObject& dst, uint32_t x, uint32_t y, uint32_t wi
   }
   auto staging = create_transfer_buffer(true, size);
   if (!staging) {
+    note_failed_upload();
     return;
   }
   void* mapped = map_upload_buffer(*staging);
   if (mapped == nullptr) {
+    note_failed_upload();
     return;
   }
   std::memcpy(mapped, data, size);
@@ -1578,12 +1592,18 @@ bool prepare_locals(Encoder& encoder) {
     return false;
   }
   const uint32_t generation = g_deviceGeneration.load(std::memory_order_relaxed);
+  static FailedUploadWatch failedUploads;
+  static uint64_t uploadedTicks = 0;
+  if (const auto since = failedUploads.take("Locals Mode's textures"); since && uploadedTicks >= *since) {
+    g_localsUploaded = 0;
+  }
   if (g_localsUploaded == scene->version && g_localsGeneration == generation) {
     return g_localsRoom && g_localsLight && g_localsGlass && g_localsSampler;
   }
   release_locals_textures();
   g_localsUploaded = scene->version;  // one try per scene and device: a failure is logged once, then crt 1 shows
   g_localsGeneration = generation;
+  uploadedTicks = SDL_GetTicks();
   uint32_t mips = 1;
   while ((std::max(scene->roomWidth, scene->roomHeight) >> mips) != 0) {
     ++mips;
