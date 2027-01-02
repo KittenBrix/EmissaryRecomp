@@ -836,6 +836,12 @@ bool report_missing_key(const RuntimeTextureKey& key, const GXTexObj_& obj, cons
 
 void initialize() noexcept { build_index(); }
 
+void drop_uploaded() noexcept {
+  s_replacementCache.clear();
+  s_replacementLru.clear();
+  s_replacementCacheBytes = 0;
+}
+
 void shutdown() noexcept {
   s_replacementIndex.clear();
   s_textureSets.clear();

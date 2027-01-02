@@ -161,6 +161,19 @@ void write_buffer(const BufferObject& dst, uint32_t offset, const void* data, ui
 void write_texture(const TextureObject& dst, uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t mip,
                    uint32_t layer, const void* data, uint32_t bytesPerRow, uint32_t rowsPerLayer);
 
+// Metal only: command buffers the GPU failed after they were submitted, so far (0 elsewhere). iOS fails them when the
+// device is out of memory; a texture whose upload was in one holds whatever its memory held before.
+uint64_t failed_command_buffers() noexcept;
+// One per user of uploaded textures. True when command buffers failed since it last returned true: that user makes its
+// textures again. At once the first time; while they keep failing the next waits 0.1 s and then twice as long each
+// time, up to 2 s, so a device that stays out of memory isn't given every upload each frame.
+struct FailedUploadWatch {
+  uint64_t seen = 0;
+  uint64_t lastTicks = 0;
+  uint64_t waitMs = 0;
+  bool take(const char* who) noexcept;
+};
+
 struct GraphicsConfig {
   SDL_GPUTextureFormat surfaceFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
   SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_VSYNC;
