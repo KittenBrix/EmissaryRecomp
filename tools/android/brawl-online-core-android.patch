@@ -1,6 +1,6 @@
 diff --git a/core/compat/include/jni/AndroidCommon/AndroidCommon.h b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
 new file mode 100644
-index 000000000..a3e7f3978
+index 0000000..a3e7f39
 --- /dev/null
 +++ b/core/compat/include/jni/AndroidCommon/AndroidCommon.h
 @@ -0,0 +1,65 @@
@@ -70,10 +70,10 @@ index 000000000..a3e7f3978
 +  return {};
 +}
 diff --git a/core/compat/src/Compat.cpp b/core/compat/src/Compat.cpp
-index 85145822a..963e71c5c 100644
+index 239cf60..4222f37 100644
 --- a/core/compat/src/Compat.cpp
 +++ b/core/compat/src/Compat.cpp
-@@ -113,6 +113,13 @@ private:
+@@ -131,6 +131,13 @@ private:
  
  void InitCompat(const std::string& user_dir)
  {
@@ -88,10 +88,10 @@ index 85145822a..963e71c5c 100644
    File::CreateFullPath(File::GetUserPath(D_CONFIG_IDX));
    File::CreateFullPath(File::GetUserPath(D_LOGS_IDX));
 diff --git a/core/include/BrawlOnline/Config/OnlineSettings.h b/core/include/BrawlOnline/Config/OnlineSettings.h
-index 4f94639f4..06302ef82 100644
+index 9f7ace6..582f1b5 100644
 --- a/core/include/BrawlOnline/Config/OnlineSettings.h
 +++ b/core/include/BrawlOnline/Config/OnlineSettings.h
-@@ -60,6 +60,12 @@ extern const Info<int> ONLINE_INPUT_DELAY;
+@@ -63,6 +63,12 @@ extern const Info<int> ONLINE_INPUT_DELAY;
  // online games. Never while anything online runs (Gprb::OfflineInputDelayFrames).
  extern const Info<int> ONLINE_OFFLINE_INPUT_DELAY;
  
@@ -105,22 +105,22 @@ index 4f94639f4..06302ef82 100644
  // zeroes the music volume every frame (docs/gameplay-rollback-status.md, Phase 20), and on any
  // build whose plugin is up the same float through g_sndSystem (GameBridge::ApplyMusicOff: REX).
 diff --git a/core/include/BrawlOnline/Online/Chat.h b/core/include/BrawlOnline/Online/Chat.h
-index 901187055..444e7e92e 100644
+index aafd1b0..7a5194d 100644
 --- a/core/include/BrawlOnline/Online/Chat.h
 +++ b/core/include/BrawlOnline/Online/Chat.h
-@@ -68,6 +68,7 @@ struct Member
-   bool is_me = false;
+@@ -69,6 +69,7 @@ struct Member
    bool has_key = false;  // can read what is sent (its group key checked out)
-   bool hidden = false;   // ignored: their lines are covered
+   bool hidden = false;   // ignored: the window leaves their lines out
+   bool wii = false;      // plays on a real Wii (docs/wii.md)
 +  bool mobile = false;   // plays on a phone or tablet (mm's `mobile`): a phone by their name
    int color = 0;  // 0-3, by joining order
  };
  
 diff --git a/core/include/BrawlOnline/Online/RoomMessages.h b/core/include/BrawlOnline/Online/RoomMessages.h
-index 3ae1fa24a..5d4f4408a 100644
+index b0fe247..554d390 100644
 --- a/core/include/BrawlOnline/Online/RoomMessages.h
 +++ b/core/include/BrawlOnline/Online/RoomMessages.h
-@@ -289,7 +289,8 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
+@@ -298,7 +298,8 @@ std::optional<View> ParseView(const picojson::object& o, std::string* why);
  std::string HelloJson(const std::string& uid, const std::string& play_key,
                        const std::string& app_version, const std::string& platform,
                        const std::string& chat_key = {}, const std::string& engine = {},
@@ -131,7 +131,7 @@ index 3ae1fa24a..5d4f4408a 100644
  {
    Poll = 0,
 diff --git a/core/include/BrawlOnline/Online/User.h b/core/include/BrawlOnline/Online/User.h
-index 19a2a6282..a1fb522a4 100644
+index 19a2a62..a1fb522 100644
 --- a/core/include/BrawlOnline/Online/User.h
 +++ b/core/include/BrawlOnline/Online/User.h
 @@ -40,17 +40,36 @@ constexpr char APP_VERSION[] = "0.1.0";
@@ -173,10 +173,10 @@ index 19a2a6282..a1fb522a4 100644
  // Missing or non-numeric parts count as 0; a pre-release sorts before the release.
  int CompareVersions(const std::string& a, const std::string& b);
 diff --git a/core/src/Config/OnlineSettings.cpp b/core/src/Config/OnlineSettings.cpp
-index ef01b4a93..ce1c689df 100644
+index 9f9537d..188de56 100644
 --- a/core/src/Config/OnlineSettings.cpp
 +++ b/core/src/Config/OnlineSettings.cpp
-@@ -47,6 +47,7 @@ const Info<std::string> ONLINE_MM_HOST6{{System::Main, "Online", "MatchmakingHos
+@@ -48,6 +48,7 @@ const Info<std::string> ONLINE_MM_HOST6{{System::Main, "Online", "MatchmakingHos
  const Info<std::string> ONLINE_SESSION_BACKEND{{System::Main, "Online", "SessionBackend"},
                                                 "gameplay"};
  const Info<int> ONLINE_INPUT_DELAY{{System::Main, "Online", "InputDelay"}, 0};
@@ -185,18 +185,18 @@ index ef01b4a93..ce1c689df 100644
  const Info<bool> ONLINE_MUSIC{{System::Main, "Online", "Music"}, true};
  const Info<bool> ONLINE_SCREEN_STANDARD{{System::Main, "Online", "ScreenStandard"}, false};
 diff --git a/core/src/Online/Chat.cpp b/core/src/Online/Chat.cpp
-index a07df1afd..7853b84ed 100644
+index 11c7038..cccb33b 100644
 --- a/core/src/Online/Chat.cpp
 +++ b/core/src/Online/Chat.cpp
-@@ -83,6 +83,7 @@ struct MemberState
-   std::string uid;
+@@ -84,6 +84,7 @@ struct MemberState
    std::string name;
    std::string code;
+   bool wii = false;  // plays on a real Wii
 +  bool mobile = false;  // mm says the member plays on a phone or tablet
    CC::Key32 id_key{};
    std::optional<CC::Key32> kx;    // verified against id_key
    std::optional<CC::Key32> pair;  // the pair key with this member (others only)
-@@ -605,6 +606,7 @@ void QueueRejoinLocked(Clock::time_point now)
+@@ -610,6 +611,7 @@ void QueueRejoinLocked(Clock::time_point now)
  struct ParsedMember
  {
    std::string uid, name, code;
@@ -204,7 +204,7 @@ index a07df1afd..7853b84ed 100644
    CC::Key32 id_key{};
    std::optional<CC::Key32> kx;
    std::optional<CC::Sig64> kx_sig;
-@@ -657,6 +659,9 @@ std::optional<std::vector<ParsedMember>> ParseMembers(const picojson::value* v,
+@@ -663,6 +665,9 @@ std::optional<std::vector<ParsedMember>> ParseMembers(const picojson::value* v,
      m.name = CleanOr(*name, ChatText::MAX_NAME_CODE_POINTS, "?");
      m.code = CleanOr(*code, ChatText::MAX_NAME_CODE_POINTS, "");
      m.id_key = *id;
@@ -214,27 +214,27 @@ index a07df1afd..7853b84ed 100644
      const picojson::value* kx = Get(mo, "kx");
      const picojson::value* kx_sig = Get(mo, "kxSig");
      if (kx && kx->is<std::string>() && kx_sig && kx_sig->is<std::string>())
-@@ -750,6 +755,7 @@ void OnGroup(const picojson::object& o, Clock::time_point now)
-     m.uid = p.uid;
+@@ -759,6 +764,7 @@ void OnGroup(const picojson::object& o, Clock::time_point now)
      m.name = p.name;
      m.code = p.code;
+     m.wii = p.wii;
 +    m.mobile = p.mobile;
      if (m.id_key != p.id_key)
      {
        m.kx.reset();
-@@ -1126,6 +1132,7 @@ std::optional<View> GetView(u64 known_serial)
-     out.is_me = m.uid == s.you;
+@@ -1136,6 +1142,7 @@ std::optional<View> GetView(u64 known_serial)
      out.has_key = m.kx.has_value();
      out.hidden = s.hidden.contains(m.uid);
+     out.wii = m.wii;
 +    out.mobile = m.mobile;
      out.color = static_cast<int>(i % MAX_MEMBERS);
      v.members.push_back(std::move(out));
    }
 diff --git a/core/src/Online/Matchmaking.cpp b/core/src/Online/Matchmaking.cpp
-index 25b3e523e..27fab518e 100644
+index 58bdb10..8a4670b 100644
 --- a/core/src/Online/Matchmaking.cpp
 +++ b/core/src/Online/Matchmaking.cpp
-@@ -986,6 +986,11 @@ void Matchmaking::StartMatchmaking()
+@@ -1068,6 +1068,11 @@ void Matchmaking::StartMatchmaking()
    request["search"] = picojson::value(std::move(search));
    request["appVersion"] = picojson::value(APP_VERSION);
    request["platform"] = picojson::value(APP_PLATFORM);
@@ -247,10 +247,10 @@ index 25b3e523e..27fab518e 100644
    const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
    request["engine"] = picojson::value(engine.name);
 diff --git a/core/src/Online/RoomMessages.cpp b/core/src/Online/RoomMessages.cpp
-index cb3ed68d6..be514e8f5 100644
+index a4f9f33..eee1501 100644
 --- a/core/src/Online/RoomMessages.cpp
 +++ b/core/src/Online/RoomMessages.cpp
-@@ -865,7 +865,8 @@ Message Parse(const std::string& packet)
+@@ -872,7 +872,8 @@ Message Parse(const std::string& packet)
  std::string HelloJson(const std::string& uid, const std::string& play_key,
                        const std::string& app_version, const std::string& platform,
                        const std::string& chat_key, const std::string& engine,
@@ -260,7 +260,7 @@ index cb3ed68d6..be514e8f5 100644
  {
    picojson::object user;
    user["uid"] = picojson::value(uid);
-@@ -886,6 +887,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
+@@ -893,6 +894,8 @@ std::string HelloJson(const std::string& uid, const std::string& play_key,
    // The build of the game it runs (Online/GameBuild.h); none: P+, as before the field.
    if (!game.empty())
      o["game"] = picojson::value(game);
@@ -270,10 +270,10 @@ index cb3ed68d6..be514e8f5 100644
    o["gameAlive"] = picojson::value(true);
    // ... and plays a 2v2 party's pair room (docs/design/2v2.md, "The pair room").
 diff --git a/core/src/Online/Rooms.cpp b/core/src/Online/Rooms.cpp
-index 21610a7c2..804d3a53e 100644
+index 9805eef..14c4df7 100644
 --- a/core/src/Online/Rooms.cpp
 +++ b/core/src/Online/Rooms.cpp
-@@ -907,6 +907,38 @@ void PollJoinRequest()
+@@ -930,6 +930,38 @@ void PollJoinRequest()
                    s.launch->id));
  }
  
@@ -312,7 +312,7 @@ index 21610a7c2..804d3a53e 100644
  // input-delay.json (docs/rooms-protocol.md §5): the player changed the launcher's Input Delay
  // while this Dolphin runs. The setting is Dolphin's from now on (Dolphin.ini, which the launcher
  // writes too: Dolphin's own save of its settings keeps it), and a running game takes it from its
-@@ -1773,7 +1805,7 @@ void Thread()
+@@ -1816,7 +1848,7 @@ void Thread()
            const BrawlOnline::EngineIdentity engine = BrawlOnline::ThisEngine();
            hello_game = GameBuild::Key();
            Send(peer, HelloJson(info.uid, info.play_key, APP_VERSION, APP_PLATFORM, chat_key,
@@ -321,7 +321,7 @@ index 21610a7c2..804d3a53e 100644
            s.conn = Conn::Hello;
            ++s.hellos;
            conn_started = now;
-@@ -2064,6 +2096,7 @@ void Thread()
+@@ -2114,6 +2146,7 @@ void Thread()
        next_file = now + FILE_POLL;
        PollJoinRequest();
        PollInputDelayRequest();
@@ -330,10 +330,10 @@ index 21610a7c2..804d3a53e 100644
        Chat::PollLauncherFile(OnlineDir());
        Ranked::PollLauncherFile(OnlineDir());
 diff --git a/core/standalone/CMakeLists.txt b/core/standalone/CMakeLists.txt
-index 9347312e9..4c98f9cdc 100644
+index d9b0b66..fe616c9 100644
 --- a/core/standalone/CMakeLists.txt
 +++ b/core/standalone/CMakeLists.txt
-@@ -131,6 +131,8 @@ if(APPLE)
+@@ -133,6 +133,8 @@ if(APPLE)
  endif()
  if(WIN32)
    list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerWin.cpp)
@@ -342,7 +342,7 @@ index 9347312e9..4c98f9cdc 100644
  else()
    list(APPEND BO_COMMON_SOURCES Logging/ConsoleListenerNix.cpp)
  endif()
-@@ -204,6 +206,9 @@ target_link_libraries(brawl_online_common PUBLIC fmt::fmt enet::enet
+@@ -206,6 +208,9 @@ target_link_libraries(brawl_online_common PUBLIC fmt::fmt enet::enet
  if(WIN32)
    # qwave: Online/MatchQoS.cpp marks a match's traffic as voice (qWAVE).
    target_link_libraries(brawl_online_common PUBLIC ws2_32 iphlpapi winmm shlwapi bcrypt qwave)
@@ -353,7 +353,7 @@ index 9347312e9..4c98f9cdc 100644
    target_link_libraries(brawl_online_common PUBLIC pthread ${CMAKE_DL_LIBS})
  endif()
 diff --git a/core/ui/include/BrawlOnline/UI/OnlineChatUI.h b/core/ui/include/BrawlOnline/UI/OnlineChatUI.h
-index 5973bd3b0..ac02db9eb 100644
+index 5a4916a..bea149f 100644
 --- a/core/ui/include/BrawlOnline/UI/OnlineChatUI.h
 +++ b/core/ui/include/BrawlOnline/UI/OnlineChatUI.h
 @@ -78,6 +78,7 @@ struct TestFrame
@@ -361,14 +361,14 @@ index 5973bd3b0..ac02db9eb 100644
    bool shown = false;  // the window was drawn
    std::vector<Name> names;  // the clickable names
 +  std::vector<std::string> phones;  // whose names a phone was drawn by (mobile players), in order
+   // The small Wii before the name of each member on a real Wii (x0, y0, x1, y1).
+   std::vector<std::array<float, 4>> wii_icons;
    // The lines' text the mouse can select, one piece per row drawn ("bob:", then the message's
-   // rows), what is selected (as Copy takes it), and the lines' right-click menu's Copy item.
-   struct Text
 diff --git a/core/ui/src/OnlineChatUI.cpp b/core/ui/src/OnlineChatUI.cpp
-index 469a53dda..5b9d7bbdb 100644
+index 9b8e758..e5e104c 100644
 --- a/core/ui/src/OnlineChatUI.cpp
 +++ b/core/ui/src/OnlineChatUI.cpp
-@@ -478,6 +478,38 @@ void NameButton(std::string_view text, ImU32 color, const std::string& uid, bool
+@@ -482,6 +482,37 @@ void NameButton(std::string_view text, ImU32 color, const std::string& uid, bool
    }
  }
  
@@ -403,32 +403,25 @@ index 469a53dda..5b9d7bbdb 100644
 +  draw->AddCircleFilled({0.5f * (x0 + x1), y1 - 2.2f * thick}, 0.7f * thick, col);
 +}
 +
-+
- // A line's text as it is copied: "bob: hello", "bob:" for an ignored player's hidden message, a
- // system line's own text.
+ // A line's text as it is copied: "bob: hello", a system line's own text.
  std::string CopyText(const Line& line)
-@@ -558,11 +590,16 @@ void DrawLine(const Line& line, size_t index, float scale)
+ {
+@@ -555,6 +586,12 @@ void DrawLine(const Line& line, size_t index)
    }
    ImGui::PushID(static_cast<int>(line.id));
    const bool own = line.kind == Line::Kind::Own;
-+  // A sender who has left the group is no member any more: ask Chat (rare).
-+  const Online::Chat::Member* m = FindMember(line.uid);
-+  if (m && m->mobile)
++  // A sender who has left the group is no member any more: no phone by them.
++  if (const Online::Chat::Member* m = FindMember(line.uid); m && m->mobile)
 +  {
 +    PhoneIcon(line.uid, ColorOf(line.color));
 +    ImGui::SameLine(0.0f, 0.25f * ImGui::CalcTextSize(" ").x);
 +  }
    NameButton(line.name + ":", ColorOf(line.color), line.uid, !own, 0.0f, index);
    ImGui::SameLine(0.0f, ImGui::CalcTextSize(" ").x);
- 
--  // A sender who has left the group is no member any more: ask Chat (rare).
--  const Online::Chat::Member* m = FindMember(line.uid);
-   const bool ignored = !own && (m ? m->hidden : Online::Chat::IsHidden(line.uid)) &&
-                        !s.revealed.contains(line.id);
-   if (ignored)
-@@ -1169,6 +1206,8 @@ void DrawMenuBarPlayers(float scale)
-     anyone = true;
-     ImGui::PushID(m.uid.c_str());
+   DrawText(line.text, ImGui::GetColorU32(ImGuiCol_Text), index, TextOffset(line));
+@@ -1203,6 +1240,8 @@ void DrawMenuBarPlayers(float scale)
+       ImGui::SameLine(0.0f, 5.0f * scale);
+     }
      // On the menu bar's text line (Options' label sits FramePadding.y below the item's top).
 +    if (m.mobile)
 +      PhoneIcon(m.uid, ColorOf(m.color), ImGui::GetStyle().FramePadding.y);
