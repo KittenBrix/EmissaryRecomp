@@ -74,6 +74,12 @@ PADKeyboardLayout PADGetKeyboardLayout();
 void PADSetB0xxKeyBinding(PADB0xxInput input, s32 scancode);
 // PAD_B0XX_INPUT_COUNT scancodes in PADB0xxInput order (defaults until set).
 const s32* PADGetB0xxKeyBindings(u32* count);
+// `port` plays the B0XX keys whatever the layout and its own keyboard bindings are (Brawl Online: a port Dolphin's
+// settings give the keyboard). Any thread.
+void PADSetB0xxPort(u32 port, BOOL active);
+BOOL PADIsB0xxPort(u32 port);
+// The keyboard plays `port`: its own bindings are on, or it is a B0XX port.
+BOOL PADIsKeyboardPort(u32 port);
 // Every binding back to its default key.
 void PADResetB0xxKeyBindings();
 

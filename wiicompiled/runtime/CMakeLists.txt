@@ -907,6 +907,11 @@ target_include_directories(mkw_runtime_config_tests PRIVATE
 target_compile_features(mkw_runtime_config_tests PRIVATE cxx_std_20)
 add_test(NAME mkw_runtime_config_tests COMMAND mkw_runtime_config_tests)
 
+add_executable(mkw_mixer_volume_tests "${CMAKE_CURRENT_LIST_DIR}/tests/mixer_volume_tests.cpp")
+target_include_directories(mkw_mixer_volume_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
+target_compile_features(mkw_mixer_volume_tests PRIVATE cxx_std_20)
+add_test(NAME mkw_mixer_volume_tests COMMAND mkw_mixer_volume_tests)
+
 add_executable(mkw_nand_save_tests "${CMAKE_CURRENT_LIST_DIR}/tests/nand_save_tests.cpp")
 target_include_directories(mkw_nand_save_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")
 target_compile_features(mkw_nand_save_tests PRIVATE cxx_std_17)
@@ -919,6 +924,17 @@ target_include_directories(mkw_sd_overlay_tests PRIVATE "${CMAKE_CURRENT_LIST_DI
 target_compile_features(mkw_sd_overlay_tests PRIVATE cxx_std_20)
 target_compile_options(mkw_sd_overlay_tests PRIVATE -UNDEBUG)
 add_test(NAME mkw_sd_overlay_tests COMMAND mkw_sd_overlay_tests)
+
+add_executable(mkw_sd_read_ahead_tests "${CMAKE_CURRENT_LIST_DIR}/tests/sd_read_ahead_tests.cpp")
+target_include_directories(mkw_sd_read_ahead_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
+target_compile_features(mkw_sd_read_ahead_tests PRIVATE cxx_std_20)
+target_compile_options(mkw_sd_read_ahead_tests PRIVATE -UNDEBUG)
+add_test(NAME mkw_sd_read_ahead_tests COMMAND mkw_sd_read_ahead_tests)
+
+add_executable(mkw_session_save_tests "${CMAKE_CURRENT_LIST_DIR}/tests/session_save_tests.cpp")
+target_include_directories(mkw_session_save_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
+target_compile_features(mkw_session_save_tests PRIVATE cxx_std_20)
+add_test(NAME mkw_session_save_tests COMMAND mkw_session_save_tests)
 
 add_executable(mkw_save_key_tests "${CMAKE_CURRENT_LIST_DIR}/tests/save_key_tests.cpp")
 target_include_directories(mkw_save_key_tests PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include")

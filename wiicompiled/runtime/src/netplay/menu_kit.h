@@ -50,6 +50,7 @@ struct Nav {
     bool start = false;                     // a controller's Start went down (it is in `confirm` too)
     bool prevTab = false, nextTab = false;  // a controller's L / R (shoulder or trigger) went down
     bool startHeld = false;                 // Start is held on a controller
+    bool held = false;                      // anything of the above is held on a controller
 };
 
 // The menus' last input came from a controller (true) or from the keyboard and mouse (false): which button prompts
@@ -153,6 +154,7 @@ inline Nav ReadNav(bool typing = false) {
     nav.right = (pressed & kRight) || ImGui::IsKeyPressed(ImGuiKey_RightArrow);
     nav.start = (pressed & kStart) != 0;
     nav.startHeld = (held & kStart) != 0;
+    nav.held = held != 0;
     nav.prevTab = (pressed & kL) != 0;
     nav.nextTab = (pressed & kR) != 0;
     nav.confirm = (pressed & (kA | kStart)) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) ||

@@ -11,6 +11,7 @@
 #include <aurora/aurora.h>
 
 #include <dolphin/pad.h>
+#include <dolphin/pad_b0xx.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_mouse.h>
@@ -103,8 +104,7 @@ void RefreshPadsLocked() {
     InputBindings::Apply(g_pads.data());
     g_keyboardOnAPort = false;
     for (uint32_t port = 0; port < PAD_MAX_CONTROLLERS; ++port) {
-        uint32_t count = 0;
-        if (PADGetKeyButtonBindings(port, &count) != nullptr) {
+        if (PADIsKeyboardPort(port)) {
             g_keyboardOnAPort = true;
         }
     }

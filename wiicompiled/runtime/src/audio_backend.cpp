@@ -1,5 +1,6 @@
 #include "audio_backend.h"
 
+#include "mixer_volume.h"
 #include "runtime_log.h"
 
 #include <algorithm>
@@ -199,6 +200,7 @@ SDL_AudioStream* AudioBackend::OpenDefaultStream(uint32_t sampleRate, uint32_t c
                              << " out" << std::endl;
     }
 #else
+    MixerVolume::Start();  // a replay at the volume Play has in Windows' mixer, before the first sound
     SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
 #endif
     if (!stream) {

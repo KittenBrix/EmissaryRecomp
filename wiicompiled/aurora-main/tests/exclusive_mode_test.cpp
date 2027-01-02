@@ -57,6 +57,25 @@ TEST(ExclusiveMode, SlowerModesStillTaken) {
   EXPECT_FLOAT_EQ(Pick(modes, 144.0f, 180.0f), 144.0f);
 }
 
+// Bug report #1189: a 165 Hz laptop screen with no 120 Hz mode went to 60 Hz for 60 frames and stuttered.
+TEST(ExclusiveMode, FastDesktopNotLeftForTheFrameRateItself) {
+  const std::vector<SDL_DisplayMode> laptop = {Mode(1920, 1080, 165.0f), Mode(1920, 1080, 60.0f),
+                                               Mode(1920, 1080, 59.94f)};
+  EXPECT_FLOAT_EQ(Pick(laptop, 165.0f, 60.0f), 165.0f);
+  EXPECT_FLOAT_EQ(Pick(laptop, 165.0f, 180.0f), 165.0f);
+  // Twice the frames is still taken, and so is the frame rate itself on a desktop not much faster.
+  const std::vector<SDL_DisplayMode> with120 = {Mode(1920, 1080, 165.0f), Mode(1920, 1080, 120.0f),
+                                                Mode(1920, 1080, 60.0f)};
+  EXPECT_FLOAT_EQ(Pick(with120, 165.0f, 60.0f), 120.0f);
+  EXPECT_FLOAT_EQ(Pick(with120, 165.0f, 120.0f), 120.0f);
+  // Nor for a slower mode that is no multiple.
+  const std::vector<SDL_DisplayMode> with100 = {Mode(1920, 1080, 165.0f), Mode(1920, 1080, 100.0f),
+                                                Mode(1920, 1080, 60.0f)};
+  EXPECT_FLOAT_EQ(Pick(with100, 165.0f, 60.0f), 165.0f);
+  const std::vector<SDL_DisplayMode> slow = {Mode(1920, 1080, 75.0f), Mode(1920, 1080, 60.0f)};
+  EXPECT_FLOAT_EQ(Pick(slow, 75.0f, 60.0f), 60.0f);
+}
+
 TEST(ExclusiveMode, DesktopWhenNothingElse) {
   EXPECT_FLOAT_EQ(Pick({}, 75.0f, 60.0f), 75.0f);
   EXPECT_FLOAT_EQ(Pick({Mode(2560, 1440, 60.0f)}, 75.0f, 60.0f), 75.0f);

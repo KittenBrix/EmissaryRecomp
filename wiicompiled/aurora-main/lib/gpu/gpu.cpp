@@ -30,6 +30,13 @@
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_vulkan.h>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -671,18 +678,85 @@ void write_buffer(const BufferObject& dst, uint32_t offset, const void* data, ui
   enc.submit();
 }
 
+#if defined(__APPLE__)
+constexpr const char* kFailedCommandBuffers = "WiiCompiled.metal.failed_command_buffers";  // AuroraSDL3Patches.cmake
+static std::atomic<uint64_t> g_failedUploads{0};  // note_failed_upload
+
+uint64_t failed_command_buffers() noexcept {
+  return static_cast<uint64_t>(SDL_GetNumberProperty(SDL_GetGlobalProperties(), kFailedCommandBuffers, 0)) +
+         g_failedUploads.load(std::memory_order_relaxed);
+}
+
+bool note_failed_upload() noexcept {
+  g_failedUploads.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
+// Test hook: AURORA_TEST_LOSE_UPLOADS=N loses every Nth texture upload, as a command buffer iOS fails for want of
+// memory does: the texture keeps what its memory held, and failed_command_buffers counts it. The first
+// AURORA_TEST_LOSE_UPLOADS_TIMES (default 50) only.
+static bool test_lose_upload() {
+  static const auto number = [](const char* name, uint64_t otherwise) {
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::strtoull(value, nullptr, 10) : otherwise;
+  };
+  static const uint64_t every = number("AURORA_TEST_LOSE_UPLOADS", 0);
+  static const uint64_t times = number("AURORA_TEST_LOSE_UPLOADS_TIMES", 50);
+  static std::atomic<uint64_t> uploads{0};
+  static std::atomic<uint64_t> lost{0};
+  if (every == 0 || lost.load(std::memory_order_relaxed) >= times ||
+      (uploads.fetch_add(1, std::memory_order_relaxed) + 1) % every != 0) {
+    return false;
+  }
+  lost.fetch_add(1, std::memory_order_relaxed);
+  return note_failed_upload();
+}
+#else
+uint64_t failed_command_buffers() noexcept { return 0; }
+bool note_failed_upload() noexcept { return false; }
+static bool test_lose_upload() { return false; }
+#endif
+
+std::optional<uint64_t> FailedUploadWatch::take(const char* who) noexcept {
+  const uint64_t failed = failed_command_buffers();
+  const uint64_t now = SDL_GetTicks();
+  if (failed == seen) {
+    cleanTicks = now;
+    return std::nullopt;
+  }
+  if (now - lastTicks < waitMs) {
+    return std::nullopt;
+  }
+  waitMs = waitMs == 0 || now - lastTicks > 10000 ? 1000 : std::min<uint64_t>(waitMs * 2, 8000);
+  // A command buffer may fail some time after it was submitted (a GPU that hangs is given a few seconds).
+  constexpr uint64_t kInFlightMs = 3000;
+  const uint64_t since = cleanTicks > kInFlightMs ? cleanTicks - kInFlightMs : 0;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  Log.warn("{} GPU command buffers or uploads failed ({} MB left for the app): {} of the last {} ms made again",
+           failed - seen, os_proc_available_memory() / (1024 * 1024), who, now - since);
+#else
+  Log.warn("{} GPU command buffers or uploads failed: {} of the last {} ms made again", failed - seen, who, now - since);
+#endif
+  seen = failed;
+  lastTicks = now;
+  cleanTicks = now;
+  return since;
+}
+
 void write_texture(const TextureObject& dst, uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t mip,
                    uint32_t layer, const void* data, uint32_t bytesPerRow, uint32_t rowsPerLayer) {
   const uint32_t size = bytesPerRow * rowsPerLayer;
-  if (size == 0) {
+  if (size == 0 || test_lose_upload()) {
     return;
   }
   auto staging = create_transfer_buffer(true, size);
   if (!staging) {
+    note_failed_upload();
     return;
   }
   void* mapped = map_upload_buffer(*staging);
   if (mapped == nullptr) {
+    note_failed_upload();
     return;
   }
   std::memcpy(mapped, data, size);
@@ -1540,12 +1614,18 @@ bool prepare_locals(Encoder& encoder) {
     return false;
   }
   const uint32_t generation = g_deviceGeneration.load(std::memory_order_relaxed);
+  static FailedUploadWatch failedUploads;
+  static uint64_t uploadedTicks = 0;
+  if (const auto since = failedUploads.take("Locals Mode's textures"); since && uploadedTicks >= *since) {
+    g_localsUploaded = 0;
+  }
   if (g_localsUploaded == scene->version && g_localsGeneration == generation) {
     return g_localsRoom && g_localsLight && g_localsGlass && g_localsSampler;
   }
   release_locals_textures();
   g_localsUploaded = scene->version;  // one try per scene and device: a failure is logged once, then crt 1 shows
   g_localsGeneration = generation;
+  uploadedTicks = SDL_GetTicks();
   uint32_t mips = 1;
   while ((std::max(scene->roomWidth, scene->roomHeight) >> mips) != 0) {
     ++mips;
@@ -2033,9 +2113,11 @@ void load_custom_vulkan_driver() noexcept {
 
 // ---- the Vulkan pipeline cache file ----
 
-// SDL_GPU's Vulkan pipelines go through a VkPipelineCache seeded from UserData/Cache/vulkan_pipeline_cache.bin
+// SDL_GPU's Vulkan pipelines go through a VkPipelineCache seeded from
+// UserData/Cache/vulkan_pipeline_cache_<vendor>_<device>.bin, a file for each GPU
 // (AuroraSDL3Patches.cmake, "Vulkan pipeline cache"), and its data is saved there again as pipelines are built
-// (gfx/pipeline_cache.cpp: the cache writer thread, at most every 20 s once the build queue is empty, and at the end).
+// (gfx/pipeline_cache.cpp: the cache writer thread, once enough new ones are built and the build queue is empty, now and
+// then during a long queue, and at the end: aurora_save_pipeline_cache when the window closes).
 // Without it a start was quick only while the driver's own disk cache still held this game's pipelines: on Brawl
 // Online bug report #646 (Ubuntu, NVIDIA RTX A5000) every start built its ~3,900 cached pipelines at 60-120 ms each.
 // No Vulkan headers here (see VK_EXT_device_fault): the cache is a non-dispatchable handle, a pointer on 64-bit.
@@ -2049,6 +2131,7 @@ struct VulkanPipelineCacheFile {
   PFN_GetPipelineCacheData get = nullptr;
   std::string path;
   size_t savedBytes = 0;
+  size_t limit = 0;  // a larger file would not be read again: not written
 };
 std::mutex g_vkPipelineCacheMutex;
 VulkanPipelineCacheFile g_vkPipelineCache;
@@ -2075,8 +2158,17 @@ static void read_vulkan_pipeline_cache(SDL_PropertiesID props) {
     Log.warn("Vulkan pipeline cache: none ({})", status);
     return;
   }
+  std::string path = SDL_GetStringProperty(props, "WiiCompiled.vulkan.pipeline_cache_path", g_vkPipelineCachePath.c_str());
+  if (SDL_GetBooleanProperty(props, "WiiCompiled.vulkan.pipeline_cache_older_file", false)) {
+    // This GPU's file from before each GPU had its own: it takes the new name.
+    std::error_code error;
+    std::filesystem::rename(fs_path_from_string(g_vkPipelineCachePath), fs_path_from_string(path), error);
+    if (error) {
+      Log.warn("Vulkan pipeline cache: could not rename {}: {}", g_vkPipelineCachePath, error.message());
+    }
+  }
   if (loaded > 0) {
-    Log.info("Vulkan pipeline cache: {:.1f} MiB from {}", loaded / 1048576.0, g_vkPipelineCachePath);
+    Log.info("Vulkan pipeline cache: {:.1f} MiB from {}", loaded / 1048576.0, path);
   } else {
     Log.info("Vulkan pipeline cache: starts empty ({})", status);
   }
@@ -2093,10 +2185,14 @@ static void read_vulkan_pipeline_cache(SDL_PropertiesID props) {
       .device = device,
       .cache = cache,
       .get = reinterpret_cast<PFN_GetPipelineCacheData>(getDeviceProc(device, "vkGetPipelineCacheData")),
-      .path = g_vkPipelineCachePath,
+      .path = std::move(path),
       .savedBytes = loaded,
+      .limit = static_cast<size_t>(
+          std::max<Sint64>(SDL_GetNumberProperty(props, "WiiCompiled.vulkan.pipeline_cache_limit", 0), 0)),
   };
 }
+
+void finish_pipeline_cache_save() noexcept { std::lock_guard lock{g_vkPipelineCacheMutex}; }
 
 bool save_pipeline_cache() noexcept {
   std::lock_guard lock{g_vkPipelineCacheMutex};
@@ -2107,6 +2203,12 @@ bool save_pipeline_cache() noexcept {
   const auto started = std::chrono::steady_clock::now();
   size_t size = 0;
   if (cache.get(cache.device, cache.cache, &size, nullptr) != VkSuccess || size == 0 || size == cache.savedBytes) {
+    return false;
+  }
+  if (cache.limit != 0 && size > cache.limit) {
+    Log.warn("Vulkan pipeline cache: not saved, {:.1f} MiB is over the limit of {} MiB", size / 1048576.0,
+             cache.limit >> 20);
+    cache.savedBytes = size;  // said once per size
     return false;
   }
   constexpr size_t HeaderSize = 24;  // "WCVKPC1\0", CRC-32 of the data, 4 zero bytes, the data's size (64 bits)
@@ -2268,6 +2370,8 @@ bool initialize(AuroraBackend auroraBackend) {
                           SDL_GPUTextureSupportsFormat(g_device, SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM,
                                                        SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
   const auto size = window::get_window_size();
+  // The saved outlines, set before the start (aurora.h): the boot prewarm builds for the depth format they draw with.
+  gfx::outline::apply_pending_style();
   g_graphicsConfig = GraphicsConfig{
       .surfaceFormat = SDL_GetGPUSwapchainTextureFormat(g_device, g_window),
       .surfaceWidth = size.native_fb_width,

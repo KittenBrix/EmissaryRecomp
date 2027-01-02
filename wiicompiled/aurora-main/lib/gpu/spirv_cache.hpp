@@ -20,8 +20,9 @@ void remember(const Key& key, const std::vector<uint32_t>& words);
 
 // The boot prewarm has built every cached pipeline: the file's copy in memory goes (a later request reads its record
 // from the file), and a file that is mostly shaders nothing asked for (made by an older version's shader generator) is
-// written again without them.
-void prewarm_finished();
+// written again without them. everyShaderAsked false: the prewarm left pipelines out whose shaders are still wanted
+// (looks that are off), so nothing goes.
+void prewarm_finished(bool everyShaderAsked = true);
 
 struct Stats {
   uint64_t found = 0;

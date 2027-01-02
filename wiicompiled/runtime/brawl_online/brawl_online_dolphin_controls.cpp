@@ -7,6 +7,7 @@
 #include "brawl_online_bridge.h"
 #include "env_utf8.h"
 
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -31,6 +32,7 @@ extern char** environ;
 
 #if MKW_DOLPHIN_CONTROLS
 #include "BrawlOnline/DolphinPads.h"
+#include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/ControllerInterface/CoreDevice.h"
 #endif
 
@@ -48,6 +50,25 @@ std::chrono::steady_clock::time_point s_next_check{};
 // for the pads several times a frame, and relative inputs (the mouse) count their motion per read.
 std::chrono::steady_clock::time_point s_next_update{};
 std::chrono::steady_clock::time_point s_next_sdl_sync{};
+// Dolphin's keyboard and mouse inputs read nothing while either is set: the chat box is typed in, or the runtime's
+// B0XX keys play a port.
+std::atomic_bool s_chat_has_keyboard{false};
+std::atomic_bool s_b0xx_has_keyboard{false};
+// The ports whose device in Dolphin's settings is the keyboard and mouse (checked once a second, with the settings).
+std::array<std::atomic_bool, 4> s_keyboard_port{};
+
+void UpdateKeyboardMouseBlock() {
+    ciface::Core::SetKeyboardMouseBlocked(s_chat_has_keyboard || s_b0xx_has_keyboard);
+}
+
+void FindKeyboardPorts() {
+    for (int port = 0; port < 4; ++port) {
+        ciface::Core::DeviceQualifier qualifier;
+        qualifier.FromString(DP::DefaultDevice(port));
+        const auto device = g_controller_interface.FindDevice(qualifier);
+        s_keyboard_port[port] = device != nullptr && device->IsKeyboardAndMouse();
+    }
+}
 #ifdef _WIN32
 HANDLE s_window_process = nullptr;
 // Dolphin's Controllers window lives only as long as the game: a job that ends it when the game's process ends, however
@@ -129,6 +150,7 @@ void DolphinControlsRead(bool window_has_focus, Pad* pads, int* si_devices) {
                 std::fprintf(stderr, "[brawl-online] Dolphin's controls: loaded again (%s)\n",
                              DP::Active() ? "on" : "off");
             }
+            FindKeyboardPorts();
         }
     }
     const auto now = std::chrono::steady_clock::now();
@@ -201,7 +223,20 @@ void DolphinControlsRumble(int port, double strength) {
 // START, locked in from it, so the room's next game played port 2 instead of the controller in port 1). The runtime's
 // own keyboard pad rests by PADBlockKeyboard (settings_overlay.cpp); this is Dolphin's side of the same.
 void DolphinControlsBlockKeyboardMouse(bool blocked) {
-    ciface::Core::SetKeyboardMouseBlocked(blocked);
+    s_chat_has_keyboard = blocked;
+    UpdateKeyboardMouseBlock();
+}
+
+void DolphinControlsRestKeyboardMouse(bool rest) {
+    if (s_b0xx_has_keyboard.exchange(rest) == rest) return;
+    std::fprintf(stderr, "[brawl-online] Dolphin's controls: keyboard and mouse %s\n",
+                 rest ? "rest, the B0XX keys play" : "play again");
+    UpdateKeyboardMouseBlock();
+}
+
+bool DolphinControlsKeyboardPort(int port) {
+    return port >= 0 && port < 4 && DP::Active() && DP::SiDevice(port) == DP::SI_STANDARD_CONTROLLER &&
+           s_keyboard_port[port];
 }
 
 bool DolphinControlsUseKey(const char* key) {
@@ -312,6 +347,8 @@ void DolphinControlsRead(bool, Pad*, int*) {}
 void DolphinControlsPeek(bool, Pad*, int*) {}
 void DolphinControlsRumble(int, double) {}
 void DolphinControlsBlockKeyboardMouse(bool) {}
+void DolphinControlsRestKeyboardMouse(bool) {}
+bool DolphinControlsKeyboardPort(int) { return false; }
 bool DolphinControlsUseKey(const char*) { return false; }
 void DolphinControlsDevice(int, char* out, size_t size) { if (size) *out = '\0'; }
 bool DolphinControllersAvailable() { return false; }

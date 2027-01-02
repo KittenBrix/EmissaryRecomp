@@ -642,6 +642,48 @@ Object Dispatch(const std::string& cmd, const Object& a) {
     if (cmd == "replay_status") {
         Object r = Gprb::Session::PlaybackStatus();
         r["comm"] = picojson::value(Gprb::Replay::Playback::Status());
+        // What the overlay draws: the stars (with their place in the launcher's list) and the list buttons.
+        picojson::array marks;
+        for (const auto& m : Gprb::Session::GetPlaybackInfo().marks) {
+            picojson::object o;
+            o["start"] = picojson::value(static_cast<double>(m.start));
+            o["end"] = picojson::value(static_cast<double>(m.end));
+            o["position"] = picojson::value(static_cast<double>(m.position));
+            o["saved"] = picojson::value(m.saved);
+            marks.emplace_back(std::move(o));
+        }
+        r["marks"] = picojson::value(std::move(marks));
+        const auto nav = Gprb::Replay::Playback::GetNav();
+        picojson::object n;
+        n["shown"] = picojson::value(nav.shown);
+        n["position"] = picojson::value(static_cast<double>(nav.position));
+        n["total"] = picojson::value(static_cast<double>(nav.total));
+        n["prev_replay"] = picojson::value(nav.prev_replay);
+        n["next_replay"] = picojson::value(nav.next_replay);
+        n["clips"] = picojson::value(nav.clips);
+        r["nav"] = picojson::value(std::move(n));
+        // Auto play's countdown, and the launcher's side of the overlay (<comm>.overlay.json).
+        const auto next = Gprb::Replay::Playback::GetNextCountdown();
+        picojson::object nx;
+        nx["shown"] = picojson::value(next.shown);
+        nx["waiting"] = picojson::value(next.waiting);
+        r["next"] = picojson::value(std::move(nx));
+        const auto ov = Gprb::Replay::Playback::GetOverlayView();
+        picojson::object ovo;
+        ovo["accent"] = picojson::value(ov.has_accent ? fmt::format("#{:02x}{:02x}{:02x}", ov.accent[0], ov.accent[1],
+                                                                      ov.accent[2]) :
+                                                          std::string());
+        picojson::array toasts;
+        for (const auto& t : ov.toasts) {
+            picojson::object to;
+            to["label"] = picojson::value(t.label);
+            to["text"] = picojson::value(t.text);
+            to["progress"] = picojson::value(static_cast<double>(t.progress));
+            to["state"] = picojson::value(t.state);
+            toasts.emplace_back(std::move(to));
+        }
+        ovo["toasts"] = picojson::value(std::move(toasts));
+        r["overlay"] = picojson::value(std::move(ovo));
         return r;
     }
     if (cmd == "replay_control") {
@@ -671,6 +713,48 @@ Object Dispatch(const std::string& cmd, const Object& a) {
             }
         }
         throw Error("unknown replay command " + action);
+    }
+    // The overlay's list buttons, "Save as highlight" / Render and Auto play's countdown (Dolphin's CmdReplayNav,
+    // CmdReplaySaveClip, CmdReplayNext).
+    if (cmd == "replay_nav") {
+        using Gprb::Replay::Playback::NavAction;
+        static const std::pair<const char*, NavAction> actions[] = {{"prevReplay", NavAction::PrevReplay},
+                                                                    {"prevClip", NavAction::PrevClip},
+                                                                    {"nextClip", NavAction::NextClip},
+                                                                    {"nextReplay", NavAction::NextReplay}};
+        const std::string action = Str(a, "action");
+        for (const auto& [name, nav] : actions) {
+            if (action != name) continue;
+            Gprb::Replay::Playback::RequestNav(nav, Gprb::Session::GetPlaybackInfo().shown);
+            return Gprb::Replay::Playback::Status();
+        }
+        throw Error("unknown list button " + action);
+    }
+    if (cmd == "replay_save_clip") {
+        const auto frame = [&](const char* key) {
+            const picojson::value* v = Find(a, key);
+            if (!v || !v->is<double>()) throw Error(std::string("argument '") + key + "' must be a frame");
+            return static_cast<s64>(v->get<double>());
+        };
+        const s64 start = frame("start"), end = frame("end");
+        const std::string render = Find(a, "render") ? Str(a, "render") : std::string();
+        if (!render.empty() && render != "music" && render != "nomusic")
+            throw Error("render must be music or nomusic");
+        Object r;
+        r["can_save"] = picojson::value(Gprb::Replay::Playback::CanSaveClip());
+        r["saved"] = picojson::value(render.empty() ? Gprb::Replay::Playback::SaveClip(start, end)
+                                                    : Gprb::Replay::Playback::RequestRender(
+                                                          start, end, render == "music", !Bool(a, "star", false)));
+        r["comm"] = picojson::value(Gprb::Replay::Playback::Status());
+        return r;
+    }
+    if (cmd == "replay_next") {
+        const std::string action = Str(a, "action");
+        if (action == "cancel") Gprb::Replay::Playback::CancelNext();
+        else if (action == "clip_mode" || action == "clip_mode_off")
+            Gprb::Replay::Playback::SetClipMode(action == "clip_mode");
+        else throw Error("unknown action " + action);
+        return Gprb::Replay::Playback::Status();
     }
     // The replay being recorded (Dolphin's CmdReplayRecording).
     if (cmd == "replay_recording") {
