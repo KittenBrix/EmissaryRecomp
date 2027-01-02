@@ -20,6 +20,7 @@
 #include <aurora/profiling.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <cstdint>
@@ -1355,6 +1356,18 @@ void notify_copy_texture_created() noexcept {
 }
 
 
+// Draws that sampled an EFB copy an earlier frame made (aurora_carried_copy_samples).
+static std::atomic<uint32_t> s_carriedCopySamples{0};
+extern "C" uint32_t aurora_carried_copy_samples() { return s_carriedCopySamples.load(std::memory_order_relaxed); }
+
+// Only copies made a few frames ago: one remade every frame, whatever a rollback's re-runs skipped in between, and not
+// one drawn once and kept (Brawl's name tags).
+static void note_carried_copy(const GXState::CopyTextureRef& copyRef) noexcept {
+  constexpr u32 kRecentFrames = 16;
+  const u32 age = gfx::current_frame() - copyRef.lastProducedFrame;
+  if (age != 0 && age <= kRecentFrames) s_carriedCopySamples.fetch_add(1, std::memory_order_relaxed);
+}
+
 GXState::CopyTextureRef* find_cached_copy_texture(const void* copyDest, const GXTexObj_& obj) noexcept {
   const GXState::CopyTextureKey key{
       .dest = copyDest,
@@ -1367,6 +1380,7 @@ GXState::CopyTextureRef* find_cached_copy_texture(const void* copyDest, const GX
     return nullptr;
   }
   mark_copy_texture_sampled(copyDest, cached->second);
+  note_carried_copy(cached->second);
   return &cached->second;
 }
 
@@ -1393,6 +1407,7 @@ GXState::CopyTextureRef* find_copy_texture_for_texobj(const GXTexObj_& obj) noex
   const auto exact = g_gxState.copyTextures.find(obj.data);
   if (exact != g_gxState.copyTextures.end() && copy_ref_matches_texobj(exact->second, obj)) {
     mark_copy_texture_sampled(obj.data, exact->second);
+    note_carried_copy(exact->second);
     return &exact->second;
   }
   // NSMBW debugging: NSMBW_LOG_COPY_MISSES logs a texture whose address holds an EFB copy that it

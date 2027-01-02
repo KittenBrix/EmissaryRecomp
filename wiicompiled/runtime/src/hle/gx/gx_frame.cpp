@@ -74,6 +74,9 @@ void BeginNextAuroraFrameWithRetry(std::chrono::milliseconds timeout) {
             g_auroraFrameActive.store(true, std::memory_order_release);
             return;
         }
+        // No frame comes any more: the game only runs on to write its save, which has 8 s (GameShutdown), and waiting
+        // here several times a frame used them up.
+        if (aurora_closing_for_lost_device()) return;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     // Retry window expired: the aurora frame stays INACTIVE and every GX
