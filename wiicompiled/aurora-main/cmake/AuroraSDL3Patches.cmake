@@ -358,6 +358,159 @@ char *SDL_SYS_GetCurrentDirectory(void)
     }
 ]==])
 
+  # Vulkan, a GPU that stops answering (Brawl Online bug report #1245: an RX 9070 XT whose driver stopped finishing
+  # work in three matches, with no driver reset after it; each time the game froze for good, once for 2.5 hours).
+  # In all three hang dumps the presenter (VULKAN_WaitAndAcquireSwapchainTexture) and the frame worker waited in
+  # VULKAN_WaitForFences, vkWaitForFences without a time limit, and the game thread waited for the frame worker.
+  # Direct3D 12 has had a limit since bug report #849 (below). The wait now goes 100 ms at a time, and after 100 of
+  # them (10 s of waiting, counted in waits so a PC that sleeps through one is not taken for a stopped GPU) the
+  # renderer is marked: every later wait and submit fails at once. Vulkan can't take a device away from itself as
+  # Direct3D 12 can (ID3D12Device5::RemoveDevice), and destroying one with work pending may wait for that same work,
+  # so aurora closes the game on this error (gpu.cpp, stopped_answering) and makes no new device.
+  # VULKAN_Wait waits for the submitted work the same way before vkDeviceWaitIdle, which has no limit of its own.
+  # vkAcquireNextImageKHR stays without a limit: a compositor may hold a hidden window's image for as long as it likes.
+  # Test hook: WIICOMPILED_TEST_VULKAN_HANG_AT_WAIT=N makes every fence wait from the process's Nth on see a GPU that
+  # finishes nothing.
+  _aurora_sdl3_replace("${_vk}" "Vulkan GPU that stops answering (renderer field)"
+[==[    SDL_Mutex *defragGate;
+    SDL_AtomicInt recordingCommandBuffers;
+]==]
+[==[    SDL_Mutex *defragGate;
+    SDL_AtomicInt recordingCommandBuffers;
+
+    SDL_AtomicInt wiiGpuStopped; // WiiCompiled: VULKAN_INTERNAL_WiiWaitForFences gave up on the GPU
+]==])
+  _aurora_sdl3_replace("${_vk}" "Vulkan GPU that stops answering (create)"
+[==[    SDL_SetAtomicInt(&renderer->recordingCommandBuffers, 0);
+]==]
+[==[    SDL_SetAtomicInt(&renderer->recordingCommandBuffers, 0);
+    SDL_SetAtomicInt(&renderer->wiiGpuStopped, 0);
+]==])
+  _aurora_sdl3_replace("${_vk}" "Vulkan GPU that stops answering (fence wait)"
+[==[static bool VULKAN_WaitForFences(
+    SDL_GPURenderer *driverData,
+    bool waitAll,
+    SDL_GPUFence *const *fences,
+    Uint32 numFences)
+{
+]==]
+[==[/* WiiCompiled (AuroraSDL3Patches.cmake, Brawl Online bug report #1245): a fence wait that a GPU which stopped
+   answering can't hold for good. Aurora looks for this text. */
+#define VULKAN_WII_GPU_STOPPED "vkWaitForFences: the GPU stopped answering"
+#define VULKAN_WII_WAIT_SLICE_NS 100000000ull
+#define VULKAN_WII_WAIT_SLICES 100
+
+/* Test hook: WIICOMPILED_TEST_VULKAN_HANG_AT_WAIT=N */
+static bool VULKAN_INTERNAL_WiiTestHang(void)
+{
+    static SDL_AtomicInt waits;
+    const char *value = SDL_getenv("WIICOMPILED_TEST_VULKAN_HANG_AT_WAIT");
+    const int at = value != NULL ? SDL_atoi(value) : 0;
+    const int wait = at > 0 ? SDL_AddAtomicInt(&waits, 1) + 1 : 0;
+    if (at > 0 && wait == at) {
+        SDL_LogError(SDL_LOG_CATEGORY_GPU, "WIICOMPILED_TEST_VULKAN_HANG_AT_WAIT: from this fence wait on the GPU finishes nothing");
+    }
+    return at > 0 && wait >= at;
+}
+
+/* False with the error set: the wait failed, or the GPU stopped (then wiiGpuStopped is set for good). */
+static bool VULKAN_INTERNAL_WiiWaitForFences(
+    VulkanRenderer *renderer,
+    const VkFence *fences,
+    Uint32 count,
+    bool waitAll)
+{
+    const bool testHang = VULKAN_INTERNAL_WiiTestHang();
+    for (Uint32 slice = 0; slice < VULKAN_WII_WAIT_SLICES; slice += 1) {
+        VkResult result = VK_TIMEOUT;
+        if (SDL_GetAtomicInt(&renderer->wiiGpuStopped) != 0) {
+            return SDL_SetError("%s", VULKAN_WII_GPU_STOPPED);
+        }
+        if (testHang) {
+            SDL_Delay((Uint32)(VULKAN_WII_WAIT_SLICE_NS / 1000000));
+        } else {
+            result = renderer->vkWaitForFences(renderer->logicalDevice, count, fences, waitAll, VULKAN_WII_WAIT_SLICE_NS);
+        }
+        if (result == VK_SUCCESS) {
+            return true;
+        }
+        if (result != VK_TIMEOUT) {
+            CHECK_VULKAN_ERROR_AND_RETURN(result, vkWaitForFences, false);
+        }
+    }
+    if (SDL_CompareAndSwapAtomicInt(&renderer->wiiGpuStopped, 0, 1)) {
+        SDL_LogError(SDL_LOG_CATEGORY_GPU, "Vulkan: the GPU finished nothing in 10000 ms of waiting, and the driver reports no lost device");
+    }
+    return SDL_SetError("%s", VULKAN_WII_GPU_STOPPED);
+}
+
+static bool VULKAN_WaitForFences(
+    SDL_GPURenderer *driverData,
+    bool waitAll,
+    SDL_GPUFence *const *fences,
+    Uint32 numFences)
+{
+]==])
+  _aurora_sdl3_replace("${_vk}" "Vulkan GPU that stops answering (bounded fence wait)"
+[==[    result = renderer->vkWaitForFences(
+        renderer->logicalDevice,
+        numFences,
+        vkFences,
+        waitAll,
+        SDL_MAX_UINT64);
+
+    CHECK_VULKAN_ERROR_AND_RETURN(result, vkWaitForFences, false);
+
+    SDL_stack_free(vkFences);
+]==]
+[==[    /* WiiCompiled: AuroraSDL3Patches.cmake (bug report #1245) */
+    const bool wiiWaited = VULKAN_INTERNAL_WiiWaitForFences(renderer, vkFences, numFences, waitAll);
+
+    SDL_stack_free(vkFences);
+
+    if (!wiiWaited) {
+        return false;
+    }
+]==])
+  _aurora_sdl3_replace("${_vk}" "Vulkan GPU that stops answering (device wait)"
+[==[    SDL_LockMutex(renderer->submitLock);
+
+    result = renderer->vkDeviceWaitIdle(renderer->logicalDevice);
+]==]
+[==[    SDL_LockMutex(renderer->submitLock);
+
+    /* WiiCompiled: AuroraSDL3Patches.cmake (bug report #1245), vkDeviceWaitIdle has no time limit. Any other failure
+       is left to it to report. */
+    for (i = 0; i < renderer->submittedCommandBufferCount; i += 1) {
+        if (!VULKAN_INTERNAL_WiiWaitForFences(renderer, &renderer->submittedCommandBuffers[i]->inFlightFence->fence, 1, true)) {
+            break;
+        }
+    }
+    if (SDL_GetAtomicInt(&renderer->wiiGpuStopped) != 0) {
+        SDL_UnlockMutex(renderer->submitLock);
+        return SDL_SetError("%s", VULKAN_WII_GPU_STOPPED);
+    }
+
+    result = renderer->vkDeviceWaitIdle(renderer->logicalDevice);
+]==])
+  _aurora_sdl3_replace("${_vk}" "Vulkan GPU that stops answering (submit)"
+[==[        renderer->claimedWindowCount == 0;
+
+    SDL_LockMutex(renderer->submitLock);
+
+    // FIXME: Can this just be permanent?
+]==]
+[==[        renderer->claimedWindowCount == 0;
+
+    if (SDL_GetAtomicInt(&renderer->wiiGpuStopped) != 0) { /* WiiCompiled: AuroraSDL3Patches.cmake (bug report #1245) */
+        return SDL_SetError("%s", VULKAN_WII_GPU_STOPPED);
+    }
+
+    SDL_LockMutex(renderer->submitLock);
+
+    // FIXME: Can this just be permanent?
+]==])
+
   # macOS: open libusb devices without detaching the kernel's driver first. The GameCube adapter (WUP-028) is a HID
   # interface that macOS's HID driver holds; libusb can detach it only with root or a device-access entitlement
   # (LIBUSB_ERROR_ACCESS), and hidapi gave the device up on that failure, so no controller on the adapter ever showed.

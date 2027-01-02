@@ -126,6 +126,17 @@ void close_for_lost_device(const char* why) noexcept {
   SDL_PushEvent(&quit);
 }
 
+// SDL's Vulkan waits give up on a GPU that finished nothing for 10 s without the driver reporting a lost device
+// (AuroraSDL3Patches.cmake, "Vulkan GPU that stops answering"; Brawl Online bug report #1245). The stuck device can't
+// be taken away or safely destroyed, so there is no new one: the game saves and closes. True: that is the error.
+bool stopped_answering(const char* error) noexcept {
+  if (error == nullptr || std::string_view(error).find("the GPU stopped answering") == std::string_view::npos) {
+    return false;
+  }
+  close_for_lost_device("Vulkan: the GPU stopped answering");
+  return true;
+}
+
 // ---- object lifetimes ----
 
 TextureObject::~TextureObject() {
@@ -433,6 +444,9 @@ static void note_submit_result(bool ok) {
     return;
   }
   const char* error = SDL_GetError();
+  if (stopped_answering(error)) {
+    return;  // each later submit fails too, until the game has closed
+  }
   Log.error("Failed to submit a command buffer: {}", error);
   const uint32_t inARow = g_failedSubmitsInARow.fetch_add(1, std::memory_order_relaxed) + 1;
   if (names_lost_device(error) || inARow >= 120) {
@@ -2058,7 +2072,7 @@ void finish_pipeline_cache_save() noexcept { std::lock_guard lock{g_vkPipelineCa
 bool save_pipeline_cache() noexcept {
   std::lock_guard lock{g_vkPipelineCacheMutex};
   auto& cache = g_vkPipelineCache;
-  if (cache.get == nullptr || device_lost()) {
+  if (cache.get == nullptr || device_lost() || closing_for_lost_device()) {
     return false;
   }
   const auto started = std::chrono::steady_clock::now();
@@ -2291,6 +2305,9 @@ void release_surface() noexcept {
 bool refresh_surface(bool recreate) {
   if (g_device == nullptr) {
     return false;
+  }
+  if (closing_for_lost_device()) {
+    return false;  // destroying the swapchain may wait for the GPU that stopped answering
   }
   if (!window::is_presentable()) {
     release_surface();

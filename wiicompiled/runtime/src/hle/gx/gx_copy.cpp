@@ -277,7 +277,10 @@ uint32_t s_lateDrawReturns = 0;    // logged returns to the early present
 // worker, replay during encode; aurora_end_frame would join there anyway.
 void PresentFrame(bool atDisplayCopy) {
     aurora_wait_for_frame_worker();
-    settings_overlay::Draw();
+    // Closing because the graphics device is gone: no frame begins any more, so ImGui has none to draw in, but outside a
+    // match the game runs on until its save is written (GameShutdown). Drawing the menus then crashed the game before
+    // that (found with Brawl Online bug report #1245).
+    if (!aurora_closing_for_lost_device()) settings_overlay::Draw();
     // At the copy: seal, pace to the VI retrace boundary (not under deterministic timing, where a match's frame is held
     // to its due time by Aurora instead) and pre-warm the next frame.
     VI_HLE_PresentFrame(/*presentedXfb=*/true, /*paceToRetrace=*/atDisplayCopy, atDisplayCopy);

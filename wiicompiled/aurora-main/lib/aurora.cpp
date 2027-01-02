@@ -1222,8 +1222,11 @@ bool present_presentation_job(const PresentationJob& job) {
           std::chrono::duration_cast<std::chrono::nanoseconds>(PresentClock::now() - acquireStarted);
       g_lastAcquireNanos.store(acquireDuration.count(), std::memory_order_relaxed);
       if (!acquireOk) {
-        Log.warn("Swapchain image acquisition failed: {}", SDL_GetError());
-        request_surface_reconfigure();
+        const char* error = SDL_GetError();
+        Log.warn("Swapchain image acquisition failed: {}", error);
+        if (!gpu::stopped_answering(error)) {
+          request_surface_reconfigure();
+        }
       }
       if (swapchainTexture != nullptr) {
         const SDL_GPUColorTargetInfo colorTarget{
