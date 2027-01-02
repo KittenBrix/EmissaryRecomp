@@ -569,6 +569,11 @@ long long SteadyNanos(std::chrono::steady_clock::time_point t) {
 // rollback from the last re-run's drawing. Not in a replay (the core hides nothing there: its seeks show frames), nor
 // with the core's PPR_GPRB_RESIM_HIDE=0. The bits are put back at the next loop top, before the core saves or loads
 // anything; a pass the core hid already has them clear and records nothing here.
+// Nor while the game draws with the EFB copy of the frame before (CopiesCarried): Pokemon Stadium 2's big screen shows
+// the fighters from it. With the last re-run hidden that copy was still the last presented frame's, drawn from the
+// inputs the rollback had just corrected, so the screen showed the wrong picture after every correction (Brawl Online
+// bug report #1256).
+extern "C" uint32_t aurora_carried_copy_samples();  // gx.cpp: draws so far with a copy a recent earlier frame made
 namespace {
 constexpr uint32_t kSceneRoot = 0x8059FF80u;   // g_gfSceneRoot (.sbss)
 constexpr uint32_t kLayerFlags = 0x399u;        // per layer, kLayerStride apart: kLayerDraw
@@ -601,9 +606,25 @@ void WriteHidden(uint32_t addr, uint8_t before, uint8_t value) {
     BrawlDirtyMemory::Mark(addr, 1);
 }
 
+// Whether a draw used an earlier frame's EFB copy in the last passes. Every pass asks, re-run or not. Kept for a while:
+// hidden passes draw nothing with it, and the GX thread runs behind this one.
+bool CopiesCarried() {
+    constexpr int kKeepPasses = 120;
+    static uint32_t seen = 0;
+    static int left = 0;
+    if (const uint32_t now = aurora_carried_copy_samples(); now != seen) {
+        seen = now;
+        left = kKeepPasses;
+    } else if (left > 0) {
+        --left;
+    }
+    return left > 0;
+}
+
 // After the core's loop top, before the pass runs.
 void HideIfUnseenRerun() {
-    if (!DetClock::RollbackResimulating() || !HideRerunsOn() || !GX_HLE_PresentsAtFrameEnd() ||
+    const bool copiesCarried = CopiesCarried();
+    if (!DetClock::RollbackResimulating() || !HideRerunsOn() || copiesCarried || !GX_HLE_PresentsAtFrameEnd() ||
         aurora_get_frame_interpolation_fps() != 0 || B::CorePlayback())
         return;
     uint32_t root = 0;
